@@ -1,0 +1,54 @@
+---
+source: crates/noted-tui/tests/sync.rs
+expression: ascii
+---
+ + Sync --------------------------------++ Conflict second -------------------------------------------------------------------------------------------------------------------------------------------+
+ |   Remote: https://notes.example      || workflows/second.toml  second                                                                                                                              |
+ |   Last sync: 1970-01-01T00:00:00Z    || Parked at: 1970-01-01T00:00:00Z                                                                                                                            |
+ | Pending documents (2)                || Base: absent                                                                                                                                               |
+ |   noted.toml                         || Local: 1c1d8917df473b9359434a738755020dd3a706a6cb5af94db9fe2974fc653d5b                                                                                    |
+ |   workflows/onboarding.toml          || Remote: 40db4c836955aa3954a090f4d02667781a10999b3ad762869ce3d5c295ddc810                                                                                   |
+ | Parked conflicts (3)                 || title: offline title -> phone title                                                                                                                        |
+ |   workflows/first.toml  first        ||                                                                                                                                                            |
+ | > workflows/second.toml  second      ||   `- Enter shows both versions, R restores the parked one, d drops it                                                                                      |
+ |   workflows/third.toml  third        ||                                                                                                                                                            |
+ | Recovery paths (2)                   ||                                                                                                                                                            |
+ |   recovery/config-0001.toml          ||                                                                                                                                                            |
+ |   recovery/flow-0002.md              ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ |                                      ||                                                                                                                                                            |
+ +--------------------------------------++------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ u sync | enter show | R restore | esc back | : commands | ? help
+ noted  Cluster board  Sync                                                                                                                 ok S: recovery; pulled 0, merged 0, pushed 0  ! 3 conflicts

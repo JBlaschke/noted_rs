@@ -1,0 +1,44 @@
+---
+source: crates/noted-tui/tests/workflows.rs
+expression: colour
+---
+ ╭ Workflows 2 ─────────────╮╭ Stages 3 ────────────────────────────╮╭ Graph ─────────────────────────────────────────╮
+ │ › New user account  onbo ││   1. Request Okta PAM OPA            ││   ○ Request …─┬─▶› ○ Provisio…─┬─▶  ○ Send we… │
+ │   Simple  simple  (1)    ││ › 2. Provision Slurm account ←       ││               ╰────────────────╯               │
+ │                          ││     Request Okta PAM OPA             ││                                                │
+ │                          ││   3. Send welcome mail ← Request     ││                                                │
+ │                          ││     Okta PAM OPA, Provision Slurm    │╰────────────────────────────────────────────────╯
+ │                          ││     account                          │╭ Options ───────────────────────────────────────╮
+ │                          ││                                      ││ Name   Provision Slurm account                 │
+ │                          ││                                      ││ Needs                                          │
+ │                          ││                                      ││   [x] 1. Request Okta PAM OPA                  │
+ │                          ││                                      ││   [ ] 3. Send welcome mail                     │
+ │                          ││                                      │╰────────────────────────────────────────────────╯
+ │                          ││                                      │╭ Description ───────────────────────────────────╮
+ │                          ││                                      ││ No description                                 │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ │                          ││                                      ││                                                │
+ ╰──────────────────────────╯╰──────────────────────────────────────╯╰────────────────────────────────────────────────╯
+ a add · r rename · e description · n needs · tab panel · K move up · J move down · d remove · : commands · ? help
+ noted  Cluster board  Workflows

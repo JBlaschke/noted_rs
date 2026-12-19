@@ -51,6 +51,22 @@ pub(crate) fn draw_graph_in(
     width: u16,
     curved: bool,
 ) -> Option<Vec<Line<'static>>> {
+    draw_graph_with(todo, links, layout, selected, theme, width, curved, 16)
+}
+
+/// [`draw_graph_in`] with the width below which a stage name is no longer shortened; the
+/// Workflows graph shares a narrow column with two panels and goes lower than the tracker.
+#[allow(clippy::too_many_arguments)] // one more than draw_graph_in, which has seven
+pub(crate) fn draw_graph_with(
+    todo: &Todo,
+    links: &TrackerLinks<'_>,
+    layout: &Layout,
+    selected: Option<Node>,
+    theme: &Theme,
+    width: u16,
+    curved: bool,
+    shortest: usize,
+) -> Option<Vec<Line<'static>>> {
     let mut columns = Vec::new();
     for layer in &layout.layers {
         let mut column = Vec::new();
@@ -94,7 +110,7 @@ pub(crate) fn draw_graph_in(
         let (_, widest) = widths
             .iter_mut()
             .enumerate()
-            .filter(|(i, w)| stage_columns[*i] && **w > 16)
+            .filter(|(i, w)| stage_columns[*i] && **w > shortest)
             .max_by_key(|(_, w)| **w)?;
         *widest -= 1;
     }

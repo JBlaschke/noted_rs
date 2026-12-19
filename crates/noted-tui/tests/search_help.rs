@@ -470,3 +470,122 @@ fn the_filter_line_owns_colon_and_digits_but_not_commands_or_help() {
     keys(&mut state, &store, [KeyCode::Esc]);
     assert_eq!(render_to_string(&state, 80, 24), frame);
 }
+
+fn help_at(width: u16, height: u16, origin: ViewId) -> (State, Store, tempfile::TempDir) {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    drive(&mut state, &store, [Msg::Resize { width, height }]);
+    drive(&mut state, &store, [Msg::Go(origin)]);
+    type_text(&mut state, &store, "?");
+    assert_eq!(state.view, ViewId::Help);
+    (state, store, dir)
+}
+
+#[test]
+fn wide_help_has_two_columns_of_key_groups_in_every_look() {
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let (mut state, _store, _dir) = help_at(width, height, ViewId::Items);
+        let colour = render_to_string(&state, width, height);
+        let styles = noted_tui::app::render_styled(&state, width, height);
+        // Both columns carry keys on the same rows, and every binding is still listed once.
+        let both = colour
+            .lines()
+            .filter(|l| l.matches(": ").count() >= 2)
+            .count();
+        assert!(both >= 5, "{colour}");
+        assert!(
+            colour.contains("Global keys") && colour.contains("Help controls"),
+            "{colour}"
+        );
+        assert!(!colour.contains("Up/Down: scroll"), "{colour}");
+        insta::assert_snapshot!(
+            format!("help_wide_{width}x{height}"),
+            format!("{colour}\n\n{styles}")
+        );
+
+        state.shared.theme.ascii = true;
+        let ascii = render_to_string(&state, width, height);
+        assert!(ascii.is_ascii(), "{ascii}");
+        insta::assert_snapshot!(format!("help_wide_{width}x{height}_ascii"), ascii);
+
+        state.shared.theme.ascii = false;
+        state.shared.theme.no_color = true;
+        assert_eq!(render_to_string(&state, width, height), colour);
+        let mono = noted_tui::app::render_styled(&state, width, height);
+        assert!(mono.lines().all(|l| l.contains(" Reset/Reset ")));
+        assert!(!mono.contains("REVERSED") && !styles.contains("REVERSED"));
+    }
+}
+
+#[test]
+fn help_offers_scroll_keys_exactly_where_there_is_something_to_scroll() {
+    let sizes = [
+        (200, 50),
+        (160, 45),
+        (120, 28),
+        (120, 14),
+        (120, 8),
+        (70, 64),
+        (70, 12),
+        (30, 9),
+    ];
+    let scroll = [
+        (KeyCode::Up, Action::Up),
+        (KeyCode::Down, Action::Down),
+        (KeyCode::PageUp, Action::PageUp),
+        (KeyCode::PageDown, Action::PageDown),
+        (KeyCode::Home, Action::First),
+        (KeyCode::End, Action::Last),
+    ];
+    let mut scrolled = 0;
+    for (width, height) in sizes {
+        for origin in [ViewId::Items, ViewId::Workflows] {
+            let (mut state, store, _dir) = help_at(width, height, origin);
+            // Walk from the top to the end, one line down at a time, checking every key at
+            // every position.
+            for _ in 0..300 {
+                let before = render_to_string(&state, width, height);
+                let offered = noted_tui::app::available(&state);
+                for (code, action) in scroll {
+                    let mut fresh = state.clone();
+                    drive(&mut fresh, &store, [key(code)]);
+                    let changed = render_to_string(&fresh, width, height) != before;
+                    let listed = offered.iter().any(|b| b.action == action);
+                    assert_eq!(
+                        listed, changed,
+                        "{origin:?} {width}x{height} {action:?}\n{before}"
+                    );
+                    assert_eq!(noted_tui::views::help::offers(&state, action), changed);
+                }
+                if !scroll
+                    .iter()
+                    .any(|(_, a)| noted_tui::views::help::offers(&state, *a) && *a == Action::Down)
+                {
+                    break;
+                }
+                scrolled += 1;
+                keys(&mut state, &store, [KeyCode::Down]);
+            }
+        }
+    }
+    assert!(scrolled > 20);
+}
+
+#[test]
+fn a_help_that_fits_offers_no_scroll_key_and_a_long_one_walks_to_its_last_binding() {
+    let (state, _store, _dir) = help_at(160, 45, ViewId::Items);
+    let frame = render_to_string(&state, 160, 45);
+    let footer = |frame: &str| frame.lines().rev().nth(1).unwrap().to_string();
+    assert!(
+        footer(&frame).contains("esc back") && !footer(&frame).contains("scroll"),
+        "{frame}"
+    );
+    let (mut state, store, _dir) = help_at(120, 14, ViewId::Items);
+    let top = render_to_string(&state, 120, 14);
+    assert!(footer(&top).contains("scroll"), "{top}");
+    keys(&mut state, &store, [KeyCode::End]);
+    let bottom = render_to_string(&state, 120, 14);
+    assert!(bottom.contains("q: quit"), "{bottom}");
+    assert!(!footer(&bottom).contains("scroll"), "{bottom}");
+    keys(&mut state, &store, [KeyCode::Home]);
+    assert_eq!(render_to_string(&state, 120, 14), top);
+}

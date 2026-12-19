@@ -64,7 +64,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Board ─────────────────────────────────────────────────────╮
@@ -129,7 +129,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Workflows ─────────────────────────────────────────────────╮
@@ -142,6 +142,9 @@ expression: "frames.join(\"\\n\\n\")"
  │          a: add a stage                                          │
  │          n: choose stage needs                                   │
  │          e: edit the stage description                           │
+ │      Space: tick or untick a prerequisite in Options             │
+ │     h Left: Graph: go to the previous layer                      │
+ │    l Right: Graph: go to the next layer                          │
  │          r: rename the selected stage                            │
  │          J: move the selected stage down                         │
  │          K: move the selected stage up                           │
@@ -190,11 +193,8 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Item ──────────────────────────────────────────────────────╮
@@ -259,7 +259,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Sync ──────────────────────────────────────────────────────╮
@@ -324,7 +324,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                              ! 1 conflict
 
  ╭ Help: Items ─────────────────────────────────────────────────────╮
@@ -389,5 +389,5 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
+ esc back · : commands · ? help
  noted  Cluster notes  Help                                  ✓ synced

@@ -552,3 +552,195 @@ fn sync_hints_and_conflict_count_follow_store_state() {
         assert!(screen.contains("u sync"));
     }
 }
+
+fn wide_fake() -> Fake {
+    let mut fake = Fake::default();
+    fake.status.pending = vec![DocPath::config(), DocPath::workflow("onboarding").unwrap()];
+    fake.status.parked = vec![parked("first"), parked("second"), parked("third")];
+    fake.status.parked[1].conflicts = vec![noted_core::Conflict {
+        key: "title".into(),
+        local: Some("offline title".into()),
+        remote: Some("phone title".into()),
+    }];
+    fake.result = Ok(SyncReport {
+        recovery: ["recovery/config-0001.toml", "recovery/flow-0002.md"]
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        ..Default::default()
+    });
+    fake
+}
+
+fn wide_sync(width: u16, height: u16) -> (State, Fake) {
+    let (mut state, _store, _dir) = common::fixture("store-v12");
+    std::mem::forget(_dir);
+    state.shared.sync = SyncIndicator::Unknown;
+    state.shared.message = None;
+    let mut fake = wide_fake();
+    fake.send(&mut state, Msg::Resize { width, height });
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    (state, fake)
+}
+
+#[test]
+fn wide_sync_has_the_list_on_the_left_and_the_conflict_beside_it() {
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let (mut state, mut fake) = wide_sync(width, height);
+        fake.send(&mut state, ch('u'));
+        fake.send(&mut state, ch('j'));
+        let colour = render_to_string(&state, width, height);
+        let styles = noted_tui::app::render_styled(&state, width, height);
+        let top = colour.lines().next().unwrap();
+        let panels: Vec<_> = top
+            .match_indices('╭')
+            .map(|(i, _)| top[..i].chars().count())
+            .collect();
+        assert_eq!(panels, [1, 41], "{colour}");
+        assert!(
+            top.contains("Sync") && top.contains("Conflict second"),
+            "{colour}"
+        );
+        // The list is on the left: parked rows, the pending documents and the recovery paths.
+        let left: Vec<String> = colour
+            .lines()
+            .map(|l| l.chars().skip(1).take(40).collect())
+            .collect();
+        for text in [
+            "Pending documents",
+            "Parked conflicts (3)",
+            "Recovery paths (2)",
+        ] {
+            assert!(left.iter().any(|l| l.contains(text)), "{text}\n{colour}");
+        }
+        assert!(
+            left.iter().any(|l| l.contains("recovery/flow-0002.md")),
+            "{colour}"
+        );
+        // The right side has the selected one's details before it is opened.
+        let right: Vec<String> = colour
+            .lines()
+            .map(|l| l.chars().skip(41).collect())
+            .collect();
+        assert!(
+            right.iter().any(|l| l.contains("title: offline title")),
+            "{colour}"
+        );
+        assert!(
+            right
+                .iter()
+                .any(|l| l.contains("Enter shows both versions")),
+            "{colour}"
+        );
+        assert!(!right.iter().any(|l| l.contains("phone title\nlocal")));
+        insta::assert_snapshot!(
+            format!("sync_wide_{width}x{height}"),
+            format!("{colour}\n\n{styles}")
+        );
+
+        fake.send(&mut state, key(KeyCode::Enter));
+        let opened = render_to_string(&state, width, height);
+        assert!(
+            opened.contains("Local (parked):") && opened.contains("phone title"),
+            "{opened}"
+        );
+        // The list keeps the selection in view and the panning is the detail's.
+        assert!(opened.contains("workflows/second.toml  second"), "{opened}");
+        insta::assert_snapshot!(format!("sync_wide_{width}x{height}_open"), opened);
+        fake.send(&mut state, key(KeyCode::Right));
+        assert_ne!(render_to_string(&state, width, height), opened);
+        fake.send(&mut state, key(KeyCode::Left));
+        assert_eq!(render_to_string(&state, width, height), opened);
+        fake.send(&mut state, key(KeyCode::Esc));
+        assert_eq!(render_to_string(&state, width, height), colour);
+
+        state.shared.theme.ascii = true;
+        let ascii = render_to_string(&state, width, height);
+        assert!(ascii.is_ascii(), "{ascii}");
+        insta::assert_snapshot!(format!("sync_wide_{width}x{height}_ascii"), ascii);
+        state.shared.theme.ascii = false;
+        state.shared.theme.no_color = true;
+        assert_eq!(render_to_string(&state, width, height), colour);
+        let mono = noted_tui::app::render_styled(&state, width, height);
+        assert!(mono.lines().all(|l| l.contains(" Reset/Reset ")));
+        assert!(!mono.contains("REVERSED") && !styles.contains("REVERSED"));
+    }
+}
+
+#[test]
+fn compact_sync_keeps_its_one_panel_and_wide_sync_pages_what_is_beside_it() {
+    let (mut state, mut fake) = wide_sync(100, 30);
+    let frame = render_to_string(&state, 100, 30);
+    assert_eq!(
+        frame.lines().next().unwrap().matches('╭').count(),
+        1,
+        "{frame}"
+    );
+    assert!(frame.contains("Enter show  R restore  d drop"), "{frame}");
+    state.shared.theme.ascii = false;
+    // Wide and short enough that the list scrolls: PgDn scrolls the list, and offers says so.
+    let (mut state2, mut fake2) = wide_sync(120, 28);
+    fake2.status.pending = (0..30)
+        .map(|i| DocPath::workflow(&format!("flow-{i}")).unwrap())
+        .collect();
+    fake2.send(&mut state2, Msg::Go(ViewId::Sync));
+    let offers = |s: &State, a: noted_tui::keymap::Action| {
+        noted_tui::app::available(s).iter().any(|b| b.action == a)
+    };
+    use noted_tui::keymap::Action;
+    assert!(offers(&state2, Action::PageDown) && !offers(&state2, Action::PageUp));
+    let before = render_to_string(&state2, 120, 28);
+    fake2.send(&mut state2, key(KeyCode::PageDown));
+    assert_ne!(render_to_string(&state2, 120, 28), before);
+    fake2.send(&mut state2, key(KeyCode::PageUp));
+    assert_eq!(render_to_string(&state2, 120, 28), before);
+    fake.send(&mut state, key(KeyCode::Enter));
+}
+
+#[test]
+fn wide_sync_offers_is_exactly_what_a_key_does() {
+    use noted_tui::keymap::Action;
+    let keys = [
+        (KeyCode::Enter, Action::Open),
+        (KeyCode::Char('R'), Action::Restore),
+        (KeyCode::Char('d'), Action::Delete),
+        (KeyCode::PageUp, Action::PageUp),
+        (KeyCode::PageDown, Action::PageDown),
+    ];
+    let mut tried = 0;
+    for (width, height, script) in [
+        (120, 40, vec![]),
+        (120, 40, vec![key(KeyCode::Enter)]),
+        (120, 28, vec![ch('G')]),
+        (
+            160,
+            45,
+            vec![ch('j'), key(KeyCode::Enter), key(KeyCode::Right)],
+        ),
+        (80, 24, vec![]),
+    ] {
+        let (mut state, mut fake) = wide_sync(width, height);
+        fake.send(&mut state, ch('u'));
+        for msg in script {
+            fake.send(&mut state, msg);
+        }
+        let before = render_to_string(&state, width, height);
+        let offered = noted_tui::app::available(&state);
+        for (code, action) in keys {
+            let mut fresh = state.clone();
+            let effects = update(&mut fresh, key(code));
+            let changed = render_to_string(&fresh, width, height) != before || !effects.is_empty();
+            let listed = offered.iter().any(|b| b.action == action);
+            assert_eq!(listed, changed, "{width}x{height} {action:?}\n{before}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 25);
+    // Panning is offered exactly while a conflict is open, as in v1.2 (it may not move a
+    // detail that is narrower than its panel).
+    let (mut state, mut fake) = wide_sync(120, 40);
+    let offered = |s: &State, a| noted_tui::app::available(s).iter().any(|b| b.action == a);
+    assert!(!offered(&state, Action::PanLeft) && !offered(&state, Action::PanRight));
+    fake.send(&mut state, key(KeyCode::Enter));
+    assert!(offered(&state, Action::PanLeft) && offered(&state, Action::PanRight));
+}

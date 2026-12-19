@@ -279,6 +279,24 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(&[ViewId::Workflows]),
         "edit the stage description",
     ),
+    bind(
+        "Space",
+        Action::Tick,
+        Scope::Views(&[ViewId::Workflows]),
+        "tick or untick a prerequisite in Options",
+    ),
+    bind(
+        "h Left",
+        Action::Collapse,
+        Scope::Views(&[ViewId::Workflows]),
+        "Graph: go to the previous layer",
+    ),
+    bind(
+        "l Right",
+        Action::Expand,
+        Scope::Views(&[ViewId::Workflows]),
+        "Graph: go to the next layer",
+    ),
     bind("r", Action::Rename, Scope::Views(LIST), "rename"),
     bind(
         "r",
