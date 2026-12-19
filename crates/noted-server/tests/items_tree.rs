@@ -627,7 +627,7 @@ mod items_page {
                 row.select(".item-parent").text().contains(&parent.title),
                 "{sort}"
             );
-            assert_eq!(row.select("a.tree-title").attr("title").is_some(), true);
+            assert!(row.select("a.tree-title").attr("title").is_some());
         }
         let titles: Vec<String> = b
             .get("/items?sort=title")
@@ -650,9 +650,7 @@ mod items_page {
         let heading = html.find("Lost and found").unwrap();
         let lost = html.find("Child of the orphan").unwrap();
         assert!(heading < lost);
-        for (title, row) in [("Cycle, first half", 1)] {
-            assert!(html.find(title).is_some(), "{title} {row}");
-        }
+        assert!(html.contains("Cycle, first half"));
         let flat = b.get("/items?sort=title").await;
         assert!(
             flat.select("[data-items] .items-list")
