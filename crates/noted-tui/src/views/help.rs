@@ -102,7 +102,7 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     if origin == ViewId::Item {
         push_wrapped(
             &mut lines,
-            "Use Tree (1) to rename or delete the item itself",
+            "Use Items (1) to rename or delete the item itself",
             width,
         );
     }
