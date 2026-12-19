@@ -1,9 +1,9 @@
-//! The label board, its native move controls and move receipts.
+//! The label board: its filters, column menus, native move controls and the toast.
 use crate::{
     AppState,
     auth::{CsrfForm, SignedIn},
     pages::{
-        layout::{self, PageError},
+        layout::{self, PageError, PickKind, PickOption},
         todos,
     },
 };
@@ -69,8 +69,9 @@ async fn render_board(
         hash,
         user,
         next: &next,
+        draft: error.as_ref().and_then(|e| e.columns),
     };
-    let receipt = page.move_message(&query);
+    let receipt = page.receipt(&query);
     let parent = query
         .parent
         .filter(|s| !s.is_empty())
@@ -95,52 +96,51 @@ async fn render_board(
         .map(|e| e.id)
         .collect();
     let mut board = index.board(&config.board.columns);
-    let setup = board
+    let placeable = board
         .columns
         .iter()
         .filter(|c| c.label.is_none())
         .flat_map(|c| c.open.iter().chain(&c.closed))
-        .any(|id| {
+        .filter(|id| {
             index
                 .get(id)
                 .and_then(|e| e.todo.as_ref())
                 .is_some_and(|t| t.state != TodoState::Cancelled)
-        });
+        })
+        .count();
     for c in &mut board.columns {
         c.open.retain(|id| entries.contains(id));
         c.closed.retain(|id| entries.contains(id));
     }
     let status = error.as_ref().map_or(StatusCode::OK, |e| e.status);
+    let toast = page.toast(receipt, error.as_ref());
     let content = html! {
-        div data-move-message role="status" {
-            @if let Some(err) = &error { p role="alert" { (&err.message) } }
-            (receipt)
-        }
+        (toast)
         div data-live="board-controls" {
-            form method="get" action="/board" {
+            form.board-filters method="get" action="/board" {
                 (todos::filter_fields(&index, &filter))
                 @if let Some(parent) = parent { input type="hidden" name="parent" value=(parent.id); }
                 button { "Filter" }
+                @if let Some(parent) = parent {
+                    a.scope-chip href=(clean_path(uri, &["parent"])) title="Show the whole board again" { "In: " (&parent.title) " ✕" }
+                }
             }
-            @if let Some(parent) = parent {
-                p { "Subtree: " (layout::item_ref(&index, parent)) " · " a href=(clean_path(uri, &["parent"])) { "Clear subtree" } }
-            }
-            (page.column_controls(error.as_ref().and_then(|e| e.columns)))
-            @if config.board.columns.is_empty() || setup {
+            @if config.board.columns.is_empty() {
                 form method="post" action="/board/init" {
                     (layout::version_fields(user, hash))
-                    @if config.board.columns.is_empty() {
-                        p { "This board has no columns yet" }
-                        p { "Adds the columns todo, doing, blocked and done and puts each todo in the column of its state." }
-                        button { "Set up the board" }
-                    } @else { button { "Place unsorted todos by their state" } }
+                    p { "This board has no columns yet" }
+                    p { "Adds the columns todo, doing, blocked and done and puts each todo in the column of its state." }
+                    button { "Set up the board" }
                 }
             }
         }
         p id="board-scroll-hint" { "To see more columns, scroll sideways or focus the board and use the left and right arrow keys." }
-        div.board-columns data-live="board" data-board tabindex="0" role="region" aria-label="Board columns" aria-describedby="board-scroll-hint" { @for column in &board.columns {
-            @if column.label.is_some() || !column.open.is_empty() || !column.closed.is_empty() { (page.column(column)) }
-        } }
+        div.board-columns data-live="board" data-board tabindex="0" role="region" aria-label="Board columns" aria-describedby="board-scroll-hint" {
+            @for column in &board.columns {
+                @if column.label.is_some() || !column.open.is_empty() || !column.closed.is_empty() { (page.column(column, placeable)) }
+            }
+            (page.add_column())
+        }
     };
     Ok((
         status,
@@ -180,45 +180,51 @@ struct BoardPage<'a> {
     hash: Hash,
     user: &'a SignedIn,
     next: &'a str,
+    draft: Option<&'a ColumnsForm>,
 }
 
 impl BoardPage<'_> {
-    fn column_controls(&self, draft: Option<&ColumnsForm>) -> Html {
-        let columns = &self.config.board.columns;
-        let versions = layout::version_fields(self.user, self.hash);
-        let names: BTreeSet<_> = self
-            .index
-            .labels()
-            .into_iter()
-            .map(|l| l.name)
-            .chain(self.config.labels.keys().cloned())
-            .collect();
-        html! { details.board-settings data-protect-open open[draft.is_some()] {
-            summary { "Columns" }
-            @for (i,c) in columns.iter().enumerate() {
-                form method="post" action="/board/columns" { (versions) input type="hidden" name="column" value=(c);
-                    (layout::linked_label(c,self.config.labels.get(c)))
-                    button.secondary name="action" value="left" disabled[i==0] aria-label={"Move " (c) " left"} { "←" }
-                    button.secondary name="action" value="right" disabled[i+1==columns.len()] aria-label={"Move " (c) " right"} { "→" }
-                    button.secondary name="action" value="remove" { "Remove" }
-                }
-            }
-            form method="post" action="/board/columns" data-unsaved[draft.is_some_and(|d|d.action=="add")] {
-                (versions) label { "Label" input name="column" list="column-labels" required value=[draft.filter(|d|d.action=="add").map(|d|&d.column)]; }
-                datalist id="column-labels" { @for label in names { option value=(label); } }
-                button name="action" value="add" { "Add column" }
-            }
-        } }
+    fn versions(&self) -> Html {
+        layout::version_fields(self.user, self.hash)
     }
 
-    fn column(&self, c: &Column) -> Html {
+    /// The labels that can become a column: every known label that is not one yet.
+    fn free_labels(&self) -> Vec<String> {
+        let columns = &self.config.board.columns;
+        let mut names: BTreeSet<String> = self.index.labels().into_iter().map(|l| l.name).collect();
+        names.extend(self.config.labels.keys().cloned());
+        names.retain(|n| !columns.contains(n));
+        names.into_iter().collect()
+    }
+
+    /// The picker of a column form: one label from those that are not columns, and the field
+    /// `new` for a name that has no label yet.
+    fn label_choice(&self, field: &str, draft: Option<&ColumnsForm>) -> Html {
+        let picked = draft.map(|d| if field == "to" { &d.to } else { &d.column });
+        let names = self.free_labels();
+        let options: Vec<_> = names
+            .iter()
+            .map(|name| PickOption {
+                value: name,
+                label: layout::label_pill(name, self.config.labels.get(name), None),
+                picked: picked.is_some_and(|p| p == name),
+            })
+            .collect();
+        let new = draft.map(|d| d.new.as_str()).filter(|n| !n.is_empty());
+        html! {
+            (layout::picker(field, &options, false, PickKind::Own { was: &[], new_field: None }))
+            label.pick-new { "New label" input type="text" name="new" autocomplete="off" value=[new]; }
+        }
+    }
+
+    fn cancel(&self) -> Html {
+        html! { a.btn.secondary data-cancel href=(self.next) { "Cancel" } }
+    }
+
+    fn column(&self, c: &Column, placeable: usize) -> Html {
         let label = c.label.as_deref().unwrap_or_default();
-        html! { details.board-column open[!c.open.is_empty()] {
-            summary {
-                @if let Some(label) = &c.label { (layout::linked_label(label, self.config.labels.get(label))) }
-                @else { "Unsorted" }
-                " " span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
-            }
+        html! { div.board-column {
+            (self.head(c, placeable))
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }
             @if !c.closed.is_empty() { details data-closed=(label) {
                 summary { "Closed (" (c.closed.len()) ")" }
@@ -227,12 +233,118 @@ impl BoardPage<'_> {
         } }
     }
 
+    fn head(&self, c: &Column, placeable: usize) -> Html {
+        let columns = &self.config.board.columns;
+        html! { div.column-head {
+            @if let Some(label) = &c.label {
+                button.column-handle.quiet type="button" hidden data-column-handle=(label)
+                    aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
+                h2.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
+            } @else { h2.column-title { "Unsorted" } }
+            span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
+            @if let Some(label) = &c.label {
+                @if let Some(i) = columns.iter().position(|c| c == label) { (self.menu(label, i)) }
+            } @else if placeable > 0 && !columns.is_empty() { (self.unsorted_menu(placeable)) }
+        } }
+    }
+
+    /// The menu of a column: each action is a form of its own with the `hash` of `noted.toml`.
+    fn menu(&self, label: &str, at: usize) -> Html {
+        let columns = &self.config.board.columns;
+        let draft = self.draft.filter(|d| d.column == label);
+        let of = |action: &str| draft.filter(|d| d.action == action);
+        let carried = self
+            .index
+            .labels()
+            .into_iter()
+            .find(|l| l.name == label)
+            .map_or(0, |l| l.items);
+        let panel = html! {
+            form method="post" action="/board/columns" data-unsaved[of("change").is_some()] {
+                (self.versions()) input type="hidden" name="column" value=(label);
+                (self.label_choice("to", of("change")))
+                (layout::button_row(vec![
+                    html! { button name="action" value="change" { "Save" } },
+                    self.cancel(),
+                ]))
+            }
+            details.menu-item open[of("rename").is_some()] {
+                summary { "Rename label…" }
+                form method="post" action="/board/columns" data-unsaved[of("rename").is_some()] {
+                    (self.versions()) input type="hidden" name="column" value=(label);
+                    p { (carried) (if carried == 1 { " item carries it" } else { " items carry it" }) }
+                    label { "New name" input type="text" name="to" required autocomplete="off" value=[of("rename").map(|d| d.to.as_str())]; }
+                    (layout::button_row(vec![
+                        html! { button name="action" value="rename" { "Rename" } },
+                        self.cancel(),
+                    ]))
+                }
+            }
+            a href=(label_href(label)) { "Colour and description…" }
+            div.menu-moves {
+                @for (action, caption, off) in [("left", "Move left", at == 0), ("right", "Move right", at + 1 == columns.len())] {
+                    form method="post" action="/board/columns" data-unsaved[of(action).is_some()] {
+                        (self.versions()) input type="hidden" name="column" value=(label);
+                        button.secondary name="action" value=(action) disabled[off] { (caption) }
+                    }
+                }
+            }
+            details.menu-item open[of("remove").is_some()] {
+                summary { "Remove column" }
+                form method="post" action="/board/columns" data-unsaved[of("remove").is_some()] {
+                    (self.versions()) input type="hidden" name="column" value=(label);
+                    p { "The label and its items stay" }
+                    (layout::button_row(vec![
+                        html! { button.danger name="action" value="remove" { "Remove" } },
+                        self.cancel(),
+                    ]))
+                }
+            }
+        };
+        let summary =
+            html! { span aria-hidden="true" { "⋯" } span.sr-only { "Menu of column " (label) } };
+        html! { div.column-menu data-column-menu=(label) { (layout::pop(summary, panel, draft.is_some())) } }
+    }
+
+    /// The menu of Unsorted: it only places the todos that no column holds.
+    fn unsorted_menu(&self, placeable: usize) -> Html {
+        let panel = html! {
+            details.menu-item {
+                summary { "Place unsorted todos by their state…" }
+                form method="post" action="/board/init" {
+                    (self.versions())
+                    p { (placeable) (if placeable == 1 { " todo goes" } else { " todos go" }) " to the column of its state" }
+                    (layout::button_row(vec![html! { button { "Place" } }, self.cancel()]))
+                }
+            }
+        };
+        let summary =
+            html! { span aria-hidden="true" { "⋯" } span.sr-only { "Menu of column Unsorted" } };
+        html! { div.column-menu data-column-menu="" { (layout::pop(summary, panel, false)) } }
+    }
+
+    /// The dashed control after the last column.
+    fn add_column(&self) -> Html {
+        let draft = self.draft.filter(|d| d.action == "add");
+        let panel = html! {
+            form method="post" action="/board/columns" data-unsaved[draft.is_some()] {
+                (self.versions())
+                (self.label_choice("column", draft))
+                (layout::button_row(vec![
+                    html! { button name="action" value="add" { "Add" } },
+                    self.cancel(),
+                ]))
+            }
+        };
+        html! { div.add-column data-add-column { (layout::pop(html! { "+ Add column" }, panel, draft.is_some())) } }
+    }
+
     fn half(&self, column: &Column, cards: &[ItemId], closed: bool) -> Html {
         let label = column.label.as_deref();
         html! {
             @for (i,id) in cards.iter().take(BOARD_COLUMN_CARDS).enumerate() {
                 @if let Some(entry) = self.index.get(id) {
-                    article.card.todo-preview data-card=(id) data-hash=(entry.hash) aria-label=(&entry.title) {
+                    article.card.todo-preview id={"card-" (id)} data-card=(id) data-hash=(entry.hash) aria-label=(&entry.title) {
                         (todos::summary(self.index,entry,self.config,label,true))
                         @let (previous, next) = if closed { (None, None) } else { (cards[..i].last(), cards.get(i+1)) };
                         (self.move_controls(entry, label, previous, next))
@@ -280,30 +392,71 @@ impl BoardPage<'_> {
         html! { (layout::version_fields(self.user,hash)) input type="hidden" name="config" value=(self.hash); input type="hidden" name="next" value=(self.next); }
     }
 
-    fn move_message(&self, query: &BoardQuery) -> Html {
-        let Some(id) = query
-            .moved
-            .as_deref()
-            .and_then(|s| s.parse::<ItemId>().ok())
-        else {
-            return html! {};
-        };
+    /// What the address says about a move: the receipt with its Undo, or that the card changed.
+    fn receipt(&self, query: &BoardQuery) -> Option<Receipt> {
+        let id = query.moved.as_deref()?.parse::<ItemId>().ok()?;
         let entry = self.index.get(&id);
         let column = self.index.column_of(&id, &self.config.board.columns);
         let hash = query.hash.as_deref().and_then(|s| s.parse::<Hash>().ok());
-        html! {
-            @if let (Some(entry), Some(column), Some(hash)) = (entry, column, hash) && entry.hash == hash {
-                "Moved " (&entry.title) " to " (column.as_deref().unwrap_or("Unsorted"))
+        if let (Some(entry), Some(column), Some(hash)) = (entry, column, hash)
+            && entry.hash == hash
+        {
+            let text = format!(
+                "Moved {} to {}",
+                cut(&entry.title),
+                column.as_deref().unwrap_or("Unsorted")
+            );
+            let undo = html! {
                 form method="post" action={"/items/" (id) "/card"} {
                     (self.card_fields(hash)) input type="hidden" name="column" value=(query.from.as_deref().unwrap_or_default());
                     input type="hidden" name="slot" value="rank"; input type="hidden" name="rank" value=(query.was.as_deref().unwrap_or_default()); button { "Undo" }
                 }
-            } @else {
-                @if let Some(entry) = entry { (&entry.title) } @else { (id) }
-                " has changed since the move"
-            }
+            };
+            return Some(Receipt::Moved { text, undo });
         }
+        let title = entry.map_or_else(|| id.to_string(), |e| e.title.clone());
+        Some(Receipt::Changed(format!(
+            "{} has changed since the move",
+            cut(&title)
+        )))
     }
+
+    /// The one fixed box of the page. A refusal has no Undo; an Undo that was refused because
+    /// the card changed says so, as the receipt does.
+    fn toast(&self, receipt: Option<Receipt>, error: Option<&BoardError<'_>>) -> Html {
+        let (text, undo) = match (receipt, error) {
+            (Some(Receipt::Changed(text)), Some(e)) if e.status == StatusCode::CONFLICT => {
+                (text, None)
+            }
+            (_, Some(e)) => (e.message.clone(), None),
+            (Some(Receipt::Moved { text, undo }), None) => (text, Some(undo)),
+            (Some(Receipt::Changed(text)), None) => (text, None),
+            (None, None) => (String::new(), None),
+        };
+        html! { div data-move-message { (layout::toast(html! { (text) }, undo)) } }
+    }
+}
+
+/// What the address of a move says about the card.
+enum Receipt {
+    Moved { text: String, undo: Html },
+    Changed(String),
+}
+
+/// A title as the toast shows it: at most 40 characters.
+fn cut(title: &str) -> String {
+    const SHOWN: usize = 40;
+    if title.chars().count() <= SHOWN {
+        return title.to_owned();
+    }
+    let mut cut: String = title.chars().take(SHOWN).collect();
+    cut.push('…');
+    cut
+}
+
+fn label_href(label: &str) -> String {
+    let segment: String = url::form_urlencoded::byte_serialize(label.as_bytes()).collect();
+    format!("/labels/{}", segment.replace('+', "%20"))
 }
 
 /// JSON reply to a successful card move.
@@ -430,6 +583,8 @@ async fn refusal(
         OpError::Invalid(_)
         | OpError::NotATodo(_)
         | OpError::NotAColumn(_)
+        | OpError::LabelExists(_)
+        | OpError::UnknownLabel(_)
         | OpError::NoRank { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => return Err(error.into()),
     };
@@ -560,12 +715,93 @@ pub async fn init(
 }
 
 /// Submitted fields for board columns.
+///
+/// Every action carries `hash`, the version of `noted.toml` the page showed, and `column`, the
+/// column it acts on (for `add`, the label chosen in the picker). `change` and `add` take the
+/// label from exactly one of `to` (`column` for `add`) and `new`; `rename` takes the new name in
+/// `to`; `move` takes the column that the moved one goes before in `anchor`, empty for the end.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ColumnsForm {
     pub hash: String,
     pub action: String,
     pub column: String,
+    pub to: String,
+    pub new: String,
+    pub anchor: String,
+}
+
+fn position(columns: &[String], name: &str) -> Result<usize, OpError> {
+    columns
+        .iter()
+        .position(|c| c == name)
+        .ok_or_else(|| OpError::NotAColumn(name.to_owned()))
+}
+
+impl ColumnsForm {
+    /// The label that a picker and a typed name together name: exactly one of them.
+    fn chosen<'a>(&'a self, picked: &'a str) -> Result<&'a str, OpError> {
+        match (picked.is_empty(), self.new.is_empty()) {
+            (false, true) => Ok(picked),
+            (true, false) => Ok(&self.new),
+            (true, true) => Err(invalid("to", "choose a label or type a new one")),
+            (false, false) => Err(invalid("to", "choose a label or type a new one, not both")),
+        }
+    }
+
+    fn apply(&self, store: &Store, actor: &str) -> Result<(), OpError> {
+        let hash = shown_hash(&self.hash)?;
+        let (config, current) = ops::load_config(store)?;
+        if hash != current {
+            return Err(stale(DocPath::config(), current));
+        }
+        let mut columns = config.board.columns;
+        match self.action.as_str() {
+            "add" => columns.push(self.chosen(&self.column)?.to_owned()),
+            "change" => {
+                let at = position(&columns, &self.column)?;
+                columns[at] = self.chosen(&self.to)?.to_owned();
+            }
+            "left" => {
+                let at = position(&columns, &self.column)?;
+                if at == 0 {
+                    return Err(invalid("action", "the column is already the first"));
+                }
+                columns.swap(at, at - 1);
+            }
+            "right" => {
+                let at = position(&columns, &self.column)?;
+                if at + 1 == columns.len() {
+                    return Err(invalid("action", "the column is already the last"));
+                }
+                columns.swap(at, at + 1);
+            }
+            "move" => {
+                if self.anchor == self.column {
+                    return Err(invalid("anchor", "a column cannot go before itself"));
+                }
+                let moved = columns.remove(position(&columns, &self.column)?);
+                let at = if self.anchor.is_empty() {
+                    columns.len()
+                } else {
+                    position(&columns, &self.anchor)?
+                };
+                columns.insert(at, moved);
+            }
+            "remove" => {
+                let at = position(&columns, &self.column)?;
+                columns.remove(at);
+            }
+            "rename" => {
+                position(&columns, &self.column)?;
+                ops::rename_label(store, &self.column, &self.to, &hash, actor)?;
+                return Ok(());
+            }
+            _ => return Err(invalid("action", "invalid column action")),
+        }
+        ops::set_columns(store, &columns, Expect::Hash(hash), actor)?;
+        Ok(())
+    }
 }
 
 /// Board columns page.
@@ -577,34 +813,10 @@ pub async fn columns(
     let actor = user.actor.clone();
     let draft = form.clone();
     let result = state
-        .blocking(move |store, _| {
-            let hash = shown_hash(&form.hash)?;
-            let (config, current) = ops::load_config(store)?;
-            if hash != current {
-                return Err(stale(DocPath::config(), current));
-            }
-            let mut columns = config.board.columns;
-            if form.action == "add" {
-                columns.push(form.column);
-            } else {
-                let i = columns
-                    .iter()
-                    .position(|c| c == &form.column)
-                    .ok_or(OpError::NotAColumn(form.column))?;
-                match form.action.as_str() {
-                    "left" if i > 0 => columns.swap(i, i - 1),
-                    "right" if i + 1 < columns.len() => columns.swap(i, i + 1),
-                    "remove" => {
-                        columns.remove(i);
-                    }
-                    _ => return Err(invalid("action", "invalid column action")),
-                }
-            }
-            ops::set_columns(store, &columns, Expect::Hash(hash), &actor)
-        })
+        .blocking(move |store, _| form.apply(store, &actor))
         .await;
     match result {
-        Ok(_) => Ok(Redirect::to("/board").into_response()),
+        Ok(()) => Ok(Redirect::to("/board").into_response()),
         Err(e) => {
             refusal(
                 &state,

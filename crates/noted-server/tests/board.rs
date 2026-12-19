@@ -77,7 +77,7 @@ async fn fixture_board_is_independent_of_workflow() {
     );
     for label in ["todo", "doing", "blocked", "done"] {
         assert!(
-            page.select(&format!("summary a.label[href='/labels/{label}']"))
+            page.select(&format!(".column-head a.label[href='/labels/{label}']"))
                 .exists()
         );
     }
@@ -220,9 +220,15 @@ async fn move_and_undo_an_unranked_open_card() {
     let paths = [DocPath::item(&id), DocPath::events(&id)];
     let page = b.get("/board").await;
     assert!(
-        page.select("form[action='/board/init'] button")
+        page.select("[data-column-menu=''] [data-pop]")
             .text()
             .contains("Place unsorted todos by their state")
+    );
+    assert_eq!(
+        page.select("[data-column-menu=''] form[action='/board/init'] button")
+            .text()
+            .as_ref(),
+        "Place"
     );
     let form = to(&page, CHAPTER, "queue");
     let before = snapshot(&b.store);
@@ -231,7 +237,7 @@ async fn move_and_undo_an_unranked_open_card() {
     let undo = Form::read(
         b.get(moved.headers()["location"].to_str().unwrap())
             .await
-            .select("[data-move-message]"),
+            .select("[data-move-message] [data-toast]"),
         "button",
     );
     assert_eq!(field(&undo, "rank"), "");
@@ -378,11 +384,11 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     }
     let page = b.get(url).await;
     assert!(
-        page.select("[data-move-message]")
+        page.select("[data-move-message] [data-toast]")
             .text()
             .starts_with(&format!("Moved {} to blocked", before_item.title))
     );
-    let undo = Form::read(page.select("[data-move-message]"), "button");
+    let undo = Form::read(page.select("[data-move-message] [data-toast]"), "button");
     assert_eq!(field(&undo, "hash"), hash.to_string());
     assert_eq!(field(&undo, "next"), "/board?q=chapter");
     let before = snapshot(&b.store);
@@ -395,10 +401,13 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
         .post(&to(&b.get("/board").await, CHAPTER, "doing"), 303, false)
         .await;
     let url = response.headers()["location"].to_str().unwrap();
-    let undo = Form::read(b.get(url).await.select("[data-move-message]"), "button");
+    let undo = Form::read(
+        b.get(url).await.select("[data-move-message] [data-toast]"),
+        "button",
+    );
     external_move(&b.store, CHAPTER, "done", CardSlot::Top);
     for page in [refused(&b, &undo, 409).await, b.get(url).await] {
-        let msg = page.select("[data-move-message]");
+        let msg = page.select("[data-move-message] [data-toast]");
         assert!(
             msg.text()
                 .contains(&format!("{} has changed since the move", before_item.title))
@@ -416,7 +425,7 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     .unwrap();
     let before = snapshot(&b.store);
     let gone = b.get(url).await;
-    let msg = gone.select("[data-move-message]");
+    let msg = gone.select("[data-move-message] [data-toast]");
     assert_eq!(
         msg.text().as_ref(),
         format!("{id} has changed since the move")
@@ -467,7 +476,7 @@ async fn native_move_and_undo_redirect_keep_submitted_query_and_fragment() {
         assert_eq!(pairs["from"], from);
         assert_eq!(pairs["was"], old_rank);
         let page = b.get(request).await;
-        form = Form::read(page.select("[data-move-message]"), "button");
+        form = Form::read(page.select("[data-move-message] [data-toast]"), "button");
     }
 }
 
@@ -476,7 +485,8 @@ async fn empty_column_top_end_closed_move_and_absent_rank() {
     let b = initialized().await;
     let page = b.get("/board").await;
     let mut add = Form::read(page.select("main"), "button[value=add]");
-    add.set("column", 0, "queue");
+    put(&mut add, "column", "");
+    put(&mut add, "new", "queue");
     b.post(&add, 303, false).await;
     for (id, slot, n) in [
         (CHAPTER, "top", 0),
@@ -540,7 +550,7 @@ async fn empty_column_top_end_closed_move_and_absent_rank() {
             page.select(&format!("[data-closed=queue] [data-card='{id}']"))
                 .exists()
         );
-        let undo = Form::read(page.select("[data-move-message]"), "button");
+        let undo = Form::read(page.select("[data-move-message] [data-toast]"), "button");
         assert_eq!(
             field(&undo, "rank"),
             rank.map(|r| r.to_string()).unwrap_or_default()
@@ -564,9 +574,20 @@ async fn no_rank_reports_both_neighbors_without_writes() {
     let before = snapshot(&b.store);
     let page = Document::from(text(b.post(&drop, 422, true).await).await);
     writes(&b.store, before, &[]);
-    assert!(page.select("[data-move-message]").text().contains(&format!(
-        "no place between {MAINTENANCE} and {CHAPTER}; move {CHAPTER} further down first"
-    )));
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains(&format!(
+                "no place between {MAINTENANCE} and {CHAPTER}; move {CHAPTER} further down first"
+            ))
+    );
+}
+
+/// Sets the field `name` of a form read from the page to one value: a picker's boxes all carry
+/// the name, and the browser posts only the ticked one.
+fn put(form: &mut Form, name: &str, value: &str) {
+    form.fields.retain(|(k, _)| k != name);
+    form.fields.push((name.into(), value.into()));
 }
 
 #[tokio::test]
@@ -574,23 +595,28 @@ async fn columns_round_trip_and_refusals() {
     let b = initialized().await;
     let page = b.get("/board").await;
     let add = Form::read(page.select("main"), "button[value=add]");
-    assert!(page.select("datalist option[value=hpc]").exists());
+    assert!(
+        page.select(".add-column [data-pick] input[name=column][value=hpc]")
+            .exists()
+    );
     assert_eq!(
         field(&add, "hash"),
         ops::load_config(&b.store).unwrap().1.to_string()
     );
     let mut draft = add.clone();
+    put(&mut draft, "column", "");
     for bad in ["BAD NAME", "todo"] {
-        draft.set("column", 0, bad);
+        put(&mut draft, "new", bad);
         let page = refused(&b, &draft, 422).await;
         assert_eq!(
-            page.select("[data-unsaved] input[name=column]")
+            page.select("[data-unsaved] input[name=new]")
                 .attr("value")
                 .as_deref(),
             Some(bad)
         );
+        assert!(page.select("[data-add-column] [data-pop][open]").exists());
     }
-    draft.set("column", 0, "queue");
+    put(&mut draft, "new", "queue");
     let before = snapshot(&b.store);
     b.post(&draft, 303, false).await;
     writes(&b.store, before, &[DocPath::config()]);
@@ -625,7 +651,8 @@ async fn columns_round_trip_and_refusals() {
         .collect::<Vec<_>>();
     ops::set_columns(&b.store, &cols, Expect::Any, "other").unwrap();
     let mut extra = Form::read(b.get("/board").await.select("main"), "button[value=add]");
-    extra.set("column", 0, "extra");
+    put(&mut extra, "column", "");
+    put(&mut extra, "new", "extra");
     refused(&b, &extra, 422).await;
 }
 
