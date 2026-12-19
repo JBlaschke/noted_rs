@@ -165,6 +165,15 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
         let mut fields = toml::from_str::<toml::Table>(front)?;
         fields.insert("body".into(), body.into());
         let mut fields = serde_json::to_value(fields)?;
+        if let Some(rows) = fields["resources"].as_array_mut() {
+            for (row, resource) in rows.iter_mut().zip(&item.resources) {
+                if let Some(blob) = resource.file {
+                    let meta = store.blob_meta(&blob).ok().flatten();
+                    row["media_type"] = meta.as_ref().map(|m| m.media_type.as_str()).into();
+                    row["size"] = meta.as_ref().map(|m| m.size).into();
+                }
+            }
+        }
         if let Some(todo) = &item.todo {
             fields["todo"]["rank"] = serde_json::to_value(&todo.rank)?;
             if let Some(rows) = fields["todo"]["stages"].as_array_mut() {
@@ -208,9 +217,30 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
     }
     println!("{}", item.body);
     for r in item.resources {
-        println!("{} {}", r.title.as_deref().unwrap_or(""), r.url);
+        let title = r.title.as_deref().unwrap_or("");
+        match r.file {
+            None => println!("{} link {title} {}", r.id, r.url),
+            Some(blob) => match store.blob_meta(&blob) {
+                Ok(Some(meta)) => println!(
+                    "{} file {title} {} {}",
+                    r.id,
+                    meta.media_type,
+                    size_label(meta.size)
+                ),
+                _ => println!("{} file {title} (no description)", r.id),
+            },
+        }
     }
     Ok(())
+}
+
+/// A size as the files' lines print it: `812 bytes`, `1.2 kB` or `2.4 MB` (powers of 1000).
+fn size_label(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
 }
 
 /// `noted edit REF`: opens the item file in the editor and validates it on exit.
@@ -270,6 +300,77 @@ pub fn rm(ctx: &Context, args: &cli::RmArgs) -> anyhow::Result<()> {
         DeleteMode::Subtree,
         &ctx.actor(&store)?,
     )?;
+    Ok(())
+}
+
+/// `noted attach REF FILE [--title TEXT]`: stores the file as a blob, then adds a resource for it
+/// with the item's hash read before the copy.
+pub fn attach(ctx: &Context, args: &cli::AttachArgs) -> anyhow::Result<()> {
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let seen = entry(&index, id)?.hash;
+    let file = ops::import_file(&store, &args.file)?;
+    let title = args.title.clone();
+    let named = title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&file.file_name)
+        .to_owned();
+    let (rid, _) = ops::attach_file(
+        &store,
+        &id,
+        &file,
+        title,
+        Expect::Hash(seen),
+        &ctx.actor(&store)?,
+    )
+    .map_err(|error| {
+        if error.is_stale() {
+            anyhow::anyhow!(
+                "the item changed while the file was copied; the file is stored, run the command again"
+            )
+        } else {
+            error.into()
+        }
+    })?;
+    if !ctx.global.quiet {
+        println!(
+            "attached {rid}: {named} ({}, {})",
+            file.media_type,
+            size_label(file.size)
+        );
+    }
+    Ok(())
+}
+
+/// `noted unlink REF RESOURCE`: removes a link or a file resource; a file's bytes stay.
+pub fn unlink(ctx: &Context, args: &cli::UnlinkArgs) -> anyhow::Result<()> {
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let (item, hash) = ops::load_item(&store, &id)?;
+    let removed = item.resource(&args.resource).cloned();
+    ops::remove_resource(
+        &store,
+        &id,
+        &args.resource,
+        Expect::Hash(hash),
+        &ctx.actor(&store)?,
+    )?;
+    if !ctx.global.quiet
+        && let Some(r) = removed
+    {
+        let name = r
+            .title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&r.url);
+        let tail = if r.file.is_some() {
+            "; the file stays in the store"
+        } else {
+            ""
+        };
+        println!("removed {}: {name}{tail}", r.id);
+    }
     Ok(())
 }
 

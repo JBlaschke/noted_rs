@@ -13,6 +13,7 @@ pub fn archive(ctx: &Context, args: &cli::ArchiveArgs) -> anyhow::Result<()> {
     let resources: Vec<_> = item
         .resources
         .iter()
+        .filter(|r| r.file.is_none())
         .filter(|r| match &args.url {
             Some(url) => r.url == *url,
             None => args.all || r.archive.is_none(),

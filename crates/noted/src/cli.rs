@@ -157,6 +157,10 @@ pub enum Command {
     Board(BoardArgs),
     /// Add a link to an item
     Link(LinkArgs),
+    /// Attach a local file to an item as a resource
+    Attach(AttachArgs),
+    /// Remove a link or a file from an item; the file's bytes stay in the store
+    Unlink(UnlinkArgs),
     /// Archive the links of an item into the store
     Archive(ArchiveArgs),
     /// List, create and edit workflows
@@ -625,6 +629,31 @@ pub struct LinkArgs {
     pub archive: bool,
 }
 
+/// `noted attach`
+#[derive(Debug, Args)]
+pub struct AttachArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// The file to store and attach, at most 64 MiB
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// A title for the resource [default: the name of the file]
+    #[arg(long, value_name = "TEXT")]
+    pub title: Option<String>,
+}
+
+/// `noted unlink`
+#[derive(Debug, Args)]
+pub struct UnlinkArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// The id of the resource, as `noted show` prints it
+    #[arg(value_name = "RESOURCE")]
+    pub resource: String,
+}
+
 /// `noted archive`
 #[derive(Debug, Args)]
 pub struct ArchiveArgs {
@@ -822,6 +851,8 @@ mod tests {
             "noted board columns",
             "noted board mv",
             "noted link",
+            "noted attach",
+            "noted unlink",
             "noted archive",
             "noted workflow ls",
             "noted workflow new",
@@ -896,6 +927,9 @@ mod tests {
             "noted todo cancel 01JABC",
             "noted todo reopen 01JABC",
             "noted link 01JABC https://example.org --title Example --archive",
+            "noted attach 01JABC slides.pptx --title Kickoff",
+            "noted attach 01JABC slides.pptx",
+            "noted unlink 01JABC r2k9vd",
             "noted archive 01JABC",
             "noted archive 01JABC --url https://example.org",
             "noted archive 01JABC --all",
@@ -953,6 +987,8 @@ mod tests {
             "noted board mv REF work --unsorted",
             "noted board mv REF work --top --before OTHER",
             "noted board --json init",
+            "noted attach 01JABC",
+            "noted unlink 01JABC",
             "noted add",
             "noted -q -v ls",
             "noted frobnicate",
