@@ -471,6 +471,27 @@ fn submit_change(
                 Some((status, message)),
             );
         }
+        if let Submission::State(f) = form
+            && current.is_some()
+        {
+            let draft = super::item::Draft {
+                status,
+                reason: message.to_owned(),
+                hash: f.hash.clone(),
+                typed: super::item::Typed::State(f.action.clone()),
+            };
+            return super::item::item_response(
+                store,
+                index,
+                user,
+                dashboard.clone(),
+                id,
+                &Default::default(),
+                status,
+                Some(&draft),
+            )
+            .unwrap_or_else(IntoResponse::into_response);
+        }
         let (url, fields) = form.fields(id);
         let frame = Layout {
             editor: false,
