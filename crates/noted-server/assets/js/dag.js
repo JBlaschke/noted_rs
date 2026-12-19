@@ -272,14 +272,23 @@
     return [Number(svg.getAttribute('width')) || box?.width || 0, Number(svg.getAttribute('height')) || box?.height || 0];
   }
 
-  // A picture wider than its column loses its width, so that the page's style shrinks it to the
+  // The width that a picture may have: its column, and never more than the form, which a picture
+  // of its own width would stretch on a narrow page.
+  function room() {
+    const style = getComputedStyle(form);
+    const inner = form.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    return Math.min(drawing.clientWidth || inner, inner > 0 ? inner : Infinity);
+  }
+
+  // A picture wider than its room loses its width, so that the page's style shrinks it to the
   // column (a rule cannot name the camel-cased viewBox, only an absent width).
   function fit() {
     const svg = drawing.querySelector('[data-dag]');
     if (!svg) return;
     const [width, height] = sizeOf(svg);
-    if (!(width > 0)) return;
-    if (drawing.clientWidth > 0 && width > drawing.clientWidth) {
+    const space = room();
+    if (!(width > 0) || !(space > 0)) return;
+    if (width > space) {
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.removeAttribute('width');
       svg.removeAttribute('height');
