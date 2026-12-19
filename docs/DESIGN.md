@@ -6367,7 +6367,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     applies on change (`data-autosubmit`, kept). The row of pills of v1.1 and v1.2 is gone.
   * **Columns.** Each column header holds, in this order, a drag handle (`data-column-handle`,
     for a column other than Unsorted), the label's pill, the number of open cards and a menu
-    (`data-column-menu`: a `<details class="pop">` that is also `data-protect-open`). The menu
+    (`data-column-menu`, on the element that holds the menu and not on the pop-over inside it; the
+    pop-over is a `<details class="pop">` and is the one that is also `data-protect-open`). The menu
     of a column holds, each a form with the `hash` of the `noted.toml` the page showed: **Label**
     (a picker with one choice and, for a name that has no match, "Create label NAME"; Save =
     `change`; the chosen label is posted as `to`, and a name typed for "Create label" is posted
@@ -6376,7 +6377,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     and **Move right** (`left`, `right`) and **Remove column** (asks inside the panel: "The
     label and its items stay", [Remove] [Cancel] = `remove`). The menu of Unsorted holds only
     "Place unsorted todos by their state…" with the number of todos and [Place] [Cancel]
-    (`POST /board/init`). After the last column a dashed "Add column" (`data-add-column`) opens
+    (`POST /board/init`). After the last column a dashed "Add column" (`data-add-column`, on the element that holds it and not on the pop-over inside it) opens
     the same panel with a picker of the labels that are not columns, [Add] [Cancel] (`add`). A
     board with no columns keeps "Set up the board" of v1.2. The Columns box of v1.2 (its
     `<details>`, its one form per column and the loose "Place unsorted todos" button) is gone.
@@ -6389,7 +6390,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   * **Width.** The columns share the width, each at least 264 px and at most 380 px, and scroll
     sideways inside the board region with their header row in view when they do not fit. Compact
     is v1.2's stacked `<details>`.
-  * **Undo (D40).** After a move the page shows a **toast** (`data-toast`, `data-move-message`):
+  * **Undo (D40).** After a move the page shows a **toast** (`data-toast`, inside the element `data-move-message` that holds it):
     "Moved TITLE to COLUMN" (the title cut at 40 characters) with "Undo" (the v1.2 form, the same
     fields) and "✕". It is fixed at the bottom left, out of the flow, so nothing moves; its
     region exists empty from the load as `role="status"`, and the text is put into it when a
@@ -6715,7 +6716,7 @@ as a form post without JavaScript.
   | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `board.js` |
   | `data-card-form` | a card's "Move to" form; `board.js` takes `csrf`, `config` (the hash of the `noted.toml` shown) and `next` from it | `board.js` |
   | `data-closed` | a column's closed half, the `<details>` after its `data-column`; the value is the column's label, empty for Unsorted | `board.js`: keeps it open across a live refresh and, in the tab, across loads |
-  | `data-move-message` | the region of the move message and its Undo; it keeps the move's hash across a live refresh | `board.js` |
+  | `data-move-message` | the element that holds the toast (`data-toast`) with the move message and its Undo; it keeps the move's hash across a live refresh | `board.js` |
   | `data-editor` | a `<textarea>` that the editor may enhance | `editor-glue.js` |
   | `data-preview` | the same textarea: the URL of `POST /preview` for it | `editor-glue.js` |
   | `data-editor-preview` | the empty, hidden region where its preview goes | `editor-glue.js` |
@@ -7074,8 +7075,8 @@ form post without JavaScript.
   | `data-toast` | the toast box, `role="status"`, present from the load | `ui.js`, `board.js` |
   | `data-side` | the side column of the item page | `item.js` |
   | `data-column-handle` | a board column header's drag handle (a focusable button; the column's label as value) | `board.js` |
-  | `data-column-menu` | a column's menu, the `<details class="pop">` (also `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
-  | `data-add-column` | the "Add column" control | `board.js` |
+  | `data-column-menu` | the element that holds a column's menu, not the pop-over inside it (that is a `<details class="pop">` and carries `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
+  | `data-add-column` | the element that holds the "Add column" control, not the `<details class="pop">` inside it | `board.js` |
   | `data-dag` | the region of the graph's SVG (the tracker's keeps `data-tracker`) | `dag.js` |
   | `data-dag-node` | a node; the row's `stage_key` as value | `dag.js` |
   | `data-dag-edge` | an edge's path; `KEY:KEY2` as value | `dag.js` |
@@ -7974,7 +7975,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * a move writes the card as in v1.2 and redirects to `/board?moved=ID&hash=H&from=COL&was=RANK#card-ID`;
     the page draws `[data-toast]` with "Moved TITLE to COLUMN" and the Undo form with `hash`,
     `config`, `column`, `slot`, `anchor` and `next` as the native card form has them, and
-    `[data-move-message]` is on the toast; a reload after another write to the card draws the
+    `[data-move-message]` is the element that holds the toast (the test reads
+    `[data-move-message] [data-toast]`); a reload after another write to the card draws the
     toast without Undo and says that the card changed; an Undo of a card that changed writes
     nothing; a stale `config` is 409 with nothing written;
   * the toast's CSS has `position: fixed`, and no rule of the page makes a card, a column or a

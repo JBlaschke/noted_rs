@@ -77,7 +77,7 @@ async fn fixture_board_is_independent_of_workflow() {
     );
     for label in ["todo", "doing", "blocked", "done"] {
         assert!(
-            page.select(&format!("summary a.label[href='/labels/{label}']"))
+            page.select(&format!(".column-head a.label[href='/labels/{label}']"))
                 .exists()
         );
     }
@@ -220,9 +220,15 @@ async fn move_and_undo_an_unranked_open_card() {
     let paths = [DocPath::item(&id), DocPath::events(&id)];
     let page = b.get("/board").await;
     assert!(
-        page.select("form[action='/board/init'] button")
+        page.select("[data-column-menu=''] [data-pop]")
             .text()
             .contains("Place unsorted todos by their state")
+    );
+    assert_eq!(
+        page.select("[data-column-menu=''] form[action='/board/init'] button")
+            .text()
+            .as_ref(),
+        "Place"
     );
     let form = to(&page, CHAPTER, "queue");
     let before = snapshot(&b.store);
@@ -231,7 +237,7 @@ async fn move_and_undo_an_unranked_open_card() {
     let undo = Form::read(
         b.get(moved.headers()["location"].to_str().unwrap())
             .await
-            .select("[data-move-message]"),
+            .select("[data-move-message] [data-toast]"),
         "button",
     );
     assert_eq!(field(&undo, "rank"), "");
@@ -378,11 +384,11 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     }
     let page = b.get(url).await;
     assert!(
-        page.select("[data-move-message]")
+        page.select("[data-move-message] [data-toast]")
             .text()
             .starts_with(&format!("Moved {} to blocked", before_item.title))
     );
-    let undo = Form::read(page.select("[data-move-message]"), "button");
+    let undo = Form::read(page.select("[data-move-message] [data-toast]"), "button");
     assert_eq!(field(&undo, "hash"), hash.to_string());
     assert_eq!(field(&undo, "next"), "/board?q=chapter");
     let before = snapshot(&b.store);
@@ -395,10 +401,13 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
         .post(&to(&b.get("/board").await, CHAPTER, "doing"), 303, false)
         .await;
     let url = response.headers()["location"].to_str().unwrap();
-    let undo = Form::read(b.get(url).await.select("[data-move-message]"), "button");
+    let undo = Form::read(
+        b.get(url).await.select("[data-move-message] [data-toast]"),
+        "button",
+    );
     external_move(&b.store, CHAPTER, "done", CardSlot::Top);
     for page in [refused(&b, &undo, 409).await, b.get(url).await] {
-        let msg = page.select("[data-move-message]");
+        let msg = page.select("[data-move-message] [data-toast]");
         assert!(
             msg.text()
                 .contains(&format!("{} has changed since the move", before_item.title))
@@ -416,7 +425,7 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     .unwrap();
     let before = snapshot(&b.store);
     let gone = b.get(url).await;
-    let msg = gone.select("[data-move-message]");
+    let msg = gone.select("[data-move-message] [data-toast]");
     assert_eq!(
         msg.text().as_ref(),
         format!("{id} has changed since the move")
@@ -467,7 +476,7 @@ async fn native_move_and_undo_redirect_keep_submitted_query_and_fragment() {
         assert_eq!(pairs["from"], from);
         assert_eq!(pairs["was"], old_rank);
         let page = b.get(request).await;
-        form = Form::read(page.select("[data-move-message]"), "button");
+        form = Form::read(page.select("[data-move-message] [data-toast]"), "button");
     }
 }
 
@@ -476,7 +485,8 @@ async fn empty_column_top_end_closed_move_and_absent_rank() {
     let b = initialized().await;
     let page = b.get("/board").await;
     let mut add = Form::read(page.select("main"), "button[value=add]");
-    add.set("column", 0, "queue");
+    put(&mut add, "column", "");
+    put(&mut add, "new", "queue");
     b.post(&add, 303, false).await;
     for (id, slot, n) in [
         (CHAPTER, "top", 0),
@@ -540,7 +550,7 @@ async fn empty_column_top_end_closed_move_and_absent_rank() {
             page.select(&format!("[data-closed=queue] [data-card='{id}']"))
                 .exists()
         );
-        let undo = Form::read(page.select("[data-move-message]"), "button");
+        let undo = Form::read(page.select("[data-move-message] [data-toast]"), "button");
         assert_eq!(
             field(&undo, "rank"),
             rank.map(|r| r.to_string()).unwrap_or_default()
@@ -564,9 +574,20 @@ async fn no_rank_reports_both_neighbors_without_writes() {
     let before = snapshot(&b.store);
     let page = Document::from(text(b.post(&drop, 422, true).await).await);
     writes(&b.store, before, &[]);
-    assert!(page.select("[data-move-message]").text().contains(&format!(
-        "no place between {MAINTENANCE} and {CHAPTER}; move {CHAPTER} further down first"
-    )));
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains(&format!(
+                "no place between {MAINTENANCE} and {CHAPTER}; move {CHAPTER} further down first"
+            ))
+    );
+}
+
+/// Sets the field `name` of a form read from the page to one value: a picker's boxes all carry
+/// the name, and the browser posts only the ticked one.
+fn put(form: &mut Form, name: &str, value: &str) {
+    form.fields.retain(|(k, _)| k != name);
+    form.fields.push((name.into(), value.into()));
 }
 
 #[tokio::test]
@@ -574,23 +595,28 @@ async fn columns_round_trip_and_refusals() {
     let b = initialized().await;
     let page = b.get("/board").await;
     let add = Form::read(page.select("main"), "button[value=add]");
-    assert!(page.select("datalist option[value=hpc]").exists());
+    assert!(
+        page.select(".add-column [data-pick] input[name=column][value=hpc]")
+            .exists()
+    );
     assert_eq!(
         field(&add, "hash"),
         ops::load_config(&b.store).unwrap().1.to_string()
     );
     let mut draft = add.clone();
+    put(&mut draft, "column", "");
     for bad in ["BAD NAME", "todo"] {
-        draft.set("column", 0, bad);
+        put(&mut draft, "new", bad);
         let page = refused(&b, &draft, 422).await;
         assert_eq!(
-            page.select("[data-unsaved] input[name=column]")
+            page.select("[data-unsaved] input[name=new]")
                 .attr("value")
                 .as_deref(),
             Some(bad)
         );
+        assert!(page.select("[data-add-column] [data-pop][open]").exists());
     }
-    draft.set("column", 0, "queue");
+    put(&mut draft, "new", "queue");
     let before = snapshot(&b.store);
     b.post(&draft, 303, false).await;
     writes(&b.store, before, &[DocPath::config()]);
@@ -625,7 +651,8 @@ async fn columns_round_trip_and_refusals() {
         .collect::<Vec<_>>();
     ops::set_columns(&b.store, &cols, Expect::Any, "other").unwrap();
     let mut extra = Form::read(b.get("/board").await.select("main"), "button[value=add]");
-    extra.set("column", 0, "extra");
+    put(&mut extra, "column", "");
+    put(&mut extra, "new", "extra");
     refused(&b, &extra, 422).await;
 }
 
@@ -875,4 +902,526 @@ async fn board_columns_metadata_filters_and_options() {
             .contains("1 child · subtree 1/4")
     );
     assert!(!list.select("select[name=status]").exists());
+}
+
+fn columns_of(b: &Browser) -> Vec<String> {
+    b.store.config().unwrap().board.columns
+}
+
+fn config_hash(b: &Browser) -> Hash {
+    ops::load_config(&b.store).unwrap().1
+}
+
+/// A form that a script would post to `/board/columns`: the token and the `hash` of the page
+/// and the fields given, and nothing else.
+fn script_form(page: &Document, fields: &[(&str, &str)]) -> Form {
+    let add = Form::read(page.select("main"), "button[value=add]");
+    let mut form = Form {
+        action: add.action.clone(),
+        fields: ["csrf", "hash"]
+            .iter()
+            .map(|name| (name.to_string(), field(&add, name).to_string()))
+            .collect(),
+    };
+    form.fields
+        .extend(fields.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    form
+}
+
+#[tokio::test]
+async fn change_takes_the_picked_label_or_the_typed_name_and_never_both() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let picker =
+        page.select("[data-column-menu=doing] form:has(button[value=change]) input[name=to]");
+    assert!(picker.exists());
+    assert!(
+        picker
+            .iter()
+            .all(|i| i.attr("type").as_deref() == Some("radio")),
+        "the picker's radios are the only inputs named `to` in the form"
+    );
+    let change = Form::read(
+        page.select("[data-column-menu=doing]"),
+        "button[value=change]",
+    );
+    assert_eq!(field(&change, "hash"), config_hash(&b).to_string());
+    assert_eq!(field(&change, "column"), "doing");
+
+    let mut both = change.clone();
+    put(&mut both, "to", "hpc");
+    put(&mut both, "new", "queue");
+    let page = refused(&b, &both, 422).await;
+    let menu = page.select("[data-column-menu=doing]");
+    assert!(menu.select("[data-pop][open]").exists());
+    assert_eq!(
+        menu.select("form[data-unsaved] input[name=new]")
+            .attr("value")
+            .as_deref(),
+        Some("queue")
+    );
+    assert!(
+        menu.select("input[name=to][value=hpc][checked]").exists(),
+        "the picked label is still ticked"
+    );
+    let mut neither = change.clone();
+    put(&mut neither, "to", "");
+    put(&mut neither, "new", "");
+    refused(&b, &neither, 422).await;
+    let mut taken = change.clone();
+    put(&mut taken, "to", "done");
+    put(&mut taken, "new", "");
+    let page = refused(&b, &taken, 422).await;
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains("done is already a column")
+    );
+    let mut bad = change.clone();
+    put(&mut bad, "to", "");
+    put(&mut bad, "new", "BAD NAME");
+    let page = refused(&b, &bad, 422).await;
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains("lowercase letters")
+    );
+    assert_eq!(
+        page.select("[data-column-menu=doing] form[data-unsaved] input[name=new]")
+            .attr("value")
+            .as_deref(),
+        Some("BAD NAME")
+    );
+
+    let mut pick = change.clone();
+    put(&mut pick, "to", "hpc");
+    put(&mut pick, "new", "");
+    let before = snapshot(&b.store);
+    b.post(&pick, 303, false).await;
+    writes(&b.store, before, &[DocPath::config()]);
+    assert_eq!(columns_of(&b), ["todo", "hpc", "blocked", "done"]);
+
+    let page = b.get("/board").await;
+    let mut typed = Form::read(
+        page.select("[data-column-menu=hpc]"),
+        "button[value=change]",
+    );
+    put(&mut typed, "to", "");
+    put(&mut typed, "new", "queue");
+    let before = snapshot(&b.store);
+    b.post(&typed, 303, false).await;
+    writes(&b.store, before, &[DocPath::config()]);
+    assert_eq!(columns_of(&b), ["todo", "queue", "blocked", "done"]);
+}
+
+#[tokio::test]
+async fn a_stale_column_form_is_409_with_its_menu_open_and_the_typed_value() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let mut rename = Form::read(
+        page.select("[data-column-menu=doing]"),
+        "button[value=rename]",
+    );
+    put(&mut rename, "to", "wip");
+    let mut change = Form::read(
+        page.select("[data-column-menu=doing]"),
+        "button[value=change]",
+    );
+    put(&mut change, "to", "");
+    put(&mut change, "new", "queue");
+    let swapped: Vec<String> = ["doing", "todo", "blocked", "done"]
+        .map(String::from)
+        .into();
+    ops::set_columns(&b.store, &swapped, Expect::Any, "other").unwrap();
+    let page = refused(&b, &rename, 409).await;
+    let menu = page.select("[data-column-menu=doing]");
+    assert!(menu.select("[data-pop][open]").exists());
+    assert!(
+        menu.select("details.menu-item[open] form[data-unsaved]")
+            .exists()
+    );
+    assert_eq!(
+        menu.select("details.menu-item[open] input[name=to]")
+            .attr("value")
+            .as_deref(),
+        Some("wip")
+    );
+    let page = refused(&b, &change, 409).await;
+    assert_eq!(
+        page.select("[data-column-menu=doing] form[data-unsaved] input[name=new]")
+            .attr("value")
+            .as_deref(),
+        Some("queue")
+    );
+    assert_eq!(columns_of(&b), swapped);
+    let toast = page.select("[data-move-message] [data-toast]");
+    assert!(
+        !toast.text().trim().is_empty(),
+        "the refusal is in the toast"
+    );
+    assert!(!toast.select("form").exists(), "and has no Undo");
+}
+
+#[tokio::test]
+async fn rename_shows_the_count_and_writes_each_document_once() {
+    let b = initialized().await;
+    let index = Index::build(&b.store).unwrap();
+    let (name, count) = ["todo", "doing", "blocked", "done"]
+        .iter()
+        .map(|name| {
+            let items = index
+                .labels()
+                .into_iter()
+                .find(|l| l.name == *name)
+                .map_or(0, |l| l.items);
+            (*name, items)
+        })
+        .max_by_key(|(_, items)| *items)
+        .unwrap();
+    assert!(
+        count > 1,
+        "the fixture has a column that several items carry"
+    );
+    let page = b.get("/board").await;
+    let menu = page.select(&format!("[data-column-menu={name}]"));
+    assert!(
+        menu.select("details.menu-item")
+            .text()
+            .contains(&format!("{count} items carry it"))
+    );
+    let mut form = Form::read(menu, "button[value=rename]");
+    assert_eq!(field(&form, "hash"), config_hash(&b).to_string());
+    put(&mut form, "to", "queued");
+    let before = snapshot(&b.store);
+    b.post(&form, 303, false).await;
+    let after = snapshot(&b.store);
+    let changed: BTreeSet<_> = before
+        .1
+        .keys()
+        .chain(after.1.keys())
+        .filter(|p| before.1.get(*p) != after.1.get(*p))
+        .collect();
+    assert_eq!(
+        after.0 - before.0,
+        changed.len() as u64,
+        "each document is written once"
+    );
+    assert!(changed.contains(&DocPath::config()));
+    assert!(changed.len() > count, "the items that carried it changed");
+    let index = Index::build(&b.store).unwrap();
+    let carried = |label: &str| {
+        index
+            .labels()
+            .into_iter()
+            .find(|l| l.name == label)
+            .map_or(0, |l| l.items)
+    };
+    assert_eq!((carried(name), carried("queued")), (0, count));
+    assert!(columns_of(&b).contains(&"queued".to_string()));
+    refused(&b, &form, 409).await;
+
+    let page = b.get("/board").await;
+    let mut clash = Form::read(
+        page.select("[data-column-menu=queued]"),
+        "button[value=rename]",
+    );
+    let other = columns_of(&b).into_iter().find(|c| c != "queued").unwrap();
+    put(&mut clash, "to", &other);
+    let page = refused(&b, &clash, 422).await;
+    let menu = page.select("[data-column-menu=queued]");
+    assert!(menu.select("[data-pop][open]").exists());
+    assert_eq!(
+        menu.select("details.menu-item[open] input[name=to]")
+            .attr("value")
+            .as_deref(),
+        Some(other.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_dragged_column_and_the_native_buttons_post_the_same_fields_and_give_the_same_bytes() {
+    let native = initialized().await;
+    let dragged = initialized().await;
+    assert_eq!(config_hash(&native), config_hash(&dragged));
+    let page = native.get("/board").await;
+    let right = Form::read(
+        page.select("[data-column-menu=todo]"),
+        "button[value=right]",
+    );
+    let names: BTreeSet<&str> = right
+        .fields
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| !k.starts_with("revision-"))
+        .collect();
+    assert_eq!(names, BTreeSet::from(["action", "column", "csrf", "hash"]));
+    let left = Form::read(page.select("[data-column-menu=done]"), "button[value=left]");
+    assert_eq!(left.action, right.action);
+
+    for anchor in ["blocked", "done", ""] {
+        let page = native.get("/board").await;
+        let right = Form::read(
+            page.select("[data-column-menu=todo]"),
+            "button[value=right]",
+        );
+        native.post(&right, 303, false).await;
+        let page = dragged.get("/board").await;
+        let drag = script_form(
+            &page,
+            &[("action", "move"), ("column", "todo"), ("anchor", anchor)],
+        );
+        assert_eq!(drag.action, right.action);
+        dragged.post(&drag, 303, false).await;
+        assert_eq!(
+            columns_of(&native),
+            columns_of(&dragged),
+            "anchor {anchor:?}"
+        );
+        assert_eq!(
+            config_hash(&native),
+            config_hash(&dragged),
+            "anchor {anchor:?}"
+        );
+    }
+    assert_eq!(columns_of(&dragged), ["doing", "blocked", "done", "todo"]);
+
+    let page = dragged.get("/board").await;
+    for fields in [
+        [("action", "move"), ("column", "doing"), ("anchor", "doing")],
+        [
+            ("action", "move"),
+            ("column", "doing"),
+            ("anchor", "missing"),
+        ],
+        [("action", "move"), ("column", "missing"), ("anchor", "")],
+        [("action", "move"), ("column", ""), ("anchor", "doing")],
+        [("action", "remove"), ("column", ""), ("anchor", "")],
+        [("action", "left"), ("column", ""), ("anchor", "")],
+        [("action", "right"), ("column", ""), ("anchor", "")],
+    ] {
+        refused(&dragged, &script_form(&page, &fields), 422).await;
+    }
+}
+
+#[tokio::test]
+async fn unsorted_has_no_handle_and_a_menu_that_only_places_and_an_empty_board_keeps_set_up() {
+    let b = Browser::new().await;
+    let page = b.get("/board").await;
+    let set_up = page.select("form[action='/board/init'] button");
+    assert_eq!(set_up.text().trim(), "Set up the board");
+    assert!(!page.select("[data-column-menu]").exists());
+    assert!(!page.select("[data-column-handle]").exists());
+    assert!(page.select("[data-add-column]").exists());
+
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    assert!(!page.select("details.board-settings").exists());
+    let handles: Vec<String> = page
+        .select("[data-column-handle]")
+        .iter()
+        .map(|h| h.attr("data-column-handle").unwrap().to_string())
+        .collect();
+    assert_eq!(handles, ["todo", "doing", "blocked", "done"]);
+    assert!(
+        page.select("[data-column-handle]")
+            .iter()
+            .all(|h| h.attr("hidden").is_some() && h.is("button")),
+        "a handle is a button that a script shows"
+    );
+    assert!(
+        !page.select("[data-column-menu='']").exists(),
+        "nothing to place"
+    );
+
+    let rest: Vec<String> = ["doing", "blocked", "done"].map(String::from).into();
+    ops::set_columns(&b.store, &rest, Expect::Any, "other").unwrap();
+    let page = b.get("/board").await;
+    let unsorted = page.select("[data-column-menu='']");
+    assert!(unsorted.exists());
+    for gone in ["left", "right", "remove", "change", "rename"] {
+        assert!(!unsorted.select(&format!("button[value={gone}]")).exists());
+    }
+    assert!(
+        unsorted
+            .text()
+            .contains("Place unsorted todos by their state")
+    );
+    let place = Form::read(unsorted, "form[action='/board/init'] button");
+    assert_eq!(place.action, "/board/init");
+    assert_eq!(field(&place, "hash"), config_hash(&b).to_string());
+    b.post(&place, 303, false).await;
+    b.get("/board").await;
+}
+
+#[tokio::test]
+async fn the_filter_bar_is_a_get_form_with_the_v12_fields_and_autosubmit() {
+    let b = initialized().await;
+    let page = b.get("/board?q=lovelace").await;
+    let form = page.select("form.board-filters[method=get][action='/board']");
+    assert!(form.exists());
+    for name in ["tag", "workflow"] {
+        assert!(
+            form.select(&format!("select[name={name}][data-autosubmit]"))
+                .exists(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        form.select("input[name=q]").attr("value").as_deref(),
+        Some("lovelace")
+    );
+    assert!(
+        form.select("button").exists(),
+        "a button for a page without a script"
+    );
+    let scoped = b.get("/board?parent=01M6DPMPN23TA05G041K85P5Y0").await;
+    let chip = scoped.select("a.scope-chip");
+    assert!(chip.text().starts_with("In: "));
+    assert_eq!(chip.attr("href").as_deref(), Some("/board"));
+    assert_eq!(
+        scoped
+            .select("form.board-filters input[name=parent]")
+            .attr("value")
+            .as_deref(),
+        Some("01M6DPMPN23TA05G041K85P5Y0")
+    );
+}
+
+#[tokio::test]
+async fn the_toast_box_is_there_from_the_load_inside_the_element_that_holds_it() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let holder = page.select("[data-move-message]");
+    assert_eq!(holder.length(), 1);
+    assert!(
+        holder.is("slot"),
+        "a `slot` draws no box, so the v1.2 rule for the holder adds no bar"
+    );
+    let toast = holder.select("[data-toast][role=status]");
+    assert_eq!(toast.length(), 1);
+    assert!(
+        toast.children().length() == 0,
+        "empty until something is said"
+    );
+}
+
+fn assets() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
+}
+
+#[test]
+fn the_toast_is_fixed_and_no_rule_makes_a_card_a_column_or_a_heading_depend_on_it() {
+    let base = fs::read_to_string(assets().join("css/base.css")).unwrap();
+    let toast = base
+        .lines()
+        .find(|l| l.starts_with(".toast {"))
+        .expect("the rule of the toast");
+    assert!(toast.contains("position: fixed"), "{toast}");
+    for name in [
+        "base",
+        "board",
+        "items",
+        "pages",
+        "labels",
+        "item",
+        "stages",
+        "workflows",
+        "tree",
+    ] {
+        let Ok(css) = fs::read_to_string(assets().join(format!("css/{name}.css"))) else {
+            continue;
+        };
+        let css = css
+            .split("*/")
+            .map(|part| part.split("/*").next().unwrap_or_default())
+            .collect::<String>();
+        for rule in css.split('}') {
+            let Some((selectors, _)) = rule.rsplit_once('{') else {
+                continue;
+            };
+            // What follows the last `{` before the declarations: inside an `@media` or an
+            // `@keyframes` block, the selector or the keyframe selector of this rule.
+            let selectors = selectors.rsplit('{').next().unwrap_or_default();
+            if !selectors.contains("toast") && !selectors.contains("data-move-message") {
+                continue;
+            }
+            assert!(
+                !selectors.contains(":has("),
+                "{name}.css: {selectors} looks at what the toast holds"
+            );
+            // Without the arguments of `:is(..)` and `:not(..)`, whose commas are not a list.
+            let mut flat = String::new();
+            let mut depth = 0;
+            for c in selectors.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ if depth == 0 => flat.push(c),
+                    _ => {}
+                }
+            }
+            for selector in flat.split(',') {
+                let selector = selector.trim();
+                if !selector.contains("toast") && !selector.contains("data-move-message") {
+                    continue;
+                }
+                assert!(
+                    !selector.contains('+') && !selector.contains('~'),
+                    "{name}.css: {selector} reaches the siblings of the toast"
+                );
+                let first = selector.split_whitespace().next().unwrap_or_default();
+                assert!(
+                    first.contains("toast") || first.contains("data-move-message"),
+                    "{name}.css: {selector} styles something that the toast does not hold"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn the_drop_target_between_headers_finds_the_anchor() {
+    let script = assets().join("js/board.js");
+    let program = r#"
+const fs = require('fs'), assert = require('assert');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const start = source.indexOf('// drop-anchor:begin');
+const end = source.indexOf('// drop-anchor:end');
+assert(start > 0 && end > start, 'the markers are in the script');
+const dropAnchor = new Function(source.slice(start, end) + '; return dropAnchor;')();
+const row = labels => labels.map((label, i) => ({label, left: i * 100, right: i * 100 + 100}));
+const abc = row(['a', 'b', 'c']);
+assert.strictEqual(dropAnchor(abc, 20, 'b'), 'a');
+assert.strictEqual(dropAnchor(abc, 49, 'b'), 'a');
+assert.strictEqual(dropAnchor(abc, 51, 'b'), null);
+assert.strictEqual(dropAnchor(abc, 150, 'b'), null);
+assert.strictEqual(dropAnchor(abc, 249, 'b'), null);
+assert.strictEqual(dropAnchor(abc, 251, 'b'), '');
+assert.strictEqual(dropAnchor(abc, 5000, 'b'), '');
+assert.strictEqual(dropAnchor(abc, -40, 'b'), 'a');
+assert.strictEqual(dropAnchor(abc, 20, 'a'), null);
+assert.strictEqual(dropAnchor(abc, 120, 'a'), null);
+assert.strictEqual(dropAnchor(abc, 151, 'a'), 'c');
+assert.strictEqual(dropAnchor(abc, 249, 'a'), 'c');
+assert.strictEqual(dropAnchor(abc, 250, 'a'), '');
+assert.strictEqual(dropAnchor(abc, 260, 'a'), '');
+assert.strictEqual(dropAnchor(abc, 290, 'c'), null);
+assert.strictEqual(dropAnchor(abc, 120, 'c'), 'b');
+assert.strictEqual(dropAnchor(abc, 20, 'c'), 'a');
+assert.strictEqual(dropAnchor(row(['a']), 50, 'a'), null);
+assert.strictEqual(dropAnchor([], 50, 'a'), '');
+console.log('ok');
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(program)
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
