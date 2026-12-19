@@ -2579,7 +2579,7 @@ and `remove_resource` do not either; `archived` stays the archive's).
 // ops.rs (edit_resource) and ops/files.rs, which `ops` declares and re-exports
 pub struct ResourcePatch {                // Default
     pub url: Option<String>,              // None: unchanged. A link's address; refused (Invalid) for a file
-    pub title: Option<Option<String>>,    // None: unchanged; Some(None), or Some(Some("")) after trim: no title
+    pub title: Option<Option<String>>,    // None: unchanged; Some(None), or Some(Some("")) after trim: no title; refused (Invalid) for a file
 }
 pub fn edit_resource(store: &Store, id: &ItemId, resource: &str, patch: ResourcePatch, expect: Expect,
                      actor: &str) -> Result<Option<Change>, OpError>;   // Ok(None): the patch changes nothing, nothing is written
@@ -2605,6 +2605,16 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   and returns `Ok(None)`, so Save without an edit is not a stale write waiting to happen.
   Reason for one op with two fields: both are one form (§10.2) and one prompt pair (§9), and
   one hash decides both. A resource's note is `set_resource_note`, as before.
+  **A title** of a resource is one line of at most `limits::MAX_TITLE_CHARS` (200) characters:
+  `edit_resource` and `attach_file` refuse more, or a line break, as `Invalid` with the key
+  `resources[n].title` (`Item::validate` checks no resource title length today and still does
+  not: reading is tolerant). `edit_resource` also refuses to remove or blank the title of a
+  **file** resource (`Invalid`, the same key): a file resource always has a name to show. That
+  covers the places that draw a resource by `title` or else `url`, which is empty for a file
+  (`pages/activity.rs`, `pages/item.rs` in the note page's heading, `noted-tui`'s `views/item.rs`,
+  `views/editor.rs`, `views/items.rs`, which replaced `views/tree.rs`): none of them meets an untitled file that an op wrote. A
+  file resource that a hand edit leaves untitled is drawn with an empty name next to its kind
+  word and is not damage (`noted doctor` does not list it).
 * **`seal_file`** finishes a `BlobWriter` (`Store::blob_writer`; the writer refuses more than
   `MAX_BLOB_BYTES` and discards its bytes when dropped), refuses zero bytes (`Invalid`, key
   `file`, "the file is empty": a browser sends an empty part when no file is chosen), and
@@ -5989,7 +5999,7 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | `GET /items/{id}/stages/{sid}/text` | | 200: the stage text page; 404 unknown item or stage |
 | `GET /items/{id}/resources/{rid}/note` | | 200: the resource note page; 404 unknown item or resource |
 | `POST /items/{id}/resources/{rid}/note` | `hash`, `text`, `escaped_text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
-| `POST /items/{id}/resources/{rid}` | `hash`, `url` (a link only), `title` | v1.3. `ops::edit_resource`. Redirect to `/items/{id}#resource-{rid}`. Changing the address of an archived link removes its archived copy (§5.4), and the Edit pop-over says so before it is saved. 409 stale and 422 (not an `http(s)` address, a `url` for a file, a title over the bound): the item page again with that resource's Edit pop-over open, the typed values and `data-unsaved` |
+| `POST /items/{id}/resources/{rid}` | `hash`, `url` (a link only), `title` | v1.3. `ops::edit_resource`. Redirect to `/items/{id}#resource-{rid}`. Changing the address of an archived link removes its archived copy (§5.4), and the Edit pop-over says so before it is saved. 409 stale and 422 (not an `http(s)` address, a `url` for a file, an empty title for a file, a title of more than `MAX_TITLE_CHARS` characters or with a line break): the item page again with that resource's Edit pop-over open, the typed values and `data-unsaved` |
 | `POST /items/{id}/resources/{rid}/delete` | `hash` | v1.3. `ops::remove_resource`. Redirect to `/items/{id}#resources`. 409 stale: the item page again with that resource's Delete pop-over open and "the item changed; look again and delete". The pop-over's text says, for a file, "The file stays in the store" |
 | `POST /items/{id}/files` | `multipart/form-data`: `csrf`, `hash`, `title` (optional), then `file` | v1.3. §5.6 "Upload": `ops::seal_file`, then `ops::attach_file` with `hash`. 303 to `/items/{id}#resource-{rid}`. 409 stale: the page again with the Attach pop-over open, the typed title, `data-unsaved` and "choose the file again" (the bytes are stored; the second try finds them); 413 too large: the same, "larger than 64 MiB"; 422 no file or empty file; 503 busy; 400 a field after the file |
 | `POST /preview` | query `item` (optional), `body`, `escaped_body` | 200 `text/html; charset=utf-8`, `Cache-Control: no-store`: the fragment `render_markdown` makes of `body` with `page_budget()`, its `noted:` links resolved against the index and, with `item`, that item's archived resources; no page frame. 422 a bad `\0` escape, with the reason as a fragment. An unknown `item` renders as if none was given |
@@ -8101,7 +8111,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     the key `resources[n].url` and writes nothing; a patch that equals the stored values returns
     `Ok(None)` and the file's bytes and `updated` are as they were; a new address removes
     `archive` and `archived_at` and leaves the blob; `title: Some(None)` and `Some(Some("  "))` remove
-    the title; exactly one path is written (the item) and no event line; no other resource of the
+    the title of a link and are `Invalid` (key `resources[n].title`, nothing written) for a file
+    resource; a title of 201 characters and a title with a line feed are `Invalid` for either kind
+    (`attach_file` too, in WP-146's case); exactly one path is written (the item) and no event line; no other resource of the
     item and no other item changes.
   * **WP-146** (`noted-core/tests/{item_format,files,merge_items,schema}.rs`,
     `noted-sync/tests/{files,schema}.rs`):
