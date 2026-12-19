@@ -418,6 +418,40 @@ fn the_command_section_in_the_line_offers_no_back() {
     }
 }
 
+/// Everything Help shows from where the view is: its frames from the top to the end.
+fn help_text(state: &mut State, store: &Store, width: u16, height: u16) -> String {
+    let mut text = render_to_string(state, width, height);
+    for _ in 0..12 {
+        drive(state, store, [Msg::Key(press("PgDn").unwrap())]);
+        text.push_str(&render_to_string(state, width, height));
+    }
+    text
+}
+
+#[test]
+fn help_lists_f1_only_where_it_acts() {
+    // `?` is help in the list (DESIGN 9 "Keys (v1.3)"); `F1` is the filter line's key, where
+    // `?` is text. A row that names a key that does nothing is a lie.
+    for (width, height) in [(160, 45), (80, 24)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "?");
+        assert_eq!(state.view, ViewId::Help);
+        let text = help_text(&mut state, &store, width, height);
+        assert!(text.contains("?: help"), "{width}x{height}\n{text}");
+        assert!(!text.contains("F1"), "{width}x{height}\n{text}");
+
+        keys(&mut state, &store, "\x1b/");
+        assert_eq!(state.items.focus(), Focus::Filter);
+        keys(&mut state, &store, "\u{1}");
+        assert_eq!(state.view, ViewId::Help);
+        let text = help_text(&mut state, &store, width, height);
+        assert!(text.contains("F1: help"), "{width}x{height}\n{text}");
+        keys(&mut state, &store, "\x1b");
+        assert_eq!(state.view, ViewId::Items);
+        assert_eq!(state.items.focus(), Focus::Filter);
+    }
+}
+
 #[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);

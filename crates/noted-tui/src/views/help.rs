@@ -164,6 +164,13 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
         if !keymap::visible_in_help(state, binding) {
             continue;
         }
+        // `?` opens Help everywhere; the view's `F1` is the filter line's own, where `?` is text.
+        if !typing
+            && binding.action == keymap::Action::ViewHelp
+            && binding.scope != keymap::Scope::Global
+        {
+            continue;
+        }
         // The line's cursor keys are the ones its hint above lists.
         if typing
             && matches!(
