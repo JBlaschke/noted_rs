@@ -359,14 +359,9 @@ impl Rng {
 fn generated(rng: &mut Rng) -> Option<(Vec<Stage>, Layout)> {
     let n = 2 + rng.below(11);
     let density = 1 + rng.below(5);
-    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for to in 1..n {
-        for from in 0..to {
-            if rng.below(10) < density {
-                needs[to].push(from);
-            }
-        }
-    }
+    let mut needs: Vec<Vec<usize>> = (0..n)
+        .map(|to| (0..to).filter(|_| rng.below(10) < density).collect())
+        .collect();
     if rng.below(10) == 0 {
         needs[0].push(n - 1);
     }
