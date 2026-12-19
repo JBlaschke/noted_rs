@@ -85,7 +85,7 @@ async fn new_pages_use_native_fields_local_assets_and_the_same_origin_policy() {
         "/workflows",
         "/workflows/simple",
         "/workflows?name=Example",
-        "/search?q=slurm",
+        "/items?q=slurm&sort=best",
     ] {
         let resp = get(&b, path, None).await;
         assert_eq!(resp.status(), 200);

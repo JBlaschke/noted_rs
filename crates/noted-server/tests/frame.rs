@@ -61,7 +61,7 @@ async fn native_forms_key_history_to_the_version_they_submit() {
     let b = Browser::new().await;
     let item = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
     let stale = noted_core::Hash::of(b"older version").to_string();
-    for path in ["/board", "/todos?view=all"] {
+    for path in ["/board", "/items?kind=todo&state=all&sort=due"] {
         check_page_forms(&b.get(path).await);
     }
     for (path, submitter, keep_stale) in [
@@ -182,7 +182,7 @@ async fn stage_rename_history_cannot_follow_a_reordered_or_removed_row() {
 #[tokio::test]
 async fn signed_in_frame_has_labels_and_orders_stylesheets() {
     let browser = dashboard_forms::Browser::new().await;
-    for path in ["/board", "/tree", "/todos", "/workflows", "/search"] {
+    for path in ["/board", "/items", "/items?kind=todo&state=open&sort=due", "/workflows", "/items?sort=best"] {
         let doc = browser.get(path).await;
         for nav in [".desktop-nav", "details.more nav"] {
             assert!(
@@ -228,7 +228,7 @@ async fn signed_in_frame_has_labels_and_orders_stylesheets() {
             "{path}"
         );
     }
-    let tree = browser.get("/tree").await;
+    let tree = browser.get("/items").await;
     assert!(tree.select("a.label[href='/labels/maintenance']").exists());
 }
 

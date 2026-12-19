@@ -439,7 +439,7 @@ fn tree_list(ctx: &Rows<'_>, rows: &[&ItemRow], found: bool) -> Html {
 
 /// Any other sort: one list, each row with its parent's title and a "Next stage" form.
 fn flat_list(ctx: &Rows<'_>, rows: &[&ItemRow]) -> Html {
-    html! { ul.items-flat { @for row in rows { li { (item_row(ctx, row, true)) } } } }
+    html! { ol.items-flat { @for row in rows { li { (item_row(ctx, row, true)) } } } }
 }
 
 fn depth_class(depth: usize) -> String {
@@ -465,21 +465,24 @@ fn item_row(ctx: &Rows<'_>, row: &ItemRow, flat: bool) -> Html {
         titles.push(&entry.title);
         titles.join(" / ")
     });
-    html! {
-        div.tree-row.item-row.muted[!row.matched] data-item=(entry.id) {
-            (layout::kind_glyph(entry.kind))
-            a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
-            span.tree-meta {
-                span.item-state { @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) } }
-                span.item-progress { (layout::progress(ctx.index.rollup(&entry.id))) }
-                span.item-due { (layout::due_date(todo.and_then(|t| t.due), ctx.today)) }
-                span.item-labels { (layout::labels(&entry.tags, &ctx.config.labels)) }
-                @if flat {
-                    span.item-parent { @if let Some(parent) = parent { (&parent.title) } }
-                    span.item-next { (next_stage(ctx, entry)) }
-                }
+    let cells = html! {
+        (layout::kind_glyph(entry.kind))
+        a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
+        span.tree-meta {
+            span.item-state { @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) } }
+            span.item-progress { (layout::progress(ctx.index.rollup(&entry.id))) }
+            span.item-due { (layout::due_date(todo.and_then(|t| t.due), ctx.today)) }
+            span.item-labels { (layout::labels(&entry.tags, &ctx.config.labels)) }
+            @if flat {
+                span.item-parent { @if let Some(parent) = parent { (&parent.title) } }
+                span.item-next { (next_stage(ctx, entry)) }
             }
         }
+    };
+    if flat {
+        html! { article.tree-row.item-row.muted[!row.matched] data-item=(entry.id) { (cells) } }
+    } else {
+        html! { div.tree-row.item-row.muted[!row.matched] data-item=(entry.id) { (cells) } }
     }
 }
 
