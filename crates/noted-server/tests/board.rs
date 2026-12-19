@@ -892,7 +892,9 @@ async fn board_columns_metadata_filters_and_options() {
             assert_eq!(values, expected);
         }
     }
-    let list = browser.get("/items?q=lovelace&kind=todo&state=open&sort=due").await;
+    let list = browser
+        .get("/items?q=lovelace&kind=todo&state=open&sort=due")
+        .await;
     assert_eq!(list.select("article").length(), 1);
     assert_eq!(list.select("article progress").length(), 1);
     assert!(list.select("article .badge").exists());

@@ -180,7 +180,9 @@ async fn fifty_redirects_and_searches_observe_every_creation() {
         let path = b.create(&title, "").await;
         assert_eq!(b.get(&path).await.select("main h1").text().as_ref(), title);
         // Search consumes AppState's index, whereas the v1 item handler loads the file.
-        let search = b.get(&format!("/items?q=Creation+round+{round}&sort=best")).await;
+        let search = b
+            .get(&format!("/items?q=Creation+round+{round}&sort=best"))
+            .await;
         assert!(search.select(&format!("ol a[href='{path}']")).exists());
     }
 }

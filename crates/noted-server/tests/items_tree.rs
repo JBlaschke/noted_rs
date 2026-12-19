@@ -249,6 +249,7 @@ mod items_page {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use axum::response::Response;
     use noted_core::{Index, ItemFilter, Preset};
     use tower::ServiceExt;
 
@@ -270,14 +271,14 @@ mod items_page {
             .unwrap()
     }
 
+    const SAME: [(&str, &str); 1] = [("sec-fetch-site", "same-origin")];
+
     fn location(response: &Response) -> String {
         response.headers()[header::LOCATION]
             .to_str()
             .unwrap()
             .to_owned()
     }
-
-    use axum::response::Response;
 
     #[tokio::test]
     async fn old_addresses_redirect_with_their_filters_mapped() {
@@ -420,8 +421,6 @@ mod items_page {
                 "Sort: Last change ✕"
             ]
         );
-        let full =
-            "/items?q=%20psu%20&kind=todo&state=blocked&label=a&label=b&due=overdue&sort=updated";
         let without = chips
             .select(".chip a")
             .iter()
@@ -746,5 +745,105 @@ mod items_page {
                 .select(&format!("[data-items] a[href='{path}']"))
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn peek_is_a_fragment_that_needs_a_session_and_the_same_origin() {
+        let b = Browser::new("store-basic", true).await;
+        let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+        let before = (b.store.head_seq(), b.store.list().unwrap());
+        let ok = send(&b, "GET", &format!("/items/{id}/peek"), &SAME).await;
+        assert_eq!(ok.status(), 200);
+        assert_eq!(ok.headers()[header::CACHE_CONTROL], "no-store");
+        let fragment = document(ok).await;
+        assert!(!fragment.select("html, body, header nav").exists());
+        let article = fragment.select("article.peek");
+        assert!(article.select("h2").text().contains("Lovelace"));
+        assert!(article.select(".badge").exists());
+        assert!(article.select("progress").exists());
+        assert!(article.select("a.label").exists());
+        assert!(article.select(".markdown").exists());
+        assert!(article.select(".peek-stages li .badge").exists());
+        assert_eq!(
+            article.select("a.btn").attr("href").unwrap().as_ref(),
+            format!("/items/{id}")
+        );
+
+        let anonymous = b
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/items/{id}/peek"))
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), 401);
+        for (name, value) in [
+            ("origin", "http://elsewhere.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let cross = send(&b, "GET", &format!("/items/{id}/peek"), &[(name, value)]).await;
+            assert_eq!(cross.status(), 403, "{name}");
+        }
+        let same = send(
+            &b,
+            "GET",
+            &format!("/items/{id}/peek"),
+            &[
+                ("origin", "http://localhost"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        )
+        .await;
+        assert_eq!(same.status(), 200);
+
+        for missing in ["01M9SY6DNVZS8JAG15ZS5YMNRQ", "not-an-id"] {
+            let gone = send(&b, "GET", &format!("/items/{missing}/peek"), &SAME).await;
+            assert_eq!(gone.status(), 404, "{missing}");
+            assert_eq!(gone.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(
+                document(gone)
+                    .await
+                    .select("p")
+                    .text()
+                    .contains("No such item")
+            );
+        }
+        assert_eq!(
+            send(&b, "POST", &format!("/items/{id}/peek"), &SAME)
+                .await
+                .status(),
+            405
+        );
+        assert_eq!(before, (b.store.head_seq(), b.store.list().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn peek_escapes_markup_in_a_title_a_label_and_the_body() {
+        let b = Browser::new("store-basic", false).await;
+        let index = Index::build(&b.store).unwrap();
+        let (id, _) = noted_core::ops::create_item(
+            &b.store,
+            &index,
+            noted_core::ops::NewItem {
+                title: "<img src=x onerror=alert(1)> & <b>bold</b>".into(),
+                body: "<script>alert(2)</script> and [x](javascript:alert(3))\n".into(),
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap();
+        let response = send(&b, "GET", &format!("/items/{id}/peek"), &SAME).await;
+        assert_eq!(response.status(), 200);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &lt;b&gt;bold&lt;/b&gt;"));
+        assert!(!html.contains("<img") && !html.contains("<script") && !html.contains("<b>"));
+        assert!(!html.contains("javascript:"));
     }
 }

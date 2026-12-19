@@ -24,7 +24,7 @@ pub async fn search(
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, PageError> {
     let filter = ItemFilter {
-        text: query.q.filter(|q| !q.is_empty()),
+        text: query.q.filter(|q| !q.trim().is_empty()),
         sort: ItemSort::Best,
         ..ItemFilter::default()
     };
