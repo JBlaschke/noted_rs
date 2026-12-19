@@ -382,20 +382,40 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
     );
     f.set("add", 0, "bad name");
     for status in [409, 422] {
-        let doc = rejected(&b, &f, status).await;
-        assert!(doc.select("main h1").text().contains("Slurm accounting"));
-        let sidebar = doc.select("aside form[data-unsaved]");
+        let before = snapshot(&b.store);
+        let current = ops::load_item(&b.store, &id).unwrap().1.to_string();
+        let doc = Document::from(text(b.post(&f, status, false).await).await);
+        assert_eq!(snapshot(&b.store), before);
+        assert!(doc.select("main [role=alert]").exists());
+        // A 409 shows the current item, so Save applies the typed values to it; a 422 keeps
+        // the version the author saw.
+        let shown = if status == 409 {
+            current
+        } else {
+            value(&f, "hash").to_owned()
+        };
         assert_eq!(
-            sidebar.select("input[name=add]").attr("value").as_deref(),
-            Some("bad name")
-        );
-        assert_eq!(
-            sidebar
-                .select("input[name=remove]")
+            doc.select("aside form[data-unsaved] input[name=hash]")
                 .attr("value")
                 .as_deref(),
-            Some("slurm")
+            Some(shown.as_str())
         );
+        assert!(doc.select("main h1").text().contains("Slurm accounting"));
+        let panel = doc.select("aside details[open] form[data-unsaved]");
+        assert_eq!(panel.length(), 1);
+        let ticked: Vec<_> = panel
+            .select("input[name=label][checked]")
+            .iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect();
+        assert!(ticked.contains(&"bad name".to_string()));
+        assert!(!ticked.contains(&"slurm".to_string()));
+        let was: Vec<_> = panel
+            .select("input[name=was]")
+            .iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect();
+        assert!(was.contains(&"slurm".to_string()));
         f.set(
             "hash",
             0,
@@ -444,19 +464,21 @@ async fn last_carrier_removal_preserves_the_rename_draft_as_not_found() {
 }
 
 #[tokio::test]
-async fn deleted_item_preserves_the_repeated_add_and_remove_fields_on_conflict() {
+async fn deleted_item_keeps_the_typed_labels_on_conflict_without_a_way_to_post_them() {
     let b = Browser::new().await;
     let id: ItemId = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
     let item_path = format!("/items/{id}");
     let page = b.get(&item_path).await;
-    let mut item_form = Form::read(page.select("aside details:has(input[name=add])"), "button");
-    assert_eq!(item_form.action, format!("{item_path}/labels"));
-    item_form.set("add", 0, "first");
-    item_form.fields.extend([
-        ("next".into(), "/todos?view=all".into()),
-        ("add".into(), "second".into()),
-        ("remove".into(), "reading".into()),
-        ("remove".into(), "slurm".into()),
+    let (_, hash) = ops::load_item(&b.store, &id).unwrap();
+    let mut held = Form::read(page.select("aside details:has(input[name=new])"), "button");
+    assert_eq!(held.action, format!("{item_path}/labels"));
+    held.fields
+        .retain(|(k, _)| !matches!(k.as_str(), "label" | "was"));
+    held.fields.extend([
+        ("label".into(), "first".into()),
+        ("label".into(), "second".into()),
+        ("was".into(), "reading".into()),
+        ("was".into(), "slurm".into()),
     ]);
     ops::delete_item(
         &b.store,
@@ -467,7 +489,22 @@ async fn deleted_item_preserves_the_repeated_add_and_remove_fields_on_conflict()
     )
     .unwrap();
     assert_eq!(get(&b, &item_path, None).await.status(), 404);
-    assert_repeat_refusal(&b, item_form, 409).await;
+    let before = snapshot(&b.store);
+    let doc = Document::from(text(b.post(&held, 409, false).await).await);
+    assert_eq!(snapshot(&b.store), before);
+    let draft = doc.select("form[data-unsaved]");
+    let values = |name: &str| -> Vec<String> {
+        draft
+            .select(&format!("input[name={name}]"))
+            .iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(values("label"), ["first", "second"]);
+    assert_eq!(values("was"), ["reading", "slurm"]);
+    assert_eq!(values("hash"), [hash.to_string()]);
+    assert!(draft.select("button[disabled]").exists());
+    assert!(!draft.select("button:not([disabled])").exists());
 }
 
 #[tokio::test]

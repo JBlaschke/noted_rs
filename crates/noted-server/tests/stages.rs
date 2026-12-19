@@ -896,8 +896,11 @@ async fn stage_edits_state_and_errors() {
             ("reopen", "", 0),
         ] {
             let page = b.chapter_item().await;
-            let scope = if matches!(action, "add" | "cancel" | "reopen") {
+            let state = matches!(action, "cancel" | "reopen");
+            let scope = if action == "add" {
                 page.select("article")
+            } else if state {
+                page.select("aside[data-side]")
             } else {
                 page.select(".stage-row").iter().nth(index).unwrap()
             };
@@ -914,13 +917,19 @@ async fn stage_edits_state_and_errors() {
             malformed.set("hash", 0, "bad version");
             let invalid = Document::from(text(b.post(&malformed, 422, json).await).await);
             let draft = invalid.select("form[data-draft]");
-            assert!(draft.select("input[type=hidden][name=action]").exists());
+            let carries_action = |draft: &dom_query::Selection| {
+                draft.select("input[type=hidden][name=action]").exists()
+                    || draft
+                        .select(&format!("button[name=action][value={action}]"))
+                        .exists()
+            };
+            assert!(carries_action(&draft));
             assert!(!draft.select("input:not([type=hidden], [hidden])").exists());
             assert!(!invalid.select("main").text().contains("Current version"));
             b.post(&form, 303, json).await;
             let conflict = Document::from(text(b.post(&form, 409, json).await).await);
             let retry = conflict.select("form[data-draft]");
-            assert!(retry.select("input[type=hidden][name=action]").exists());
+            assert!(carries_action(&retry));
             assert!(!retry.select("input:not([type=hidden], [hidden])").exists());
             let description = match action {
                 "add" => "You added stage",
