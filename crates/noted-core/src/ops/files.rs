@@ -48,7 +48,10 @@ pub fn clean_file_name(raw: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut space = false;
     for c in name.chars() {
-        if c.is_whitespace() {
+        if matches!(
+            c,
+            ' ' | '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        ) {
             space = true;
         } else if !c.is_control() && !is_invisible(c) {
             if space {

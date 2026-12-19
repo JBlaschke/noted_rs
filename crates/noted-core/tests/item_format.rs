@@ -348,3 +348,149 @@ fn damaged_files_have_exactly_the_documented_errors_and_stale_states() {
     }
     assert_eq!((parsed, unreadable, stale), (10, 3, 2));
 }
+
+#[test]
+fn file_resource_design_example_is_canonical_with_a_full_hash() {
+    let example = include_str!("../../../docs/DESIGN.md")
+        .split_once("the table has `file` where a link has `url`:\n\n~~~markdown\n")
+        .unwrap()
+        .1
+        .split_once("~~~")
+        .unwrap()
+        .0
+        .replace("9f2c…", &"9f2c".repeat(16));
+    let item = Item::parse(example.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.to_bytes(), example.as_bytes());
+    let resource = &item.resources[0];
+    assert_eq!(resource.file, Some("9f2c".repeat(16).parse().unwrap()));
+    assert_eq!(resource.url, "");
+    assert!(item.needs_schema_2());
+}
+
+const FILE_HASH: &str = "9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c";
+
+fn with_resource(table: &str) -> String {
+    format!(
+        "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"T\"\nposition = \"U\"\n\
+         created = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n\
+         [[resources]]\n{table}+++\n\nbody\n"
+    )
+}
+
+fn problem_keys(item: &Item) -> Vec<String> {
+    item.validate().into_iter().map(|p| p.key).collect()
+}
+
+#[test]
+fn a_resource_with_url_and_file_parses_and_validate_names_file() {
+    let text = with_resource(&format!(
+        "id = \"r2k9vd\"\nurl = \"https://example.org/a\"\nfile = \"sha256:{FILE_HASH}\"\n"
+    ));
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(problem_keys(&item), ["resources[0].file"]);
+    assert_eq!(item.validate()[0].message, "a resource is a link or a file");
+    // The writer drops neither key, so nothing is lost silently.
+    assert_eq!(item.to_bytes(), text.as_bytes());
+}
+
+#[test]
+fn a_resource_with_neither_url_nor_file_is_a_format_error() {
+    let text = with_resource("id = \"r2k9vd\"\ntitle = \"x\"\n");
+    assert!(matches!(
+        Item::parse(text.as_bytes()),
+        Err(FormatError::Field { key, .. }) if key == "resources[0].url"
+    ));
+    // An empty `file` is no file either.
+    let text = with_resource("id = \"r2k9vd\"\nfile = \"\"\n");
+    assert!(matches!(
+        Item::parse(text.as_bytes()),
+        Err(FormatError::Field { key, .. }) if key == "resources[0].file"
+    ));
+}
+
+#[test]
+fn a_file_resource_with_an_archive_is_a_problem_naming_archive() {
+    let text = with_resource(&format!(
+        "id = \"r2k9vd\"\nfile = \"sha256:{FILE_HASH}\"\narchive = \"sha256:{FILE_HASH}\"\n\
+         archived_at = \"2026-12-14T09:35:00Z\"\n"
+    ));
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        problem_keys(&item),
+        ["resources[0].archive", "resources[0].archived_at"]
+    );
+    assert_eq!(item.to_bytes(), text.as_bytes());
+}
+
+#[test]
+fn a_file_hash_must_be_sha256_and_64_lower_case_hex_digits() {
+    for bad in [
+        format!("md5:{}", &FILE_HASH[..32]),
+        format!("sha256:{}", &FILE_HASH[..63]),
+        format!("sha256:{FILE_HASH}0"),
+        format!("sha256:{}", FILE_HASH.to_uppercase()),
+        FILE_HASH.to_owned(),
+        "sha256:".to_owned(),
+    ] {
+        let text = with_resource(&format!("id = \"r2k9vd\"\nfile = \"{bad}\"\n"));
+        assert!(
+            matches!(
+                Item::parse(text.as_bytes()),
+                Err(FormatError::Field { ref key, .. }) if key == "resources[0].file"
+            ),
+            "{bad}"
+        );
+    }
+    let wrong_type = with_resource("id = \"r2k9vd\"\nfile = 7\n");
+    assert!(matches!(
+        Item::parse(wrong_type.as_bytes()),
+        Err(FormatError::Field { key, .. }) if key == "resources[0].file"
+    ));
+}
+
+#[test]
+fn an_unknown_key_of_a_file_resource_survives_and_the_key_order_is_fixed() {
+    let canonical = with_resource(&format!(
+        "id = \"r2k9vd\"\nfile = \"sha256:{FILE_HASH}\"\ntitle = \"Slides.pptx\"\n\
+         note = \"after the review\"\nzeta = [1, 2]\n"
+    ));
+    let shuffled = with_resource(&format!(
+        "zeta = [1, 2]\nnote = \"after the review\"\ntitle = \"Slides.pptx\"\n\
+         file = \"sha256:{FILE_HASH}\"\nid = \"r2k9vd\"\n"
+    ));
+    let item = Item::parse(shuffled.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert!(item.resources[0].extra.contains_key("zeta"));
+    assert_eq!(item.to_bytes(), canonical.as_bytes());
+    assert_eq!(
+        Item::parse(canonical.as_bytes()).unwrap().to_bytes(),
+        canonical.as_bytes()
+    );
+
+    // Every key at once (an invalid resource, so that all of them are written).
+    let all = with_resource(&format!(
+        "id = \"r2k9vd\"\nurl = \"https://example.org/a\"\nfile = \"sha256:{FILE_HASH}\"\n\
+         title = \"t\"\nnote = \"n\"\narchive = \"sha256:{FILE_HASH}\"\n\
+         archived_at = \"2026-12-14T09:35:00Z\"\nzeta = 1\n"
+    ));
+    assert_eq!(
+        Item::parse(all.as_bytes()).unwrap().to_bytes(),
+        all.as_bytes()
+    );
+}
+
+#[test]
+fn a_link_is_written_with_url_only_and_a_file_with_file_only() {
+    let text = format!(
+        "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"T\"\nposition = \"U\"\n\
+         created = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n\
+         [[resources]]\nid = \"r1aaaa\"\nurl = \"https://example.org/a\"\n\n\
+         [[resources]]\nid = \"r2bbbb\"\nfile = \"sha256:{FILE_HASH}\"\ntitle = \"f\"\n+++\n\nbody\n"
+    );
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.resources[0].file, None);
+    assert_eq!(item.resources[1].url, "");
+    assert_eq!(item.to_bytes(), text.as_bytes());
+}
