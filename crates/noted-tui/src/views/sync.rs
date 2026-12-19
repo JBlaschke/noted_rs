@@ -9,10 +9,13 @@ use noted_core::limits::AUTO_SYNC_IDLE;
 use noted_sync::{ParkedContent, SyncStatus};
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
-use crate::app::{ConflictAction, Effect, Message, Msg, State, SyncIndicator, ViewId};
+use crate::app::{ConflictAction, Effect, Message, Msg, SizeClass, State, SyncIndicator, ViewId};
 use crate::keymap::{self, Action};
 use crate::widgets::prompt::{Answer, Prompt};
 use crate::worker::Job;
+
+/// The outer width of the list of the wide layout (§9 "Sync and Help").
+const LIST_WIDTH: u16 = 40;
 
 /// Local status and the tick times that drive automatic synchronization.
 #[derive(Debug, Clone, Default)]
@@ -272,11 +275,12 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
         return None;
     }
-    let area = Panel::inner(crate::app::body_area(state));
-    let width = area.width;
-    let body_height = usize::from(area.height.max(1));
+    let (list, side) = areas(state);
+    let width = list.width;
+    let body_height = usize::from(list.height.max(1));
+    let pan = side.map_or(state.shared.size.0, |side| side.width) / 2;
     if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
-        if let Some((next, first)) = page_target(state, area, key.code == KeyCode::PageDown) {
+        if let Some((next, first)) = page_target(state, key.code == KeyCode::PageDown) {
             let sync = &mut state.sync;
             sync.scroll = next;
             if let Some(first) = first {
@@ -291,15 +295,21 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     let sync = &mut state.sync;
     match key.code {
         KeyCode::Esc if sync.detail.take().is_some() => {
-            sync.scroll = 0;
+            // The wide list kept the selection in view by itself while the detail was open.
+            sync.scroll = if side.is_some() {
+                let (lines, first) = overview(sync, state.shared.sync, width, side.is_none());
+                selection_scroll(sync, first, lines.len(), body_height)
+            } else {
+                0
+            };
             return Some(vec![]);
         }
         KeyCode::Right if sync.detail.is_some() => {
-            sync.column = sync.column.saturating_add(state.shared.size.0 / 2);
+            sync.column = sync.column.saturating_add(pan);
             return Some(vec![]);
         }
         KeyCode::Left if sync.detail.is_some() => {
-            sync.column = sync.column.saturating_sub(state.shared.size.0 / 2);
+            sync.column = sync.column.saturating_sub(pan);
             return Some(vec![]);
         }
         _ => (),
@@ -307,7 +317,7 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     let action = keymap::action(ViewId::Sync, key)?;
     match action {
         Action::Up | Action::Down | Action::First | Action::Last => {
-            let (lines, first) = overview(sync, state.shared.sync, width);
+            let (lines, first) = overview(sync, state.shared.sync, width, side.is_none());
             let last = lines.len().saturating_sub(first + 1);
             let selected = sync.selected.min(last);
             sync.selected = match action {
@@ -342,63 +352,155 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     Some(vec![])
 }
 
+/// Whether the two-column layout is drawn; the compact one is v1.2's.
+fn is_wide(state: &State) -> bool {
+    state.shared.class() != SizeClass::Compact
+}
+
+/// The inner areas of the list and, in the wide layout, of the detail beside it.
+fn areas(state: &State) -> (Rect, Option<Rect>) {
+    let body = crate::app::body_area(state);
+    if !is_wide(state) || empty_overview(&state.sync, state.shared.sync) {
+        return (Panel::inner(body), None);
+    }
+    let (list, side) = split(body);
+    (Panel::inner(list), Some(Panel::inner(side)))
+}
+
+fn split(area: Rect) -> (Rect, Rect) {
+    let width = LIST_WIDTH.min(area.width);
+    let list = Rect { width, ..area };
+    let side = Rect {
+        x: area.x + width,
+        width: area.width - width,
+        ..area
+    };
+    (list, side)
+}
+
+/// The first row of the list for which the selection is in view.
+fn selection_scroll(sync: &SyncState, first: usize, lines: usize, height: usize) -> usize {
+    let height = height.max(1);
+    (first + sync.selected + 1)
+        .saturating_sub(height)
+        .min(lines.saturating_sub(height))
+}
+
 /// Draws the local status and the two versions of an opened conflict.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    let area =
-        Panel::new("Sync", None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
     let theme = &state.shared.theme;
     let sync = &state.sync;
-    if let Some(c) = &sync.detail {
-        let text = detail_text(c, theme.ascii);
-        let last = text
-            .lines()
-            .count()
-            .saturating_sub(usize::from(area.height));
-        let rows: Vec<_> = text
-            .lines()
-            .skip(sync.scroll.min(last))
-            .take(usize::from(area.height))
-            .map(Line::raw)
-            .collect();
-        frame.render_widget(Paragraph::new(rows).scroll((0, sync.column)), area);
-    } else {
-        if empty_overview(sync, state.shared.sync) {
-            theme.empty(frame, area, "No remote configured - Esc goes back");
-            return;
+    let focused = state.prompt.is_none();
+    if !is_wide(state) || empty_overview(sync, state.shared.sync) {
+        let inner = Panel::new("Sync", None, focused).draw(theme, frame, area);
+        if let Some(c) = &sync.detail {
+            draw_text(
+                state,
+                frame,
+                inner,
+                detail_text(c, theme.ascii),
+                sync.scroll,
+            );
+        } else {
+            draw_overview(state, frame, inner, false);
         }
-        let (lines, first) = overview(sync, state.shared.sync, area.width);
-        let height = usize::from(area.height);
-        let scroll = sync.scroll.min(lines.len().saturating_sub(height));
-        let rows: Vec<_> = lines
-            .iter()
-            .map(String::as_str)
-            .enumerate()
-            .skip(scroll)
-            .take(height)
-            .map(|(i, text)| {
-                if text == "Sync"
-                    || ["Pending documents", "Parked conflicts", "Recovery paths"]
-                        .iter()
-                        .any(|h| text.starts_with(h))
-                        && (i < first
-                            || i == first + sync.status.as_ref().map_or(0, |s| s.parked.len()))
-                {
-                    let (name, count) = text
-                        .split_once(" (")
-                        .map_or((text, None), |(n, c)| (n, Some(format!("({c}"))));
-                    theme.heading(name, count, i == 0 || name == "Parked conflicts")
-                } else if i >= first {
-                    state
-                        .shared
-                        .theme
-                        .row(i == first + sync.selected, Line::from(text))
-                } else {
-                    theme.row(false, Line::styled(text, theme.dim()))
-                }
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(rows), area);
+        return;
     }
+    let (list, side) = split(area);
+    let list = Panel::new("Sync", None, focused && sync.detail.is_none()).draw(theme, frame, list);
+    let name = match sync.selected_id() {
+        Some(id) => format!("Conflict {id}"),
+        None => "Conflict".into(),
+    };
+    let side = Panel::new(&name, None, focused && sync.detail.is_some()).draw(theme, frame, side);
+    draw_overview(state, frame, list, true);
+    match &sync.detail {
+        Some(c) => draw_text(state, frame, side, detail_text(c, theme.ascii), sync.scroll),
+        None => draw_side(state, frame, side),
+    }
+}
+
+fn draw_text(state: &State, frame: &mut Frame, area: Rect, text: String, scroll: usize) {
+    let last = text
+        .lines()
+        .count()
+        .saturating_sub(usize::from(area.height));
+    let rows: Vec<_> = text
+        .lines()
+        .skip(scroll.min(last))
+        .take(usize::from(area.height))
+        .map(Line::raw)
+        .collect();
+    frame.render_widget(Paragraph::new(rows).scroll((0, state.sync.column)), area);
+}
+
+/// What the wide layout shows beside the list while no version is open.
+fn draw_side(state: &State, frame: &mut Frame, area: Rect) {
+    let theme = &state.shared.theme;
+    let sync = &state.sync;
+    let parked = sync.status.as_ref().map_or(0, |s| s.parked.len());
+    let mut rows: Vec<Line> = vec![];
+    if let Some(c) = sync
+        .status
+        .as_ref()
+        .and_then(|s| s.parked.get(sync.selected))
+    {
+        rows.extend(detail_header(c, theme.ascii).into_iter().map(Line::raw));
+        rows.push(Line::default());
+        rows.push(theme.detail("Enter shows both versions, R restores the parked one, d drops it"));
+    } else if sync.selected >= parked && !sync.recovery.is_empty() {
+        rows.push(theme.detail("Recovery path: a copy of a file that sync replaced"));
+        rows.push(Line::default());
+        if let Some(path) = sync.recovery.get(sync.selected - parked) {
+            rows.extend(crate::theme::wrap(&Line::from(path.as_str()), area.width));
+        }
+    } else {
+        rows.push(theme.detail("No parked conflicts"));
+    }
+    let rows: Vec<_> = rows.into_iter().take(usize::from(area.height)).collect();
+    frame.render_widget(Paragraph::new(rows), area);
+}
+
+fn draw_overview(state: &State, frame: &mut Frame, area: Rect, wide: bool) {
+    let theme = &state.shared.theme;
+    let sync = &state.sync;
+    if empty_overview(sync, state.shared.sync) {
+        theme.empty(frame, area, "No remote configured - Esc goes back");
+        return;
+    }
+    let (lines, first) = overview(sync, state.shared.sync, area.width, !wide);
+    let height = usize::from(area.height);
+    let scroll = if wide && sync.detail.is_some() {
+        selection_scroll(sync, first, lines.len(), height)
+    } else {
+        sync.scroll.min(lines.len().saturating_sub(height))
+    };
+    let rows: Vec<_> = lines
+        .iter()
+        .map(String::as_str)
+        .enumerate()
+        .skip(scroll)
+        .take(height)
+        .map(|(i, text)| {
+            if text == "Sync"
+                || ["Pending documents", "Parked conflicts", "Recovery paths"]
+                    .iter()
+                    .any(|h| text.starts_with(h))
+                    && (i < first
+                        || i == first + sync.status.as_ref().map_or(0, |s| s.parked.len()))
+            {
+                let (name, count) = text
+                    .split_once(" (")
+                    .map_or((text, None), |(n, c)| (n, Some(format!("({c}"))));
+                theme.heading(name, count, i == 0 || name == "Parked conflicts")
+            } else if i >= first {
+                theme.row(i == first + sync.selected, Line::from(text))
+            } else {
+                theme.row(false, Line::styled(text, theme.dim()))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rows), area);
 }
 
 fn empty_overview(sync: &SyncState, indicator: SyncIndicator) -> bool {
@@ -410,19 +512,17 @@ fn empty_overview(sync: &SyncState, indicator: SyncIndicator) -> bool {
             .is_none_or(|s| s.remote.is_none() && s.pending.is_empty() && s.parked.is_empty())
 }
 
-fn detail_text(c: &ParkedContent, ascii: bool) -> String {
+fn detail_header(meta: &noted_sync::Parked, ascii: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(format!("{}  {}", c.meta.path, c.meta.id));
-    lines.push(format!("Parked at: {}", c.meta.at));
+    lines.push(format!("{}  {}", meta.path, meta.id));
+    lines.push(format!("Parked at: {}", meta.at));
     lines.push(format!(
         "Base: {}",
-        c.meta
-            .base
-            .map_or_else(|| "absent".into(), |h| h.to_string())
+        meta.base.map_or_else(|| "absent".into(), |h| h.to_string())
     ));
-    lines.push(format!("Local: {}", c.meta.local));
-    lines.push(format!("Remote: {}", c.meta.remote));
-    for field in &c.meta.conflicts {
+    lines.push(format!("Local: {}", meta.local));
+    lines.push(format!("Remote: {}", meta.remote));
+    for field in &meta.conflicts {
         lines.push(format!(
             "{}: {} {} {}",
             field.key,
@@ -431,6 +531,11 @@ fn detail_text(c: &ParkedContent, ascii: bool) -> String {
             field.remote.as_deref().unwrap_or("(removed)")
         ));
     }
+    lines
+}
+
+fn detail_text(c: &ParkedContent, ascii: bool) -> String {
+    let mut lines = detail_header(&c.meta, ascii);
     lines.push(format!(
         "Local (parked):\n{}",
         String::from_utf8_lossy(&c.local)
@@ -443,8 +548,13 @@ fn detail_text(c: &ParkedContent, ascii: bool) -> String {
 }
 
 // Where this key would actually scroll, and the first selectable overview row if present.
-fn page_target(state: &State, area: Rect, down: bool) -> Option<(usize, Option<usize>)> {
+fn page_target(state: &State, down: bool) -> Option<(usize, Option<usize>)> {
     let sync = &state.sync;
+    let (list, side) = areas(state);
+    let area = match (&sync.detail, side) {
+        (Some(_), Some(side)) => side,
+        _ => list,
+    };
     if area.is_empty() {
         return None;
     }
@@ -456,7 +566,7 @@ fn page_target(state: &State, area: Rect, down: bool) -> Option<(usize, Option<u
     } else if empty_overview(sync, state.shared.sync) {
         return None;
     } else {
-        let (rows, first) = overview(sync, state.shared.sync, area.width);
+        let (rows, first) = overview(sync, state.shared.sync, area.width, side.is_none());
         (rows.len(), Some(first))
     };
     let height = usize::from(area.height);
@@ -473,7 +583,12 @@ fn page_target(state: &State, area: Rect, down: bool) -> Option<(usize, Option<u
 
 // The first selectable row starts the parked list. The same physical rows drive
 // navigation and drawing, including continuations of long recovery paths.
-fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<String>, usize) {
+fn overview(
+    sync: &SyncState,
+    indicator: SyncIndicator,
+    width: u16,
+    hints: bool,
+) -> (Vec<String>, usize) {
     let mut lines = Vec::new();
     let first;
     if let Some(status) = &sync.status {
@@ -496,8 +611,13 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
             lines.push(String::new());
         }
         lines.push(format!(
-            "Parked conflicts ({})  Enter show  R restore  d drop",
-            status.parked.len()
+            "Parked conflicts ({}){}",
+            status.parked.len(),
+            if hints {
+                "  Enter show  R restore  d drop"
+            } else {
+                ""
+            }
         ));
         first = lines.len();
         for c in &status.parked {
@@ -516,8 +636,9 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
     }
     if !sync.recovery.is_empty() {
         lines.push(format!(
-            "Recovery paths ({})  j/k scroll",
-            sync.recovery.len()
+            "Recovery paths ({}){}",
+            sync.recovery.len(),
+            if hints { "  j/k scroll" } else { "" }
         ));
         for path in &sync.recovery {
             lines.extend(
@@ -536,12 +657,9 @@ pub fn offers(state: &State, action: Action) -> bool {
     match action {
         Action::Open | Action::Restore | Action::Delete => sync.can_act_on_selection(),
         Action::PanLeft | Action::PanRight => sync.detail.is_some(),
-        Action::PageUp | Action::PageDown => page_target(
-            state,
-            Panel::inner(crate::app::body_area(state)),
-            action == Action::PageDown,
-        )
-        .is_some(),
+        Action::PageUp | Action::PageDown => {
+            page_target(state, action == Action::PageDown).is_some()
+        }
         Action::Up | Action::Down | Action::First | Action::Last => {
             sync.status.as_ref().is_some_and(|s| !s.parked.is_empty()) || !sync.recovery.is_empty()
         }
