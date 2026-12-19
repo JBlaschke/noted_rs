@@ -939,20 +939,54 @@ fn rebuild(state: &mut State) {
             .unwrap_or_default();
         state.item.needs_key = needs_key;
     }
-    let width = if state.shared.size.0 == 0 {
-        80
+    let (width, side) = if state.shared.size.0 == 0 {
+        (80, 80)
     } else {
-        Panel::inner(crate::app::body_area(state)).width
+        widths(state, crate::app::body_area(state))
     };
     // Navigation needs the physical rows, not their syntax. Only the draw spends the
     // page budget, with a deadline in the live terminal.
     let mut budget = noted_highlight::Budget::bytes(0);
-    let rows = rows(state, detail, width, &mut budget);
+    let rows = rows(state, detail, (width, side), &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
     state.item.rows = rows;
     state.item.cursor = cursor;
 }
+
+/// Whether the two-column layout is drawn (§9 "Item"); the compact one is v1.2's.
+fn is_wide(state: &State) -> bool {
+    state.shared.class() != SizeClass::Compact
+}
+
+/// The two columns of the wide layout: Stages and Body on the left (58 %), the rest on the right.
+fn columns(state: &State, area: Rect) -> (Rect, Rect) {
+    if !is_wide(state) {
+        return (area, area);
+    }
+    let left = Rect {
+        width: area.width * 58 / 100,
+        ..area
+    };
+    let right = Rect {
+        x: area.x + left.width,
+        width: area.width - left.width,
+        ..area
+    };
+    (left, right)
+}
+
+/// The text widths of the left and of the right panels; one rule for the rows and the draw.
+fn widths(state: &State, area: Rect) -> (u16, u16) {
+    let (left, right) = columns(state, area);
+    (
+        Panel::inner(left).width.max(1),
+        Panel::inner(right).width.max(1),
+    )
+}
+
+/// The panels of the left column; the others are on the right.
+const LEFT: [&str; 2] = ["Stages", "Body"];
 
 fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
     let old = item
@@ -981,9 +1015,10 @@ fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
 fn rows(
     state: &State,
     detail: &ItemDetail,
-    width: u16,
+    (width, side): (u16, u16),
     budget: &mut noted_highlight::Budget,
 ) -> Vec<Row> {
+    let wide = is_wide(state);
     let item = &detail.item;
     let index = &state.shared.index;
     let theme = &state.shared.theme;
@@ -1017,71 +1052,66 @@ fn rows(
         .chain(ancestors.iter().map(title))
         .collect::<Vec<_>>()
         .join(" / ");
-    let mut metadata = Vec::new();
-    let mut line = Line::default();
-    if let Some(entry) = index.get(&item.id)
-        && let Some(status) = noted_core::work_state(entry)
-    {
-        line.push_span(theme.todo(status));
-        let label = match status {
-            noted_core::WorkState::NotStarted => "not started",
-            noted_core::WorkState::InProgress => "in progress",
-            noted_core::WorkState::Blocked => "blocked",
-            noted_core::WorkState::Done => "done",
-            noted_core::WorkState::Cancelled => "cancelled",
-        };
-        line.push_span(format!(" {label}"));
-    }
-    if !path.is_empty() {
-        metadata.push(Line::from(path));
-    }
-    if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
-        metadata.push(Line::from(format!("due {d}")));
-    }
-    if !item.tags.is_empty() {
-        let mut labels = Line::default();
-        for tag in &item.tags {
-            if !labels.spans.is_empty() {
-                labels.push_span(" ");
-            }
-            labels.push_span(Span::styled(
-                format!("#{tag}"),
-                theme.label(state.shared.config.labels.get(tag)),
-            ));
+    if !wide {
+        let mut metadata = Vec::new();
+        let mut line = Line::default();
+        if let Some(entry) = index.get(&item.id)
+            && let Some(status) = noted_core::work_state(entry)
+        {
+            line.push_span(theme.todo(status));
+            line.push_span(format!(" {}", work_label(status)));
         }
-        metadata.push(labels);
-    }
-    if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
-        metadata.push(Line::from(w.clone()));
-    }
-    metadata.push(Line::from(
-        state
-            .shared
-            .zone
-            .to_datetime(item.updated)
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string(),
-    ));
-    for part in metadata {
-        if line.width() > 0 {
-            if line.width() + Line::from(theme.separator()).width() + part.width()
-                > usize::from(width)
-            {
-                push("header", None, line.style(theme.dim()));
-                line = Line::default();
-            } else {
-                line.push_span(theme.separator());
-            }
+        if !path.is_empty() {
+            metadata.push(Line::from(path.clone()));
         }
-        let mut wrapped = crate::theme::wrap(&part, width).into_iter().peekable();
-        while let Some(part) = wrapped.next() {
-            line.spans.extend(part.spans);
-            if wrapped.peek().is_some() {
-                push("header", None, std::mem::take(&mut line).style(theme.dim()));
+        if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
+            metadata.push(Line::from(format!("due {d}")));
+        }
+        if !item.tags.is_empty() {
+            let mut labels = Line::default();
+            for tag in &item.tags {
+                if !labels.spans.is_empty() {
+                    labels.push_span(" ");
+                }
+                labels.push_span(Span::styled(
+                    format!("#{tag}"),
+                    theme.label(state.shared.config.labels.get(tag)),
+                ));
+            }
+            metadata.push(labels);
+        }
+        if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
+            metadata.push(Line::from(w.clone()));
+        }
+        metadata.push(Line::from(
+            state
+                .shared
+                .zone
+                .to_datetime(item.updated)
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string(),
+        ));
+        for part in metadata {
+            if line.width() > 0 {
+                if line.width() + Line::from(theme.separator()).width() + part.width()
+                    > usize::from(width)
+                {
+                    push("header", None, line.style(theme.dim()));
+                    line = Line::default();
+                } else {
+                    line.push_span(theme.separator());
+                }
+            }
+            let mut wrapped = crate::theme::wrap(&part, width).into_iter().peekable();
+            while let Some(part) = wrapped.next() {
+                line.spans.extend(part.spans);
+                if wrapped.peek().is_some() {
+                    push("header", None, std::mem::take(&mut line).style(theme.dim()));
+                }
             }
         }
+        push("header", None, line.style(theme.dim()));
     }
-    push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
         use crate::widgets::graph::{draw_graph_in, relation};
         use noted_core::graph::{self, Node};
@@ -1316,23 +1346,46 @@ fn rows(
     for id in index.backlinks(&item.id) {
         push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
+    let side_width = usize::from(side);
+    if item.resources.is_empty() {
+        let mut first = Some(Target::EmptyResources);
+        for line in crate::theme::wrap(
+            &Line::styled(
+                "No resources. a adds a link, f attaches a file.",
+                theme.dim(),
+            ),
+            side,
+        ) {
+            push("Resources", first.take(), line);
+        }
+    }
     for resource in &item.resources {
         let archive = match resource.archive {
             None => "not archived",
             Some(h) if detail.local_blobs.contains(&h) => "archived locally",
             Some(_) => "archive unavailable locally",
         };
-        let label = resource.title.as_deref().unwrap_or(&resource.url);
+        let is_file = resource.file.is_some();
+        let label =
+            resource
+                .title
+                .as_deref()
+                .unwrap_or(if is_file { "file" } else { &resource.url });
+        let line = if is_file {
+            format!("[file] {label}")
+        } else {
+            format!("[{archive}] {label}")
+        };
         push(
             "Resources",
             Some(Target::Resource(resource.id.clone())),
-            Line::from(format!("[{archive}] {label}")),
+            Line::from(theme.truncate(&line, side_width)),
         );
         if let Some(first) = resource.note.as_deref().and_then(|n| n.lines().next()) {
             push(
                 "Resources",
                 None,
-                theme.detail(theme.truncate(first, width.saturating_sub(4).into())),
+                theme.detail(theme.truncate(first, side_width.saturating_sub(2))),
             );
         }
         if let Some(hash) = resource.archive {
@@ -1343,7 +1396,96 @@ fn rows(
             );
         }
     }
+    if wide {
+        details(state, detail, &path, side, &mut rows);
+        // The right column reads Details, Resources, Children, Links (§9 "Item").
+        let order = |section: &str| match section {
+            "header" => 0,
+            "Stages" => 1,
+            "Body" => 2,
+            "Details" => 3,
+            "Resources" => 4,
+            "Children" => 5,
+            _ => 6,
+        };
+        rows.sort_by_key(|row| order(row.section));
+    }
     rows
+}
+
+/// The rows of the Details panel: one fact each, `State` to `Changed`. The panel takes no key,
+/// so its rows only hold the cursor.
+fn details(state: &State, detail: &ItemDetail, path: &str, side: u16, rows: &mut Vec<Row>) {
+    const KEY: usize = 9;
+    let item = &detail.item;
+    let index = &state.shared.index;
+    let theme = &state.shared.theme;
+    let room = u16::try_from(usize::from(side).saturating_sub(KEY + 1))
+        .unwrap_or(1)
+        .max(1);
+    let mut fact = |key: &str, value: Line<'static>| {
+        let mut wrapped = crate::theme::wrap(&value, room).into_iter();
+        let mut first = true;
+        for rest in wrapped.by_ref() {
+            let head = if first {
+                Span::styled(format!("{key:<KEY$}"), theme.dim())
+            } else {
+                Span::raw(" ".repeat(KEY))
+            };
+            first = false;
+            let mut line = Line::from(head);
+            line.spans.extend(rest.spans);
+            rows.push(Row {
+                section: "Details",
+                target: Some(Target::Details),
+                line,
+            });
+        }
+    };
+    let entry = index.get(&item.id);
+    if let Some(status) = entry.and_then(noted_core::work_state) {
+        let mut line = Line::from(theme.todo(status));
+        line.push_span(format!(" {}", work_label(status)));
+        fact("State", line);
+    }
+    if !item.tags.is_empty() {
+        let mut labels = Line::default();
+        for tag in &item.tags {
+            if !labels.spans.is_empty() {
+                labels.push_span(" ");
+            }
+            labels.push_span(Span::styled(
+                format!("#{tag}"),
+                theme.label(state.shared.config.labels.get(tag)),
+            ));
+        }
+        fact("Labels", labels);
+    }
+    if let Some(due) = item.todo.as_ref().and_then(|t| t.due) {
+        fact("Due", Line::from(due.to_string()));
+    }
+    if let Some(workflow) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
+        fact("Workflow", Line::from(workflow.clone()));
+    }
+    if !path.is_empty() {
+        fact("Parent", Line::from(path.to_owned()));
+    }
+    let progress = match entry {
+        Some(e) if e.todo.is_some() => e.progress,
+        _ => index.rollup(&item.id),
+    };
+    if !progress.is_empty() {
+        let mut line = Line::from(progress::bar(progress, progress::CELLS, theme));
+        line.push_span(format!(" {}", progress::label(progress)));
+        fact("Progress", line);
+    }
+    let changed = state
+        .shared
+        .zone
+        .to_datetime(item.updated)
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
+    fact("Changed", Line::from(changed));
 }
 
 /// Draws the item, keeping the cursor visible on short terminals.
@@ -1361,10 +1503,13 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         );
         return;
     };
-    let width = Panel::inner(area).width.max(1);
-    let rows = rows(state, detail, width, &mut state.shared.budget());
+    let rows = rows(
+        state,
+        detail,
+        widths(state, area),
+        &mut state.shared.budget(),
+    );
     let cursor = selected_row(item, &rows);
-    let theme = &state.shared.theme;
     let header = rows.partition_point(|r| r.section == "header");
     let heading_height = u16::try_from(header)
         .unwrap_or(u16::MAX)
@@ -1386,100 +1531,154 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     remaining.y += heading_height;
     remaining.height -= heading_height;
     let current = rows.get(cursor).map(|r| r.section);
-    let mut sections: Vec<_> = rows[header..]
+    let groups: Vec<_> = rows[header..]
         .chunk_by(|a, b| a.section == b.section)
-        .filter(|group| {
-            frame.area().width >= crate::widgets::panel::NARROW || Some(group[0].section) == current
-        })
         .collect();
-    let height = |group: &[Row]| group.len() + 2;
-    if let Some(focus) = sections
-        .iter()
-        .position(|group| Some(group[0].section) == current)
-    {
-        let mut wanted = sections[..=focus].iter().map(|g| height(g)).sum::<usize>();
-        let mut first = 0;
-        while first < focus && wanted > usize::from(remaining.height) {
-            wanted -= height(sections[first]);
-            first += 1;
-        }
-        sections.drain(..first);
-    }
-    for group in sections {
-        if remaining.height < 2 {
-            break;
-        }
-        let name = group[0].section;
-        let focused = Some(name) == current;
-        let count = match name {
-            "Stages" => detail
-                .item
-                .todo
-                .as_ref()
-                .map(|t| progress::label(t.progress())),
-            "Body" => None,
-            _ => Some(
-                group
-                    .iter()
-                    .filter(|r| r.target.is_some() && !matches!(r.target, Some(Target::Copy(..))))
-                    .count()
-                    .to_string(),
-            ),
-        };
-        let pane = Rect {
-            height: remaining
-                .height
-                .min(u16::try_from(height(group)).unwrap_or(u16::MAX)),
-            ..remaining
-        };
-        let inner =
-            Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
-        let selected = rows
-            .get(cursor)
-            .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
-        let height = usize::from(inner.height);
-        let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
-        let mut compact = None;
-        if let Some(i) = selected
-            && let Some(Target::Relation(id)) = group[i].target
-        {
-            let continuation = group[i + 1..]
-                .iter()
-                .take_while(|r| r.target.is_none())
-                .count();
-            skip = (i + 1 + continuation).saturating_sub(height).min(i);
-            // On an unusually long title the tail cannot fit beside the selection.
-            // Lead with the state and count rather than losing them below the viewport.
-            if continuation >= height
-                && let Some(entry) = state.shared.index.get(&id)
-            {
-                let links = noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
-                let role = if links.parent.is_some_and(|parent| parent.id == id) {
-                    "Parent"
-                } else {
-                    "Child"
-                };
-                let summary = crate::widgets::graph::relation_progress(entry);
-                let line = Line::from(format!("{role}: {summary} {}", entry.title));
-                compact = Some(crate::theme::wrap(&line, inner.width.saturating_sub(2)));
-            }
-        }
-        let lines = group
-            .iter()
-            .enumerate()
-            .skip(skip)
-            .take(inner.height.into())
-            .map(|(i, r)| {
-                let line = compact
-                    .as_ref()
-                    .and_then(|lines| lines.get(i - skip))
-                    .unwrap_or(&r.line);
-                theme.row(selected == Some(i), line.clone())
+    let ctx = Column {
+        state,
+        detail,
+        rows: &rows,
+        cursor,
+    };
+    if is_wide(state) {
+        let (left, right) = columns(state, remaining);
+        let (left_groups, right_groups): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|group| LEFT.contains(&group[0].section));
+        ctx.draw(frame, left, left_groups, current);
+        ctx.draw(frame, right, right_groups, current);
+    } else {
+        let sections = groups
+            .into_iter()
+            .filter(|group| {
+                frame.area().width >= crate::widgets::panel::NARROW
+                    || Some(group[0].section) == current
             })
-            .collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(lines), inner);
-        remaining.y += pane.height;
-        remaining.height -= pane.height;
+            .collect();
+        ctx.draw(frame, remaining, sections, current);
+    }
+}
+
+struct Column<'a> {
+    state: &'a State,
+    detail: &'a ItemDetail,
+    rows: &'a [Row],
+    cursor: usize,
+}
+
+impl Column<'_> {
+    /// Stacks the panels of one column, each as high as its content, and drops the first ones
+    /// when the focused panel would not fit.
+    fn draw(
+        &self,
+        frame: &mut Frame,
+        mut remaining: Rect,
+        mut sections: Vec<&[Row]>,
+        current: Option<&str>,
+    ) {
+        let Self {
+            state,
+            detail,
+            rows,
+            cursor,
+        } = *self;
+        let theme = &state.shared.theme;
+        let height = |group: &[Row]| group.len() + 2;
+        if let Some(focus) = sections
+            .iter()
+            .position(|group| Some(group[0].section) == current)
+        {
+            let mut wanted = sections[..=focus].iter().map(|g| height(g)).sum::<usize>();
+            let mut first = 0;
+            while first < focus && wanted > usize::from(remaining.height) {
+                wanted -= height(sections[first]);
+                first += 1;
+            }
+            sections.drain(..first);
+        }
+        for group in sections {
+            if remaining.height < 2 {
+                break;
+            }
+            let name = group[0].section;
+            let focused = Some(name) == current;
+            let count = match name {
+                "Stages" => detail
+                    .item
+                    .todo
+                    .as_ref()
+                    .map(|t| progress::label(t.progress())),
+                "Body" | "Details" => None,
+                _ => Some(
+                    group
+                        .iter()
+                        .filter(|r| {
+                            r.target.is_some()
+                                && !matches!(
+                                    r.target,
+                                    Some(Target::Copy(..) | Target::EmptyResources)
+                                )
+                        })
+                        .count()
+                        .to_string(),
+                ),
+            };
+            let pane = Rect {
+                height: remaining
+                    .height
+                    .min(u16::try_from(height(group)).unwrap_or(u16::MAX)),
+                ..remaining
+            };
+            let inner =
+                Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
+            let selected = rows
+                .get(cursor)
+                .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
+            let height = usize::from(inner.height);
+            let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
+            let mut compact = None;
+            if let Some(i) = selected
+                && let Some(Target::Relation(id)) = group[i].target
+            {
+                let continuation = group[i + 1..]
+                    .iter()
+                    .take_while(|r| r.target.is_none())
+                    .count();
+                skip = (i + 1 + continuation).saturating_sub(height).min(i);
+                // On an unusually long title the tail cannot fit beside the selection.
+                // Lead with the state and count rather than losing them below the viewport.
+                if continuation >= height
+                    && let Some(entry) = state.shared.index.get(&id)
+                {
+                    let links =
+                        noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
+                    let role = if links.parent.is_some_and(|parent| parent.id == id) {
+                        "Parent"
+                    } else {
+                        "Child"
+                    };
+                    let summary = crate::widgets::graph::relation_progress(entry);
+                    let line = Line::from(format!("{role}: {summary} {}", entry.title));
+                    compact = Some(crate::theme::wrap(&line, inner.width.saturating_sub(2)));
+                }
+            }
+            let lines = group
+                .iter()
+                .enumerate()
+                .skip(skip)
+                .take(inner.height.into())
+                .map(|(i, r)| {
+                    let line = compact
+                        .as_ref()
+                        .and_then(|lines| lines.get(i - skip))
+                        .unwrap_or(&r.line);
+                    theme.row(selected == Some(i), line.clone())
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines), inner);
+            remaining.y += pane.height;
+            remaining.height -= pane.height;
+        }
     }
 }
 
