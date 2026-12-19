@@ -2,7 +2,7 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-╭ Help: Tree ────────────────────────────────────╮
+╭ Help: Items ───────────────────────────────────╮
 │   Up/Down: scroll                              │
 │     j Down: move down                          │
 │       k Up: move up                            │
@@ -10,6 +10,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │      G End: last row                           │
 │     h Left: collapse, or go to the parent      │
 │    l Right: expand                             │
+│       PgUp: previous page                      │
+│       PgDn: next page                          │
 │      Enter: open                               │
 │          a: add a note after this one          │
 │          A: add a note below this one          │
@@ -17,15 +19,13 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │          T: add a todo below this one          │
 │          c: cancel or reopen the todo          │
 │          r: rename                             │
-│          e: edit body                          │
-│          E: edit in $EDITOR                    │
 ╰────────────────────────────────────────────────╯
 down scroll · esc back · : commands · ? help
 noted  Cluster notes  Help
 
 0:0..2 Cyan/Reset NONE "╭"
-0:2..12 Cyan/Reset BOLD "Help: Tree"
-0:12..50 Cyan/Reset NONE " ────────────────────────────────────╮"
+0:2..13 Cyan/Reset BOLD "Help: Items"
+0:13..50 Cyan/Reset NONE " ───────────────────────────────────╮"
 1:0..1 Cyan/Reset NONE "│"
 1:1..2 Reset/Reset NONE ""
 1:2..4 Cyan/Reset NONE ""
@@ -70,56 +70,56 @@ noted  Cluster notes  Help
 8:0..1 Cyan/Reset NONE "│"
 8:1..2 Reset/Reset NONE ""
 8:2..4 Cyan/Reset NONE ""
-8:4..14 Reset/Reset DIM "   Enter:"
-8:14..49 Reset/Reset NONE "open"
+8:4..14 Reset/Reset DIM "    PgUp:"
+8:14..49 Reset/Reset NONE "previous page"
 8:49..50 Cyan/Reset NONE "│"
 9:0..1 Cyan/Reset NONE "│"
 9:1..2 Reset/Reset NONE ""
 9:2..4 Cyan/Reset NONE ""
-9:4..14 Reset/Reset DIM "       a:"
-9:14..49 Reset/Reset NONE "add a note after this one"
+9:4..14 Reset/Reset DIM "    PgDn:"
+9:14..49 Reset/Reset NONE "next page"
 9:49..50 Cyan/Reset NONE "│"
 10:0..1 Cyan/Reset NONE "│"
 10:1..2 Reset/Reset NONE ""
 10:2..4 Cyan/Reset NONE ""
-10:4..14 Reset/Reset DIM "       A:"
-10:14..49 Reset/Reset NONE "add a note below this one"
+10:4..14 Reset/Reset DIM "   Enter:"
+10:14..49 Reset/Reset NONE "open"
 10:49..50 Cyan/Reset NONE "│"
 11:0..1 Cyan/Reset NONE "│"
 11:1..2 Reset/Reset NONE ""
 11:2..4 Cyan/Reset NONE ""
-11:4..14 Reset/Reset DIM "       t:"
-11:14..49 Reset/Reset NONE "add a todo (asks for a workflow)"
+11:4..14 Reset/Reset DIM "       a:"
+11:14..49 Reset/Reset NONE "add a note after this one"
 11:49..50 Cyan/Reset NONE "│"
 12:0..1 Cyan/Reset NONE "│"
 12:1..2 Reset/Reset NONE ""
 12:2..4 Cyan/Reset NONE ""
-12:4..14 Reset/Reset DIM "       T:"
-12:14..49 Reset/Reset NONE "add a todo below this one"
+12:4..14 Reset/Reset DIM "       A:"
+12:14..49 Reset/Reset NONE "add a note below this one"
 12:49..50 Cyan/Reset NONE "│"
 13:0..1 Cyan/Reset NONE "│"
 13:1..2 Reset/Reset NONE ""
 13:2..4 Cyan/Reset NONE ""
-13:4..14 Reset/Reset DIM "       c:"
-13:14..49 Reset/Reset NONE "cancel or reopen the todo"
+13:4..14 Reset/Reset DIM "       t:"
+13:14..49 Reset/Reset NONE "add a todo (asks for a workflow)"
 13:49..50 Cyan/Reset NONE "│"
 14:0..1 Cyan/Reset NONE "│"
 14:1..2 Reset/Reset NONE ""
 14:2..4 Cyan/Reset NONE ""
-14:4..14 Reset/Reset DIM "       r:"
-14:14..49 Reset/Reset NONE "rename"
+14:4..14 Reset/Reset DIM "       T:"
+14:14..49 Reset/Reset NONE "add a todo below this one"
 14:49..50 Cyan/Reset NONE "│"
 15:0..1 Cyan/Reset NONE "│"
 15:1..2 Reset/Reset NONE ""
 15:2..4 Cyan/Reset NONE ""
-15:4..14 Reset/Reset DIM "       e:"
-15:14..49 Reset/Reset NONE "edit body"
+15:4..14 Reset/Reset DIM "       c:"
+15:14..49 Reset/Reset NONE "cancel or reopen the todo"
 15:49..50 Cyan/Reset NONE "│"
 16:0..1 Cyan/Reset NONE "│"
 16:1..2 Reset/Reset NONE ""
 16:2..4 Cyan/Reset NONE ""
-16:4..14 Reset/Reset DIM "       E:"
-16:14..49 Reset/Reset NONE "edit in $EDITOR"
+16:4..14 Reset/Reset DIM "       r:"
+16:14..49 Reset/Reset NONE "rename"
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
 18:0..4 Reset/Reset NONE "down"

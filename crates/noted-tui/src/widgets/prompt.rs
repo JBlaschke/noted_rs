@@ -25,6 +25,8 @@ pub struct Prompt {
     pub kind: PromptKind,
     filter: String,
     bindings: Vec<&'static Binding>,
+    /// Whether a text field of the owner takes printable keys: a command then runs by a named key.
+    typing: bool,
 }
 
 /// The kinds of prompt.
@@ -90,6 +92,7 @@ impl Prompt {
             },
             filter: String::new(),
             bindings: vec![],
+            typing: false,
         }
     }
 
@@ -103,34 +106,36 @@ impl Prompt {
     /// Refresh the command rows, keeping the filter and any still-matching selected binding.
     pub(crate) fn refresh_commands(&mut self, state: &crate::State) {
         let bindings = crate::app::available(state);
-        if self.owner == state.view && self.bindings == bindings {
+        let typing = crate::views::items::typing(state);
+        if self.owner == state.view && self.bindings == bindings && self.typing == typing {
             return;
         }
         let PromptKind::Choice { options, selected } = &mut self.kind else {
             return;
         };
         // `selected` is a row in the filtered list; a reply can insert or remove earlier rows.
-        let chosen = matching(options, &self.filter, self.owner, &self.bindings)
+        let chosen = matching(options, &self.filter, self.typing, &self.bindings)
             .get(*selected)
             .and_then(|&i| self.bindings.get(i))
             .copied();
         *options = bindings.iter().map(|b| b.help.to_owned()).collect();
         *selected = chosen
             .and_then(|binding| {
-                matching(options, &self.filter, state.view, &bindings)
+                matching(options, &self.filter, typing, &bindings)
                     .into_iter()
                     .position(|i| bindings[i] == binding)
             })
             .unwrap_or(0);
         self.owner = state.view;
         self.bindings = bindings;
+        self.typing = typing;
     }
 
     pub(crate) fn chosen_key(&self, answer: &Answer) -> Option<KeyEvent> {
         let Answer::Choice(index) = answer else {
             return None;
         };
-        let keys = command_keys(self.owner, &self.bindings, *index)?;
+        let keys = command_keys(self.typing, &self.bindings, *index)?;
         keymap::press(keys.split_whitespace().next()?)
     }
 
@@ -161,7 +166,7 @@ impl Prompt {
     pub(crate) fn height(&self) -> u16 {
         let choices = match &self.kind {
             PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
-                matching(options, &self.filter, self.owner, &self.bindings)
+                matching(options, &self.filter, self.typing, &self.bindings)
                     .len()
                     .max(if self.tag == "palette" { 3 } else { 1 })
             }
@@ -175,6 +180,7 @@ impl Prompt {
         Prompt {
             filter: String::new(),
             bindings: vec![],
+            typing: false,
             owner,
             tag,
             title: title.to_string(),
@@ -190,6 +196,7 @@ impl Prompt {
         Prompt {
             filter: String::new(),
             bindings: vec![],
+            typing: false,
             owner,
             tag,
             title: title.to_string(),
@@ -209,6 +216,7 @@ impl Prompt {
         Prompt {
             filter: String::new(),
             bindings: vec![],
+            typing: false,
             owner,
             tag,
             title: title.to_string(),
@@ -277,7 +285,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
             selected,
             picked,
         } if key.code == KeyCode::Char(' ') => {
-            let visible = matching(options, &prompt.filter, prompt.owner, &prompt.bindings);
+            let visible = matching(options, &prompt.filter, prompt.typing, &prompt.bindings);
             let index = *visible.get(*selected)?;
             let mark = picked.get_mut(index)?;
             *mark = !*mark;
@@ -286,7 +294,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
         | PromptKind::Pick {
             options, selected, ..
         } => {
-            let visible = matching(options, &prompt.filter, prompt.owner, &prompt.bindings);
+            let visible = matching(options, &prompt.filter, prompt.typing, &prompt.bindings);
             let last = visible.len().saturating_sub(1);
             match key.code {
                 KeyCode::Char('k')
@@ -324,18 +332,18 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
     None
 }
 
-fn command_keys(view: ViewId, bindings: &[&Binding], index: usize) -> Option<&'static str> {
-    keymap::usable_keys(view, bindings.get(index)?)
+fn command_keys(typing: bool, bindings: &[&Binding], index: usize) -> Option<&'static str> {
+    keymap::keys_of(bindings.get(index)?, typing)
 }
 
-fn matching(options: &[String], filter: &str, view: ViewId, bindings: &[&Binding]) -> Vec<usize> {
+fn matching(options: &[String], filter: &str, typing: bool, bindings: &[&Binding]) -> Vec<usize> {
     let needle = filter.to_lowercase();
     options
         .iter()
         .enumerate()
         .filter(|(i, option)| {
             let text = option.to_lowercase();
-            let Some(keys) = command_keys(view, bindings, *i) else {
+            let Some(keys) = command_keys(typing, bindings, *i) else {
                 return text.contains(&needle);
             };
             needle.split_whitespace().all(|word| {
@@ -372,7 +380,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     let commands = prompt.tag == "palette";
     let visible = match &prompt.kind {
         PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
-            matching(options, &prompt.filter, prompt.owner, &prompt.bindings)
+            matching(options, &prompt.filter, prompt.typing, &prompt.bindings)
         }
         _ => vec![],
     };
@@ -433,7 +441,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
             for (y, &i) in visible.iter().skip(start).take(count).enumerate() {
                 let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
                 // On narrow screens keep space for the mark and the action name before aliases.
-                let key = command_keys(prompt.owner, &prompt.bindings, i)
+                let key = command_keys(prompt.typing, &prompt.bindings, i)
                     .filter(|key| {
                         usize::from(row.width) >= 3 + options[i].width().min(8) + key.width()
                     })
@@ -500,7 +508,7 @@ mod tests {
 
     #[test]
     fn answers_and_cancellation() {
-        let owner = ViewId::Tree;
+        let owner = ViewId::Items;
         let mut choice = Prompt::choice(
             owner,
             "move",

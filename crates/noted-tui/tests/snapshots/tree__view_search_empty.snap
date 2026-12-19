@@ -2,8 +2,8 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-╭ Search 0 ──────────────────────────────────────╮
-│ / slurm                                        │
+╭ Items 0 ───────────────────────────────────────╮
+│ / slurm                                 0 of 0 │
 │                                                │
 │                                                │
 │                                                │
@@ -11,7 +11,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 │                                                │
-│           no matches - edit the query          │
+│            No items yet - a adds one           │
 │                                                │
 │                                                │
 │                                                │
@@ -20,17 +20,19 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-esc back · Ctrl-P commands · F1 help
-noted  Empty  Search
+enter apply · esc done · Ctrl-P commands · F1 help
+noted  Empty  Items · slurm
 
 0:0..2 Cyan/Reset NONE "╭"
-0:2..8 Cyan/Reset BOLD "Search"
-0:8..10 Reset/Reset DIM " 0"
-0:10..50 Cyan/Reset NONE " ──────────────────────────────────────╮"
+0:2..7 Cyan/Reset BOLD "Items"
+0:7..9 Reset/Reset DIM " 0"
+0:9..50 Cyan/Reset NONE " ───────────────────────────────────────╮"
 1:0..1 Cyan/Reset NONE "│"
 1:1..2 Reset/Reset NONE ""
-1:2..4 Cyan/Reset NONE "/"
-1:4..49 Reset/Reset NONE "slurm"
+1:2..4 Cyan/Reset BOLD "/"
+1:4..42 Reset/Reset NONE "slurm"
+1:42..48 Reset/Reset DIM "0 of 0"
+1:48..49 Reset/Reset NONE ""
 1:49..50 Cyan/Reset NONE "│"
 2:0..1 Cyan/Reset NONE "│"
 2:1..49 Reset/Reset NONE ""
@@ -54,9 +56,9 @@ noted  Empty  Search
 8:1..49 Reset/Reset NONE ""
 8:49..50 Cyan/Reset NONE "│"
 9:0..1 Cyan/Reset NONE "│"
-9:1..12 Reset/Reset NONE ""
-9:12..39 Reset/Reset DIM "no matches - edit the query"
-9:39..49 Reset/Reset NONE ""
+9:1..13 Reset/Reset NONE ""
+9:13..38 Reset/Reset DIM "No items yet - a adds one"
+9:38..49 Reset/Reset NONE ""
 9:49..50 Cyan/Reset NONE "│"
 10:0..1 Cyan/Reset NONE "│"
 10:1..49 Reset/Reset NONE ""
@@ -80,13 +82,14 @@ noted  Empty  Search
 16:1..49 Reset/Reset NONE ""
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
-18:0..3 Reset/Reset NONE "esc"
-18:3..11 Reset/Reset DIM " back ·"
-18:11..17 Reset/Reset NONE "Ctrl-P"
-18:17..29 Reset/Reset DIM " commands ·"
-18:29..31 Reset/Reset NONE "F1"
-18:31..36 Reset/Reset DIM " help"
-18:36..50 Reset/Reset NONE ""
+18:0..5 Reset/Reset NONE "enter"
+18:5..14 Reset/Reset DIM " apply ·"
+18:14..17 Reset/Reset NONE "esc"
+18:17..25 Reset/Reset DIM " done ·"
+18:25..31 Reset/Reset NONE "Ctrl-P"
+18:31..43 Reset/Reset DIM " commands ·"
+18:43..45 Reset/Reset NONE "F1"
+18:45..50 Reset/Reset DIM " help"
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
-19:12..50 Reset/Reset NONE "  Search"
+19:12..50 Reset/Reset NONE "  Items · slurm"

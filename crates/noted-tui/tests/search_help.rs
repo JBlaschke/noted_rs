@@ -29,7 +29,7 @@ fn reload(state: &mut State, store: &Store) {
 }
 
 #[test]
-fn hidden_commands_owns_the_cursor_until_search_regains_focus() {
+fn hidden_commands_owns_the_cursor_until_the_filter_line_regains_focus() {
     use ratatui::{Terminal, backend::TestBackend};
 
     let (mut state, store, _dir) = common::fixture("store-v12");
@@ -68,21 +68,31 @@ fn hidden_commands_owns_the_cursor_until_search_regains_focus() {
     assert!(render_to_string(&state, 40, 6).contains("/ Runbook"));
 }
 
+fn row_of<'a>(frame: &'a str, title: &str) -> Option<&'a str> {
+    frame
+        .lines()
+        .find(|line| line.contains(title) && !line.contains('╭'))
+}
+
 #[test]
 fn fixture_search_results_and_item_round_trip() {
     let (mut state, store, _dir) = common::fixture("store-basic");
-    type_text(&mut state, &store, "/slurm");
+    type_text(&mut state, &store, "/slurm sort:best");
     let results = state.shared.index.search("slurm", usize::MAX);
     assert!(results.len() > 1);
-    keys(&mut state, &store, [KeyCode::End]);
+    keys(&mut state, &store, [KeyCode::Enter, KeyCode::Char('G')]);
     let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
-    assert!(render_to_string(&state, 80, 4).contains(&format!(
-        "› {} {}",
-        state.shared.theme.glyph(last),
-        last.title
-    )));
-    keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
-    assert_eq!(state.view, ViewId::Search);
+    let glyph = state.shared.theme.glyph(last).content.to_string();
+    let prefix: String = last.title.chars().take(12).collect();
+    let frame = render_to_string(&state, 80, 8);
+    assert!(
+        frame
+            .lines()
+            .any(|l| l.contains('›') && l.contains(&glyph) && l.contains(&prefix)),
+        "{frame}"
+    );
+    keys(&mut state, &store, "gj/".chars().map(KeyCode::Char));
+    assert_eq!(state.items.focus(), noted_tui::views::items::Focus::Filter);
     let frame = render_to_string(&state, 80, 10);
     assert!(frame.contains("F1 help") && !frame.contains("q quit"));
     state.shared.message = Some(noted_tui::app::Message::notice("searching"));
@@ -96,13 +106,21 @@ fn fixture_search_results_and_item_round_trip() {
             .ends_with("F1 help")
     );
     keys(&mut state, &store, [KeyCode::F(1)]);
-    assert!(render_to_string(&state, 80, 20).contains("Help: Search"));
+    assert!(render_to_string(&state, 80, 20).contains("Help: Items"));
     keys(&mut state, &store, [KeyCode::Esc]);
     assert_eq!(render_to_string(&state, 80, 10), frame);
     insta::assert_snapshot!("fixture_search", frame);
 
-    let expected = state.shared.index.get(&results[1].id).unwrap();
-    let title = expected.title.clone();
+    let title = state
+        .shared
+        .index
+        .get(&results[1].id)
+        .unwrap()
+        .title
+        .clone();
+    keys(&mut state, &store, [KeyCode::Enter]);
+    assert_eq!(state.view, ViewId::Items);
+    assert_eq!(state.items.focus(), noted_tui::views::items::Focus::List);
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(
@@ -113,21 +131,23 @@ fn fixture_search_results_and_item_round_trip() {
             .contains(&title)
     );
     keys(&mut state, &store, [KeyCode::Esc]);
-    assert_eq!(state.view, ViewId::Search);
-    assert_eq!(render_to_string(&state, 80, 10), frame);
+    assert_eq!(state.view, ViewId::Items);
     keys(&mut state, &store, [KeyCode::Esc]);
-    assert_eq!(state.view, ViewId::Tree);
+    assert!(state.items.filter().is_default());
+    assert_eq!(state.view, ViewId::Items);
 }
 
 #[test]
-fn query_consumes_shortcuts_and_edits_unicode() {
+fn filter_line_consumes_shortcuts_and_edits_unicode() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     type_text(&mut state, &store, "/");
-    assert!(render_to_string(&state, 60, 6).contains("type to search"));
-    keys(&mut state, &store, [KeyCode::Enter]);
+    assert!(render_to_string(&state, 60, 6).contains("text  kind:todo"));
     type_text(&mut state, &store, "q?12/jk界é");
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.lines().nth(1).unwrap().contains("/ q?12/jk界é") && frame.contains("no matches"));
+    assert!(
+        frame.lines().nth(1).unwrap().contains("/ q?12/jk界é")
+            && frame.contains("no matching items")
+    );
     keys(
         &mut state,
         &store,
@@ -136,13 +156,12 @@ fn query_consumes_shortcuts_and_edits_unicode() {
     type_text(&mut state, &store, "🦀");
     keys(&mut state, &store, [KeyCode::Left]);
     type_text(&mut state, &store, "好");
-    keys(
-        &mut state,
-        &store,
-        [KeyCode::Right, KeyCode::Backspace, KeyCode::Enter],
-    );
+    keys(&mut state, &store, [KeyCode::Right, KeyCode::Backspace]);
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.lines().nth(1).unwrap().contains("/ q?12/jk好") && frame.contains("no matches"));
+    assert!(
+        frame.lines().nth(1).unwrap().contains("/ q?12/jk好")
+            && frame.contains("no matching items")
+    );
     assert!(
         render_to_string(&state, 7, 3)
             .lines()
@@ -152,14 +171,18 @@ fn query_consumes_shortcuts_and_edits_unicode() {
             .trim_end()
             .ends_with('好')
     );
-    assert_eq!(state.view, ViewId::Search);
+    assert_eq!(state.view, ViewId::Items);
     assert!(!state.quit);
+    keys(&mut state, &store, [KeyCode::Enter]);
+    assert_eq!(state.items.focus(), noted_tui::views::items::Focus::List);
+    assert_eq!(state.items.filter().text.as_deref(), Some("q?12/jk好"));
     keys(&mut state, &store, [KeyCode::Esc]);
-    assert_eq!(state.view, ViewId::Tree);
+    assert!(state.items.filter().is_default());
+    assert_eq!(state.view, ViewId::Items);
 }
 
 #[test]
-fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
+fn reload_tracks_selection_by_id_and_a_removed_result_moves_it() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let (original, _) = ops::create_item(
         &store,
@@ -173,8 +196,12 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     )
     .unwrap();
     reload(&mut state, &store);
-    type_text(&mut state, &store, "/waypoint");
-    assert!(render_to_string(&state, 60, 6).contains("› • Original result"));
+    type_text(&mut state, &store, "/waypoint sort:best");
+    keys(&mut state, &store, [KeyCode::Enter]);
+    assert!(
+        row_of(&render_to_string(&state, 60, 8), "Original result")
+            .is_some_and(|r| r.contains('›'))
+    );
 
     ops::create_item(
         &store,
@@ -187,8 +214,9 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     )
     .unwrap();
     reload(&mut state, &store);
-    let frame = render_to_string(&state, 60, 6);
-    assert!(frame.find("Waypoint").unwrap() < frame.find("› • Original result").unwrap());
+    let frame = render_to_string(&state, 60, 8);
+    assert!(frame.find("Waypoint").unwrap() < frame.find("Original result").unwrap());
+    assert!(row_of(&frame, "Original result").is_some_and(|r| r.contains('›')));
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Original result"));
@@ -202,13 +230,12 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     )
     .unwrap();
     reload(&mut state, &store);
-    keys(&mut state, &store, [KeyCode::Esc, KeyCode::Enter]);
-    assert_eq!(state.view, ViewId::Search);
-    let frame = render_to_string(&state, 60, 6);
-    assert!(frame.contains("Waypoint"));
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(state.view, ViewId::Items);
+    let frame = render_to_string(&state, 60, 8);
     assert!(!frame.contains("Original result"));
-    assert!(!frame.contains("› • Waypoint"));
-    keys(&mut state, &store, [KeyCode::Up, KeyCode::Enter]);
+    assert!(row_of(&frame, "Waypoint").is_some_and(|r| r.contains('›')));
+    keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Waypoint"));
 }
@@ -217,14 +244,13 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
 fn generated_help_snapshots_cover_every_binding() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let mut frames = Vec::new();
-    for origin in [
-        ViewId::Tree,
-        ViewId::Board,
-        ViewId::Workflows,
-        ViewId::Todos,
-        ViewId::Item,
-        ViewId::Sync,
-        ViewId::Search,
+    for (origin, filter_line) in [
+        (ViewId::Items, false),
+        (ViewId::Board, false),
+        (ViewId::Workflows, false),
+        (ViewId::Item, false),
+        (ViewId::Sync, false),
+        (ViewId::Items, true),
     ] {
         if origin == ViewId::Item {
             let todo = state.shared.index.resolve("01M9SY6DNV").unwrap();
@@ -247,7 +273,8 @@ fn generated_help_snapshots_cover_every_binding() {
             });
             drive(&mut state, &store, [Msg::SyncStatus(Box::new(Ok(status)))]);
         }
-        if origin == ViewId::Search {
+        if filter_line {
+            type_text(&mut state, &store, "/");
             keys(&mut state, &store, [KeyCode::F(1)]);
         } else {
             type_text(&mut state, &store, "?");
@@ -272,7 +299,7 @@ fn generated_help_snapshots_cover_every_binding() {
                 Scope::Global => true,
                 Scope::Views(views) => views.contains(&origin),
             };
-            if origin != ViewId::Search {
+            if !filter_line {
                 assert_eq!(
                     origin_keys.contains(&format!("{}: {}", binding.keys, binding.help).as_str()),
                     applies,
@@ -282,9 +309,14 @@ fn generated_help_snapshots_cover_every_binding() {
                 );
             }
         }
-        if origin == ViewId::Search {
+        if filter_line {
             assert!(body.contains(&"Down: move down"));
-            assert!(body.contains(&"Esc: back"));
+            assert!(body.contains(&"Esc: leave the line, keeping the filter"));
+            assert!(body.contains(&"Enter: apply the filter and go to the list"));
+            assert!(!body.iter().any(|line| line.contains("Esc: back")
+                || line.contains(": open")
+                || line.contains("collapse")
+                || line.contains("first row")));
             assert!(
                 !body
                     .iter()
@@ -294,6 +326,9 @@ fn generated_help_snapshots_cover_every_binding() {
         frames.push(frame);
         keys(&mut state, &store, [KeyCode::Esc]);
         assert_eq!(state.view, origin);
+        if filter_line {
+            keys(&mut state, &store, [KeyCode::Esc]);
+        }
     }
     for binding in BINDINGS {
         for key in binding.keys.split_whitespace() {
@@ -349,7 +384,7 @@ fn narrow_help_wraps_and_scrolls_through_the_last_binding() {
     keys(&mut state, &store, [KeyCode::Up]);
     assert_ne!(render_to_string(&state, 14, 7), bottom);
     keys(&mut state, &store, [KeyCode::Esc]);
-    assert_eq!(state.view, ViewId::Tree);
+    assert_eq!(state.view, ViewId::Items);
 }
 
 #[test]
@@ -369,6 +404,7 @@ fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
         .unwrap();
         reload(&mut state, &store);
         type_text(&mut state, &store, "/xz");
+        keys(&mut state, &store, [KeyCode::Enter]);
         let frame = render_to_string(&state, 50, 20);
         let row = frame
             .lines()
@@ -388,7 +424,7 @@ fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
 #[test]
 fn help_omits_manual_sync_without_a_remote_in_every_view() {
     let (mut state, store, _dir) = common::fixture("store-basic");
-    for origin in [ViewId::Tree, ViewId::Todos, ViewId::Item, ViewId::Sync] {
+    for origin in [ViewId::Items, ViewId::Item, ViewId::Sync] {
         drive(&mut state, &store, [Msg::Go(origin)]);
         type_text(&mut state, &store, "?");
         let frame = render_to_string(&state, 100, 70);
@@ -401,7 +437,7 @@ fn help_omits_manual_sync_without_a_remote_in_every_view() {
 }
 
 #[test]
-fn search_owns_colon_and_digits_but_not_commands_or_help() {
+fn the_filter_line_owns_colon_and_digits_but_not_commands_or_help() {
     let (mut state, store, _dir) = common::fixture("store-v12");
     type_text(&mut state, &store, "/:cTn34");
     let frame = render_to_string(&state, 80, 24);

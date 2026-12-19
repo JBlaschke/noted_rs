@@ -2,7 +2,8 @@
 
 Written 2026-12-18 by WP-130 for the owner. It answers `ui-feedback-1.md`. Nothing here is built yet.
 The contract changes are in `DESIGN.md` (D39–D42, §9, §10, §11, §12) and the work packages in
-`PLAN.md` ("M10"). Where this text and `DESIGN.md` differ, `DESIGN.md` wins.
+`PLAN.md` ("M10"). Where this text and `DESIGN.md` differ, `DESIGN.md` wins. §9 and §10 were
+added later the same day by WP-144, for the owner's request about resources and parity.
 
 **Order of work (yours):** the desktop browser (1280 px and wider) and a big terminal (120×40 and
 wider) first. A phone and a small terminal must keep working — nothing lost or unreachable — but
@@ -29,6 +30,8 @@ are sketches of proportions, not of pixels.
 | 7 | Editor like HackMD; title, kind, workflow, labels, due to the side | §4.4 | WP-137 |
 | 7.1 | "Editor and live preview are not aligned with the …" (cut off) | §4.4 "Alignment", Question 1 | WP-137 |
 | TUI | Wastes width on a big terminal; small ones are fine | §1.3, §5 | WP-136, WP-140, WP-141 |
+| R | Added later: add, edit and delete resources in both front ends; a file (PDF, slides) as a resource | §9 | WP-145, WP-146 (core), WP-135b, WP-140 (links), WP-147, WP-148 (files) |
+| P | Added later: the TUI and the web offer the same actions, as a rule | §10, D43 | every package's reviewer checks its rows |
 
 ## 1. Two layouts, one set of URLs (item 1)
 
@@ -300,6 +303,9 @@ every long edge through one empty "bend" cell per skipped layer; the rule uses t
 
 Today's picture, a straight diagonal through "Provision Slurm account", is exactly case 4.
 No dependency and no script: it is the same `<svg>` the page has now.
+
+**Resources.** The panel under "Child items" is drawn in §9: one card per link or file with its
+buttons in one row, and two buttons under the cards, *Add link* and *Attach file*.
 
 ### 4.3 Items: Tree, Search and Todos in one view (item 3)
 
@@ -715,11 +721,21 @@ this file, they win.
 | **2** | the editor page, Items in the browser, the workflow editor with the live DAG; the TUI Board and Item on a big terminal | WP-137 editor (6), WP-138 Items (6), WP-139 workflow editor (8), WP-140 TUI Board and Item (6) |
 | **3** | the TUI workflow editor, Sync and Help wide; the browser suite green again; polish and README pictures | WP-141 TUI Workflows, Sync, Help (6), WP-142 browser suite (10), WP-143 final look and docs (5) |
 
-**Total about 84 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
+**Total about 115 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
 here was 66 and the work packages turned out larger once the test damage was counted). With
-four workers at a time, three batches: about 15 hours to the end of batch 1, 8 for batch 2 and
-10 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
+four workers at a time, three batches: about 15 hours to the end of batch 1, 11 for batch 2 and
+12 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
 with you.
+
+**Resources (§9, §10) are in those numbers**: 31 of the 115 hours. The part of it that is not in
+the table above: WP-145 `edit_resource` (2) and WP-146 file resources in the core (9) run beside
+batch 1 and you do not see them; WP-135 stays at 8 hours and keeps the Resources panel as it is,
+with room in each row for the buttons; add, edit and delete of a link in the browser are a small
+package of their own in batch 2, WP-135b (3); WP-140 grows from 6 to 8 and brings the same keys
+in the TUI; WP-147 attach, open and download a file in the browser (7) is in batch 2 as well;
+WP-148 files in the TUI and the CLI (7) in batch 3; WP-142 gains one hour and WP-143 a
+paragraph of the README. Batch 1 does not wait for any of it. The questions it adds are
+Q22 to Q29 of `DESIGN.md` §12.
 
 ## 8. Questions for the owner
 
@@ -739,3 +755,209 @@ Each has a default; I build the default unless you say otherwise. They are Q15 t
    *Default: as stated.* The old layouts stay below.
 7. **Old addresses `/tree`, `/todos`, `/search` and the keys `1`, `2`, `/`** redirect for good.
    *Default: keep the redirects for ever (they cost nothing).*
+
+## 9. Resources: add, edit, delete, and files (D43 to D45)
+
+You asked for three things: the same actions in the TUI and the browser (§10), add, edit and
+delete of resources in both, and a file (a PDF, slides) as a resource, attached by upload in the
+browser and from a local path in the TUI and on the command line. Today a link can be added
+and archived in the browser only, a link's note can be edited in both, and nothing can be edited
+or deleted anywhere. A file is a new kind of resource, next to the link (D44).
+
+### 9.1 The web: the Resources panel (item page, main column, 1280 px)
+
+```
+┌ Resources (3) ───────────────────────────────────────────────────────────┐
+│ Link   sacctmgr manual                                                    │
+│        slurm.schedmd.com · archived 14 Dec                                │
+│        [Open ↗] [Archived copy] [Note] [Edit] [Delete]                    │
+│ ───────────────────────────────────────────────────────────────────────── │
+│ File   Kickoff slides.pptx                                                │
+│        PowerPoint · 2.4 MB                                                │
+│        the version after the review                                       │
+│        [Open] [Download] [Note] [Edit] [Delete]                           │
+│ ───────────────────────────────────────────────────────────────────────── │
+│ File   Budget 2027.pdf                                                    │
+│        PDF · 1.2 MB                                                       │
+│        [Open] [Download] [Note] [Edit] [Delete]                           │
+│                                                                           │
+│ [Add link]   [Attach file]                                                │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+* **One card per resource**, `id="resource-{rid}"`, kind word first (*Link*, *File*), then the
+  name, muted under it the host (a link) or the type and size (a file), then the note as
+  Markdown, then **the buttons side by side in one row** (they wrap below 600 px). *Open* of a
+  link is the address in a new tab; *Open* of a file is `/blobs/{sha256}`, which the browser
+  shows for a PDF, an image and plain text and downloads for everything else (DESIGN §8); *Download*
+  is the same address with the `download` attribute. *Delete* is the one danger button.
+* **The panel is always there**, with no card: "No resources yet." and the two buttons.
+* **Edit, Delete, Add link and Attach file are pop-overs (§3), each with its own form and its own
+  item `hash`.** None needs a script; a 409 draws the page with that pop-over open and the typed
+  text. A file whose bytes or description are not in the store yet shows "not here yet" in place of
+  the type and has no *Open* and *Download*.
+
+```
+┌ Edit link ─────────────────────────┐   ┌ Delete ────────────────────────────┐
+│ Address [https://slurm.schedmd… ]  │   │ Remove this file? The file stays   │
+│ Title   [sacctmgr manual        ]  │   │ in the store.                      │
+│ Changing the address removes the   │   │ [Remove]  [Cancel]                 │
+│ archived copy.                     │   └────────────────────────────────────┘
+│ [Save]  [Cancel]                   │
+└────────────────────────────────────┘
+┌ Attach file ───────────────────────────────────────────────────────────────┐
+│ Name (optional; empty: the file's name)  [                                ] │
+│ File  [Choose file]  kickoff.pptx                                           │
+│ Up to 64 MiB. The file is stored in the store and syncs with it.            │
+│ [Attach]  [Cancel]                                                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+A file *Edit* holds the title only; a link's holds the address and the title, and the sentence
+about the archived copy appears only when the link has one (DESIGN §5.4 `edit_resource`; Q26).
+
+**When an upload is refused** the page is drawn again with the *Attach file* pop-over open, the
+reason above the form and the typed name kept; the file input cannot be filled again by a page, so
+it says so:
+
+```
+┌ Attach file ───────────────────────────────────────────────────────────────┐
+│ ⚠ kickoff.mov is larger than 64 MiB. Choose a smaller file.                 │
+│ Name  [Kickoff recording        ]   (kept)                                  │
+│ File  [Choose file]  none — choose the file again                           │
+│ [Attach]  [Cancel]                                                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+The same frame carries "the item changed; the file is stored, choose it again and attach" for a
+stale hash, "choose a file" for an empty one and "busy, try again" when two uploads already run.
+No progress bar in the first cut: the form is complete without a script (a bar is a later `data-upload`
+script, DESIGN §10.2).
+
+### 9.2 The TUI: the Resources panel and its prompts (Item view, 160×45)
+
+```
+┌ Resources ───────────────────────────────────────────────────────────────┐
+│ ▸ link  sacctmgr manual                      slurm.schedmd.com  archived  │
+│   file  Kickoff slides.pptx                  PPTX               2.4 MB    │
+│   file  Budget 2027.pdf                      PDF                1.2 MB    │
+│   file  Old plan                             not here yet                 │
+└───────────────────────────────────────────────────────────────────────────┘
+ a add link   f attach file   r edit   e note   d remove   o open   O view   s save   x archive
+```
+
+The last line is the command section, which lists only what acts on the selected row (`x`
+archive is missing on a file, `o O s` on a file whose bytes are not here). The panel is drawn with
+no resource too: "No resources. a adds a link, f attaches a file." The prompts are one line each
+and `Esc` cancels:
+
+```
+attach file — path: ~/Downloads/kickoff.pptx▏
+title (empty: the file's name): ▏
+```
+
+Messages (status line): `attached r2k9vd: Kickoff slides.pptx`, `no such file: ~/x.pptx`,
+`~/big.mov is larger than 64 MiB`, `~/Downloads is a directory`, `changed meanwhile; the file is
+stored, press f again`. Removal asks first (`remove file Kickoff slides.pptx? The file stays in
+the store. y/n`). Every row names its kind in words, so the panel reads without colour,
+under `NO_COLOR` and with `ui.ascii` (`>` for `▸`). On a small terminal the panel is the same list
+without the host or the size column. The keys, the requests and the rules are DESIGN §9
+"Resources".
+
+### 9.3 The command line
+
+`noted attach REF FILE [--title TEXT]` and `noted unlink REF RESOURCE`, one line each in
+`noted --help`; `show` lists a file as `r2k9vd file Kickoff slides.pptx PowerPoint 2.4 MB`
+(DESIGN §6). The command line is not a front end in the sense of D43 and gets only these two.
+
+### 9.4 What I decided for you, and what it costs
+
+* **A file is stored as a blob and named by the item** (not copied into the item): the item stays
+  a small text file, the bytes sync once however many items name them, and an older build refuses
+  such a store instead of losing the reference (D44, DESIGN §4.7). v1.2 is not released, so no
+  schema 3 is needed.
+* **The bound is 64 MiB**, the bound sync already has (Q22). A browser upload is a multipart form
+  (D45), which needs one new library, `multer`, through a feature of `axum` that is already a
+  dependency (Q27).
+* **Deleting a file resource keeps its bytes** (Q23), because nothing can tell across devices that
+  no other item refers to them. The confirmation says so. The cost is disk on every device and the
+  server for good, and the owner cannot get it back by deleting under `blobs/` (sync fetches it
+  again, and a push can stop); a clean-up command is a later package that the owner may ask for
+  (Q23).
+* **Changing a link's address drops its archived copy** (Q26): the copy shows the old page.
+* **Which types open in the browser** (Q24): PDF, the common image types, plain text and HTML, all
+  inside the same sandbox as archives today. Everything else, SVG and Office files included, is a
+  download.
+* **The TUI opens a file** with `O` through a private temporary copy and the system viewer, only
+  for a short list of types (PDF, images, text, Office files, zip), because the stored name must
+  not choose what the system runs (Q25); for every other type `s` saves a copy. With `o` it shows
+  text in the preview that archives already have.
+
+## 10. Parity: what each front end can do today (D43)
+
+D43: an action that one front end offers on an item, a stage, a resource, a label, the board or a
+workflow, the other offers too, through the same `noted_core::ops` function, with the same
+version check and the same refusals. The shape (a key against a form, a drag against a button)
+may differ. **Exempt**, because the medium decides: dragging, `$EDITOR`, the sign-in and sign-out of
+the dashboard, the live previews, the graph and the peek, and the copy of a link (OSC 52 in the
+terminal, the clipboard in a browser). The command line is not a front end here and offers more
+(`init`, `remote`, `token`, `doctor`, `export`, `archive --all`, `serve`): it is listed nowhere below.
+
+The table is read from the code at `5711376` (the routes of `app::page_routes`, the keys of
+`keymap::BINDINGS`, the `OpRequest` that a view sends). **A package that adds or removes an
+action changes its row in the same commit, and its reviewer checks the table against the code.**
+"M10" in the last column means a package that is already in the plan for another reason.
+
+| # | Action | Web | TUI | Closed by |
+|---|---|---|---|---|
+| 1 | Create a note or a todo | `POST /items` | `a` `A` `t` `T` | — |
+| 2 | Edit the title; the body | item form; editor page | `r`; `e` (`E` is exempt) | — |
+| 3 | **Set or clear the due date** | item form, side column | **no**: shown, never edited (no view sends `ItemPatch.due`) | gap G1 |
+| 4 | Labels of an item | `POST /items/{id}/labels` | `#` | — |
+| 5 | Move under another parent; reorder | `POST /items/{id}/move` | `m`; `J` `K` | — |
+| 6 | Delete (with the subtree or reparenting) | `POST /items/{id}/delete` | `d` | — |
+| 7 | Cancel or reopen a todo | `POST /items/{id}/state` | `c` | — |
+| 8 | Filter, search, sort | `/tree`, `/todos`, `/search` | `1` `2` `/` | M10 (both become Items) |
+| 9 | Stage: add, rename, remove, reorder | `POST /items/{id}/stages` | `a` `r` `d` `J` `K` | — |
+| 10 | Stage: needs; status; tick; advance | `…/stages`, `…/stages/{sid}`, `…/advance` | `n`; `s`; `Space` | — |
+| 11 | Stage: note of several lines | `…/stages/{sid}/text` | `e` | — |
+| 12 | **Resource: add a link** | `POST /items/{id}/resources` | **no**: `OpRequest::AddResource` exists, no key sends it | WP-140 |
+| 13 | Resource: archive a link | `…/resources/{rid}/archive` | `x` | — |
+| 14 | Resource: edit its note | `…/resources/{rid}/note` | `e` | — |
+| 15 | **Resource: edit a link's address or title** | **no** | **no** | WP-145 (op), WP-135b, WP-140 |
+| 16 | **Resource: delete** | **no** | **no** (`OpRequest::RemoveResource` exists, no key) | WP-135b, WP-140 |
+| 17 | Resource: open a link; read an archived copy | link; `/blobs/{sha256}` | `o` (system browser; verified preview, `s` saves) | — |
+| 18 | **Resource: attach a file** | **no** | **no** | WP-146, WP-147, WP-148 |
+| 19 | **Resource: open or save a file** | **no** | **no** | WP-147, WP-148 |
+| 20 | **Resource: edit a file's title or note; delete a file** | **no** | **no** | with 15, 16 |
+| 21 | Label: define, set its colour | `POST /labels`, `POST /labels/{name}` `save` | `C` on the Board (a column's label) | — |
+| 22 | **Label: describe it; define one that is no column** | `…/labels/{name}` `save` | **no** | gap G2 |
+| 23 | **Label: rename** | `…/labels/{name}` `rename` | **no**; from WP-140 `r` on a column's label only | gap G3 (open for a label that is no column) |
+| 24 | **Label: delete** | `…/labels/{name}` `delete` | **no** | gap G4 |
+| 25 | Board: set up; add, remove, move a column | `/board/init`, `/board/columns` | `I`; `N` `D` `<` `>` | — |
+| 26 | **Board: rename or change a column's label** | **no** | **no** | M10 (WP-134 web, WP-140 TUI) |
+| 27 | Board: move a card; undo | `POST /items/{id}/card` | `m` `H` `L` `J` `K`; `U` | — |
+| 28 | **Board: filter by a label** | query `tag` | **no** | M10 (WP-140 `f`) |
+| 29 | Board: show or hide closed cards | `<details>` per column | `z` | — |
+| 30 | Workflow: read; stages (add, rename, describe, needs, reorder, remove) | `/workflows`, `POST /workflows/{slug}/stages` | Workflows view | — |
+| 31 | **Workflow: create; edit its name and description** | `POST /workflows/{slug}` | **no** (only the command line: `noted workflow new`) | gaps G5 (create), G6 (name, description) |
+| 32 | Sync now; status; restore or drop a parked conflict | `/sync`, `/sync/run`, `/sync/conflicts/{id}` | `u`, `S`; `R`, `d` | — |
+
+**Count.** 13 rows have a gap (in bold): 6 about resources (12, 15, 16, 18, 19, 20), 2 outside
+resources that M10 closes anyway (26, 28) and 5 outside resources that nothing closes (3, 22,
+23, 24, 31). In numbers:
+
+* **Resources: 6 rows, closed by this plan** (WP-145 to WP-148, with the link parts in WP-135b
+  and inside WP-140).
+* **Outside resources and already planned for another reason: 2 rows** (26, 28), closed by WP-134
+  and WP-140 as the plan stands.
+* **Outside resources and not closed: 6 gaps**, all of them *the browser can, the TUI cannot*:
+  **G1** due date (row 3), **G2** a label's description, and a label that is no column (22),
+  **G3** rename of a label that is no column (23; partly closed by WP-140), **G4** delete of a
+  label (24), **G5** create a workflow (31), **G6** edit a workflow's name and description (31).
+  Nothing is *the TUI can, the browser cannot*, except what is exempt above.
+
+I have **not** designed the closing of G1 to G6: the owner's request was about resources, and
+each is a small prompt and an `OpRequest` of an op that already exists (about 7 agent hours in all:
+the due date 1, the labels 3, the workflows 3). It is Q29; the default is a later round with you.
+Nothing in M10 refuses to ship because of them.

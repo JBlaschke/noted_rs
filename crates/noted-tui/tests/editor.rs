@@ -271,8 +271,8 @@ fn a_second_stale_write_requires_another_save_key() {
 #[test]
 fn escape_offers_save_discard_and_keep_editing() {
     for (answer, view, body) in [
-        ("save", ViewId::Tree, "!original"),
-        ("discard", ViewId::Tree, "original"),
+        ("save", ViewId::Items, "!original"),
+        ("discard", ViewId::Items, "original"),
         ("keep", ViewId::Editor, "original"),
     ] {
         let mut s = Session::open("Cluster operations", Some("original"));
@@ -468,7 +468,7 @@ fn vim_body_command_writes_only_the_dispatched_bytes() {
     assert_eq!(s.ui.view, ViewId::Editor);
     assert!(unsaved_text(&s.ui.editor).unwrap().contains('!'));
     s.send(":q!".chars().map(typed).chain([key(KeyCode::Enter)]));
-    assert_eq!(s.ui.view, ViewId::Tree);
+    assert_eq!(s.ui.view, ViewId::Items);
     assert!(unsaved_text(&s.ui.editor).is_none());
 }
 
@@ -770,7 +770,7 @@ fn explicit_save_while_writing_uses_only_the_requested_text() {
         let expected = if edit { "YXbase" } else { "Xbase" };
         assert_eq!(s.body(), expected);
         assert_eq!(
-            s.ui.view == ViewId::Tree,
+            s.ui.view == ViewId::Items,
             !keep_typing && matches!(command, ":wq" | ":x")
         );
         assert_eq!(
@@ -929,13 +929,13 @@ fn refused_write_of_a_dismissed_opening_is_reported_after_discarding() {
     let reply = perform(&s.store, "fixture", &write[0]).unwrap();
     assert!(matches!(&reply, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
     assert!(ex(&mut s, ":q!").is_empty());
-    assert_eq!(s.ui.view, ViewId::Tree);
+    assert_eq!(s.ui.view, ViewId::Items);
     assert_eq!(shown(&s), Some(("saving body".into(), false)));
     let before = store_state(&s);
     let docs = s.store.preview_snapshot().unwrap();
     let effects = update(&mut s.ui, reply);
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(s.ui.view, ViewId::Tree);
+    assert_eq!(s.ui.view, ViewId::Items);
     let message = s.ui.shared.message.as_ref().unwrap();
     assert!(message.error);
     assert!(message.text.starts_with("earlier body save failed: "));
@@ -992,14 +992,14 @@ fn refused_write_of_a_dismissed_opening_leaves_the_new_opening_alone() {
             Some(reply) => {
                 s.send([reply]);
                 assert_eq!(s.body(), "Ypeer");
-                assert_eq!(s.ui.view, ViewId::Tree);
+                assert_eq!(s.ui.view, ViewId::Items);
             }
             None => {
                 let write = ex(&mut s, ":wq");
                 assert_eq!(write.len(), 1);
                 s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
                 assert_eq!(s.body(), "Ypeer");
-                assert_eq!(s.ui.view, ViewId::Tree);
+                assert_eq!(s.ui.view, ViewId::Items);
             }
         }
     }

@@ -2,7 +2,8 @@
 source: crates/noted-tui/tests/tree.rs
 expression: narrow
 ---
-+ Tree 3 ----------------------------------------+
++ Items 12 --------------------------------------+
+| / text  kind:todo  state:open  #labe~ 12 of 12 |
 |   v *   Cluster operations          ##... 8/15 |
 |     v *   Onboarding                ##... 7/12 |
 | >     > [~] Onboard new user: A. L~ #.... 1/4  |
@@ -18,7 +19,6 @@ expression: narrow
 |                                                |
 |                                                |
 |                                                |
-|                                                |
 +------------------------------------------------+
 a add | t todo | : commands | ? help
-noted  Cluster notes  Tree
+noted  Cluster notes  Items

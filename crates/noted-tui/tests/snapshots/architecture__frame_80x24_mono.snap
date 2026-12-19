@@ -2,11 +2,11 @@
 source: crates/noted-tui/tests/architecture.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
- ╭ Tree 3 ─────────────────────────────────╮╭ Cluster operations ─────────────╮
- │ › ▸ • Cluster operations     ▰▰▱▱▱ 8/15 ││ Everything about running the    │
- │   ▸ • Reading list                      ││ cluster.                        │
- │     ○ Read the "Slurm accou… ▱▱▱▱▱ 0/1  ││                                 │
- │                                         ││ - → Onboarding of new users     │
+ ╭ Items 12 ───────────────────────────────╮╭ Cluster operations ─────────────╮
+ │ / text  kind:todo  state:open… 12 of 12 ││ Everything about running the    │
+ │ › ▸ • Cluster operations     ▰▰▱▱▱ 8/15 ││ cluster.                        │
+ │   ▸ • Reading list                      ││                                 │
+ │     ○ Read the "Slurm accou… ▱▱▱▱▱ 0/1  ││ - → Onboarding of new users     │
  │                                         ││ - the next → Maintenance window │
  │                                         ││   in January                    │
  │                                         ││                                 │
@@ -25,45 +25,50 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  │                                         ││                                 │
  ╰─────────────────────────────────────────╯╰─────────────────────────────────╯
  a add · t todo · T child todo · e edit · : commands · ? help
- noted  Cluster notes  Tree                                ✓ saved  ↑ 3 pending
+ noted  Cluster notes  Items                               ✓ saved  ↑ 3 pending
 
 0:0..3 Reset/Reset NONE " ╭"
-0:3..7 Reset/Reset BOLD "Tree"
-0:7..9 Reset/Reset DIM " 3"
-0:9..44 Reset/Reset NONE " ─────────────────────────────────╮"
+0:3..8 Reset/Reset BOLD "Items"
+0:8..11 Reset/Reset DIM " 12"
+0:11..44 Reset/Reset NONE " ───────────────────────────────╮"
 0:44..46 Reset/Reset DIM "╭"
 0:46..64 Reset/Reset BOLD | DIM "Cluster operations"
 0:64..79 Reset/Reset DIM " ─────────────╮"
 0:79..80 Reset/Reset NONE ""
 1:0..3 Reset/Reset NONE " │"
-1:3..5 Reset/Reset BOLD "›"
-1:5..6 Reset/Reset BOLD | DIM "▸"
-1:6..31 Reset/Reset BOLD " • Cluster operations"
-1:31..42 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15"
+1:3..5 Reset/Reset BOLD "/"
+1:5..33 Reset/Reset DIM "text  kind:todo  state:open…"
+1:33..34 Reset/Reset NONE ""
+1:34..42 Reset/Reset DIM "12 of 12"
 1:42..44 Reset/Reset NONE " │"
 1:44..45 Reset/Reset DIM "│"
 1:45..78 Reset/Reset NONE " Everything about running the"
 1:78..79 Reset/Reset DIM "│"
 1:79..80 Reset/Reset NONE ""
-2:0..5 Reset/Reset NONE " │"
-2:5..6 Reset/Reset DIM "▸"
-2:6..44 Reset/Reset NONE " • Reading list                      │"
+2:0..3 Reset/Reset NONE " │"
+2:3..5 Reset/Reset BOLD "›"
+2:5..6 Reset/Reset BOLD | DIM "▸"
+2:6..31 Reset/Reset BOLD " • Cluster operations"
+2:31..42 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15"
+2:42..44 Reset/Reset NONE " │"
 2:44..45 Reset/Reset DIM "│"
 2:45..78 Reset/Reset NONE " cluster."
 2:78..79 Reset/Reset DIM "│"
 2:79..80 Reset/Reset NONE ""
 3:0..5 Reset/Reset NONE " │"
-3:5..6 Reset/Reset DIM ""
-3:6..7 Reset/Reset NONE ""
-3:7..8 Reset/Reset DIM "○"
-3:8..31 Reset/Reset NONE " Read the \"Slurm accou…"
-3:31..41 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
-3:41..44 Reset/Reset NONE "  │"
+3:5..6 Reset/Reset DIM "▸"
+3:6..44 Reset/Reset NONE " • Reading list                      │"
 3:44..45 Reset/Reset DIM "│"
 3:45..78 Reset/Reset NONE ""
 3:78..79 Reset/Reset DIM "│"
 3:79..80 Reset/Reset NONE ""
-4:0..44 Reset/Reset NONE " │                                         │"
+4:0..5 Reset/Reset NONE " │"
+4:5..6 Reset/Reset DIM ""
+4:6..7 Reset/Reset NONE ""
+4:7..8 Reset/Reset DIM "○"
+4:8..31 Reset/Reset NONE " Read the \"Slurm accou…"
+4:31..41 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
+4:41..44 Reset/Reset NONE "  │"
 4:44..45 Reset/Reset DIM "│"
 4:45..48 Reset/Reset NONE " -"
 4:48..60 Reset/Reset UNDERLINED "→ Onboarding"
@@ -173,4 +178,4 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 23:0..1 Reset/Reset NONE ""
 23:1..6 Reset/Reset BOLD "noted"
 23:6..21 Reset/Reset DIM "  Cluster notes"
-23:21..80 Reset/Reset NONE "  Tree                                ✓ saved  ↑ 3 pending"
+23:21..80 Reset/Reset NONE "  Items                               ✓ saved  ↑ 3 pending"

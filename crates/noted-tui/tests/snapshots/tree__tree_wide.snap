@@ -2,16 +2,16 @@
 source: crates/noted-tui/tests/tree.rs
 expression: wide
 ---
- ╭ Tree 3 ────────────────────────────────────────╮╭ Onboard new user: A. Lovelace ───────────────╮
- │   ▾ • Cluster operations            ▰▰▱▱▱ 8/15 ││ ● Request Okta PAM OPA                       │
- │     ▾ • Onboarding                  ▰▰▱▱▱ 7/12 ││ ◐ Provision Slurm account                    │
- │ ›     ▸ ◐ Onboard new user: A. Lov… ▰▱▱▱▱ 1/4  ││ ○ Set storage quota                          │
- │         ⊘ Onboard new user: G. Hop… ▰▰▱▱▱ 2/4  ││ ○ Send welcome mail                          │
- │         ● Onboard new user: K. Joh… ▰▰▰▰▰ 4/4  ││                                              │
- │     ▸ ◐ Maintenance window in Janu… ▰▱▱▱▱ 1/3  ││ Account request from the → Onboarding.       │
- │   ▸ • Reading list                             ││                                              │
- │     ○ Read the "Slurm accounting" … ▱▱▱▱▱ 0/1  ││ Create the account with sacctmgr; see        │
- │                                                ││ https://slurm.schedmd.com/sacctmgr.html.     │
+ ╭ Items 12 ──────────────────────────────────────╮╭ Onboard new user: A. Lovelace ───────────────╮
+ │ / text  kind:todo  state:open  #labe… 12 of 12 ││ ● Request Okta PAM OPA                       │
+ │   ▾ • Cluster operations            ▰▰▱▱▱ 8/15 ││ ◐ Provision Slurm account                    │
+ │     ▾ • Onboarding                  ▰▰▱▱▱ 7/12 ││ ○ Set storage quota                          │
+ │ ›     ▸ ◐ Onboard new user: A. Lov… ▰▱▱▱▱ 1/4  ││ ○ Send welcome mail                          │
+ │         ⊘ Onboard new user: G. Hop… ▰▰▱▱▱ 2/4  ││                                              │
+ │         ● Onboard new user: K. Joh… ▰▰▰▰▰ 4/4  ││ Account request from the → Onboarding.       │
+ │     ▸ ◐ Maintenance window in Janu… ▰▱▱▱▱ 1/3  ││                                              │
+ │   ▸ • Reading list                             ││ Create the account with sacctmgr; see        │
+ │     ○ Read the "Slurm accounting" … ▱▱▱▱▱ 0/1  ││ https://slurm.schedmd.com/sacctmgr.html.     │
  │                                                ││                                              │
  │                                                ││                                              │
  │                                                ││                                              │
@@ -31,4 +31,4 @@ expression: wide
  │                                                ││                                              │
  ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────╯
  a add · t todo · T child todo · e edit · space tick · : commands · ? help
- noted  Cluster notes  Tree
+ noted  Cluster notes  Items
