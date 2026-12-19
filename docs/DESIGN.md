@@ -6367,8 +6367,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     applies on change (`data-autosubmit`, kept). The row of pills of v1.1 and v1.2 is gone.
   * **Columns.** Each column header holds, in this order, a drag handle (`data-column-handle`,
     for a column other than Unsorted), the label's pill, the number of open cards and a menu
-    (`data-column-menu`, on the element that holds the menu: a `<details class="pop">` that is also
-    `data-protect-open`). The menu
+    (`data-column-menu`, on the element that holds the menu and not on the pop-over inside it; the
+    pop-over is a `<details class="pop">` and is the one that is also `data-protect-open`). The menu
     of a column holds, each a form with the `hash` of the `noted.toml` the page showed: **Label**
     (a picker with one choice and, for a name that has no match, "Create label NAME"; Save =
     `change`; the chosen label is posted as `to`, and a name typed for "Create label" is posted
@@ -6377,7 +6377,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     and **Move right** (`left`, `right`) and **Remove column** (asks inside the panel: "The
     label and its items stay", [Remove] [Cancel] = `remove`). The menu of Unsorted holds only
     "Place unsorted todos by their state…" with the number of todos and [Place] [Cancel]
-    (`POST /board/init`). After the last column a dashed "Add column" (`data-add-column`, on the element that holds it) opens
+    (`POST /board/init`). After the last column a dashed "Add column" (`data-add-column`, on the element that holds it and not on the pop-over inside it) opens
     the same panel with a picker of the labels that are not columns, [Add] [Cancel] (`add`). A
     board with no columns keeps "Set up the board" of v1.2. The Columns box of v1.2 (its
     `<details>`, its one form per column and the loose "Place unsorted todos" button) is gone.
@@ -7075,8 +7075,8 @@ form post without JavaScript.
   | `data-toast` | the toast box, `role="status"`, present from the load | `ui.js`, `board.js` |
   | `data-side` | the side column of the item page | `item.js` |
   | `data-column-handle` | a board column header's drag handle (a focusable button; the column's label as value) | `board.js` |
-  | `data-column-menu` | the element that holds a column's menu, a `<details class="pop">` (also `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
-  | `data-add-column` | the element that holds the "Add column" control, a `<details class="pop">` | `board.js` |
+  | `data-column-menu` | the element that holds a column's menu, not the pop-over inside it (that is a `<details class="pop">` and carries `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
+  | `data-add-column` | the element that holds the "Add column" control, not the `<details class="pop">` inside it | `board.js` |
   | `data-dag` | the region of the graph's SVG (the tracker's keeps `data-tracker`) | `dag.js` |
   | `data-dag-node` | a node; the row's `stage_key` as value | `dag.js` |
   | `data-dag-edge` | an edge's path; `KEY:KEY2` as value | `dag.js` |
