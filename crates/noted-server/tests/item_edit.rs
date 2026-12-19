@@ -4,7 +4,7 @@
 mod by_fixture;
 use axum::http::header;
 use by_fixture::{Browser, Form, document};
-use noted_core::{ItemId, ops};
+use noted_core::{DocPath, Expect, Index, Item, ItemId, Kind, ops, ops::Placement};
 
 #[tokio::test]
 async fn authenticated_editor_round_trip_and_stage_tick() {
@@ -249,4 +249,348 @@ async fn preview_retains_version_and_draft_without_writes() {
         assert_eq!(b.store.list().unwrap(), unchanged);
     }
     assert_eq!(b.store.head_seq(), before);
+}
+
+// The one-form editor (WP-137): details, parent and body in one save.
+
+fn put(b: &Browser, title: &str, kind: Kind, place: Placement) -> ItemId {
+    let index = Index::build(&b.store).unwrap();
+    let new = ops::NewItem {
+        title: title.into(),
+        kind,
+        place,
+        ..Default::default()
+    };
+    ops::create_item(&b.store, &index, new, "fixture-device")
+        .unwrap()
+        .0
+}
+
+fn stored(b: &Browser, id: ItemId) -> Item {
+    ops::load_item(&b.store, &id).unwrap().0
+}
+
+async fn read_edit(b: &Browser, id: ItemId) -> Form {
+    Form::read(
+        &b.get(&format!("/items/{id}/edit")).await,
+        ".item-editor button",
+    )
+}
+
+/// The paths written after `seq`, once each, in order of writing.
+fn written_since(b: &Browser, seq: u64) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for change in b.store.feed_changes(seq, 100).unwrap().changes {
+        if !paths.contains(&change.path.to_string()) {
+            paths.push(change.path.to_string());
+        }
+    }
+    paths
+}
+
+fn events_of(b: &Browser, id: ItemId) -> String {
+    let (bytes, _) = b.store.read(&DocPath::events(&id)).unwrap().unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+fn location(response: &axum::response::Response) -> String {
+    response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn one_form_saves_title_labels_due_and_parent_with_one_write() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    let before = stored(&b, task);
+    let mut form = read_edit(&b, task).await;
+    assert_eq!(form.values["parent"], "");
+    form.set("title", "Renamed task");
+    form.set("tags", "alpha, beta");
+    form.set("due", "2027-02-03");
+    form.set("parent", &home.to_string());
+    let seq = b.store.head_seq();
+    let response = b.submit(&form, 303).await;
+    assert_eq!(location(&response), format!("/items/{task}"));
+    let after = stored(&b, task);
+    assert_eq!(after.title, "Renamed task");
+    assert_eq!(after.parent, Some(home));
+    assert_eq!(after.tags, ["alpha", "beta"]);
+    assert_eq!(
+        after.todo.as_ref().unwrap().due,
+        Some("2027-02-03".parse().unwrap())
+    );
+    assert_eq!(after.position, before.position, "the position key stays");
+    assert_eq!(after.body, before.body);
+    assert_eq!(
+        written_since(&b, seq),
+        [
+            DocPath::item(&task).to_string(),
+            DocPath::events(&task).to_string()
+        ]
+    );
+    let events = events_of(&b, task);
+    assert_eq!(events.matches("\"type\":\"moved\"").count(), 1);
+    assert_eq!(events.matches("\"type\":\"labels\"").count(), 1);
+    assert_eq!(events.matches("\"type\":\"created\"").count(), 1);
+}
+
+#[tokio::test]
+async fn a_save_without_a_move_is_one_update_and_writes_no_moved_event() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let mut form = read_edit(&b, note).await;
+    assert_eq!(form.values["parent"], home.to_string());
+    form.set("title", "Renamed");
+    let seq = b.store.head_seq();
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, note).parent, Some(home));
+    assert_eq!(written_since(&b, seq), [DocPath::item(&note).to_string()]);
+    assert!(!events_of(&b, note).contains("\"moved\""));
+    // The root is the empty value, and a post that names no parent moves nothing.
+    let mut form = read_edit(&b, note).await;
+    form.values.remove("parent");
+    form.set("title", "Renamed again");
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, note).parent, Some(home));
+    let mut form = read_edit(&b, note).await;
+    form.set("parent", "");
+    let seq = b.store.head_seq();
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, note).parent, None);
+    assert_eq!(
+        written_since(&b, seq),
+        [
+            DocPath::item(&note).to_string(),
+            DocPath::events(&note).to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_changed_parent_places_the_item_among_its_new_siblings_by_position() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let aside = put(&b, "Aside", Kind::Note, Placement::Last(None));
+    let kids: Vec<ItemId> = ["one", "two", "three"]
+        .into_iter()
+        .map(|t| put(&b, t, Kind::Note, Placement::Last(Some(home))))
+        .collect();
+    // Keys made in the same way under another parent: `moved` lies between the first two.
+    let first = put(&b, "first", Kind::Note, Placement::Last(Some(aside)));
+    put(&b, "second", Kind::Note, Placement::Last(Some(aside)));
+    let moved = put(&b, "Moved", Kind::Note, Placement::After(first));
+    let key = |id: ItemId| stored(&b, id).position;
+    assert!(key(kids[0]) < key(moved) && key(moved) < key(kids[1]));
+    assert!(key(kids[1]) < key(kids[2]));
+    let before = key(moved);
+    let mut form = read_edit(&b, moved).await;
+    form.set("parent", &home.to_string());
+    b.submit(&form, 303).await;
+    let index = Index::build(&b.store).unwrap();
+    assert_eq!(
+        index.children(&home),
+        [kids[0], moved, kids[1], kids[2]],
+        "between its neighbours, not last"
+    );
+    assert_eq!(key(moved), before, "the key is not computed again");
+    // The same key as a sibling's: the order of the siblings is `(position, id)`.
+    let twin_home = put(&b, "Twin home", Kind::Note, Placement::Last(None));
+    let twin = put(&b, "Twin", Kind::Note, Placement::Last(Some(twin_home)));
+    assert_eq!(key(twin), key(kids[0]));
+    let mut form = read_edit(&b, twin).await;
+    form.set("parent", &home.to_string());
+    b.submit(&form, 303).await;
+    let index = Index::build(&b.store).unwrap();
+    let mut expected: Vec<_> = index
+        .children(&home)
+        .iter()
+        .map(|id| (key(*id), *id))
+        .collect();
+    expected.sort();
+    let order: Vec<_> = expected.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(index.children(&home), order);
+    assert_eq!(index.children(&home).len(), 5);
+}
+
+#[tokio::test]
+async fn a_refused_parent_is_422_with_the_typed_fields_and_writes_nothing() {
+    let b = Browser::new("store-basic", false).await;
+    let top = put(&b, "Top", Kind::Note, Placement::Last(None));
+    let below = put(&b, "Below", Kind::Note, Placement::Last(Some(top)));
+    let ghost = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    for (parent, reason) in [
+        (below.to_string(), "cycle"),
+        (top.to_string(), "itself"),
+        (ghost.to_string(), "unknown"),
+        ("not an id".to_string(), "invalid parent id"),
+    ] {
+        let mut form = read_edit(&b, top).await;
+        form.set("title", "Typed title");
+        form.set("tags", "typed");
+        form.set("body", "typed\r\nbody");
+        form.values.insert("parent".into(), parent.clone());
+        let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+        let rejected = document(b.submit(&form, 422).await).await;
+        assert!(rejected.select("[role=alert]").exists(), "{reason}");
+        assert!(rejected.select("form[data-unsaved]").exists(), "{reason}");
+        let held = Form::read(&rejected, "form[data-unsaved] button");
+        assert_eq!(held.values["title"], "Typed title", "{reason}");
+        assert_eq!(held.values["tags"], "typed", "{reason}");
+        assert_eq!(held.values["body"], "typed\r\nbody", "{reason}");
+        assert_eq!(held.values["hash"], form.values["hash"], "{reason}");
+        assert_eq!(held.values["parent"], parent, "{reason}");
+        assert_eq!(b.store.list().unwrap(), docs, "{reason}");
+        assert_eq!(b.store.head_seq(), seq, "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_save_with_a_changed_parent_is_409_and_keeps_every_typed_field() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(None));
+    let mut stale = read_edit(&b, note).await;
+    ops::update_item(
+        &b.store,
+        &note,
+        ops::ItemPatch {
+            title: Some("Changed elsewhere".into()),
+            ..Default::default()
+        },
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+    stale.set("title", "Typed title");
+    stale.set("tags", "typed");
+    stale.set("body", "typed body");
+    stale.set("parent", &home.to_string());
+    let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert!(conflict.select("form[data-unsaved]").exists());
+    assert!(
+        conflict
+            .select("section.card")
+            .text()
+            .contains("Changed elsewhere")
+    );
+    let retry = Form::read(&conflict, "form[data-unsaved] button");
+    assert_eq!(retry.values["title"], "Typed title");
+    assert_eq!(retry.values["tags"], "typed");
+    assert_eq!(retry.values["body"], "typed body");
+    assert_eq!(retry.values["parent"], home.to_string());
+    assert_ne!(retry.values["hash"], stale.values["hash"]);
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+    // Saved again against the current version it is one write that moves the item.
+    b.submit(&retry, 303).await;
+    let after = stored(&b, note);
+    assert_eq!(
+        (after.title.as_str(), after.parent),
+        ("Typed title", Some(home))
+    );
+}
+
+#[tokio::test]
+async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unknown_parent() {
+    let b = Browser::new("store-basic", false).await;
+    let top = put(&b, "Top", Kind::Note, Placement::Last(None));
+    let below = put(&b, "Below", Kind::Note, Placement::Last(Some(top)));
+    let deep = put(&b, "Deep", Kind::Note, Placement::Last(Some(below)));
+    let side = put(&b, "Side", Kind::Note, Placement::Last(None));
+    let doc = b.get(&format!("/items/{top}/edit")).await;
+    let options: Vec<String> = doc
+        .select("select[name=parent] option")
+        .iter()
+        .filter_map(|o| o.attr("value").map(|v| v.to_string()))
+        .collect();
+    for gone in [top, below, deep] {
+        assert!(!options.contains(&gone.to_string()), "{gone}");
+    }
+    assert!(options.contains(&side.to_string()));
+    assert!(options.contains(&String::new()));
+    // A parent that no longer exists stays selected and a save keeps it.
+    let ghost: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let (mut orphan, hash) = ops::load_item(&b.store, &side).unwrap();
+    orphan.parent = Some(ghost);
+    b.store
+        .write(
+            &DocPath::item(&side),
+            &orphan.to_bytes(),
+            Expect::Hash(hash),
+            "fixture-device",
+        )
+        .unwrap();
+    let doc = b.get(&format!("/items/{side}/edit")).await;
+    let selected = doc.select("select[name=parent] option[selected]");
+    assert_eq!(selected.text().as_ref(), "Unavailable parent");
+    assert_eq!(selected.attr("value").unwrap().as_ref(), ghost.to_string());
+    let mut form = read_edit(&b, side).await;
+    form.set("title", "Still orphaned");
+    let seq = b.store.head_seq();
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, side).parent, Some(ghost));
+    assert_eq!(written_since(&b, seq), [DocPath::item(&side).to_string()]);
+}
+
+#[tokio::test]
+async fn saving_the_details_keeps_every_byte_of_the_body() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    let body = "\nleft\0right\rnext\r\nlast\\0�\n";
+    let patch = ops::ItemPatch {
+        body: Some(body.into()),
+        ..Default::default()
+    };
+    ops::update_item(&b.store, &task, patch, Expect::Any, "fixture-device").unwrap();
+    let home_text = home.to_string();
+    let edits: [(&str, &str); 4] = [
+        ("title", "Only the title"),
+        ("tags", "only, labels"),
+        ("due", "2027-05-06"),
+        ("parent", home_text.as_str()),
+    ];
+    for (name, value) in edits {
+        let mut form = read_edit(&b, task).await;
+        assert_eq!(form.values["escaped_body"], "true");
+        form.set(name, value);
+        b.submit(&form, 303).await;
+        assert_eq!(stored(&b, task).body, body, "{name}");
+    }
+    let after = stored(&b, task);
+    assert_eq!(after.parent, Some(home));
+    assert_eq!(after.tags, ["labels", "only"]);
+}
+
+#[tokio::test]
+async fn a_line_break_or_nul_in_a_detail_is_422_and_nothing_is_written() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    for name in ["title", "tags", "due", "parent"] {
+        for bad in ["a\nb", "a\rb", "a\0b", "a\r\nb"] {
+            let mut form = read_edit(&b, task).await;
+            form.set("body", "typed");
+            form.set(name, bad);
+            if name == "parent" {
+                form.set("parent", &format!("{home}{bad}"));
+            }
+            let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+            let rejected = document(b.submit(&form, 422).await).await;
+            assert!(rejected.select("form[data-unsaved]").exists(), "{name}");
+            assert_eq!(b.store.list().unwrap(), docs, "{name} {bad:?}");
+            assert_eq!(b.store.head_seq(), seq, "{name} {bad:?}");
+        }
+    }
+    let mut new = Form::read(&b.get("/items/new").await, ".item-editor button");
+    new.set("title", "new\nitem");
+    let seq = b.store.head_seq();
+    b.submit(&new, 422).await;
+    assert_eq!(b.store.head_seq(), seq);
 }

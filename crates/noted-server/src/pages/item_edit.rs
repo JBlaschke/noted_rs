@@ -41,7 +41,8 @@ pub struct ItemForm {
     /// Edit only: the hash of the item the form was made from.
     #[serde(default)]
     pub hash: Option<String>,
-    /// Create only: the id of the parent.
+    /// The id of the parent; empty is the root. On a create it is where the item goes, on an
+    /// edit the item's new parent (absent, or its own, is no move).
     #[serde(default)]
     pub parent: Option<String>,
     /// Create only: `note` or `todo`.
@@ -88,6 +89,7 @@ fn edit_values(item: &Item, hash: Hash) -> ItemForm {
             .map(|d| d.to_string())
             .unwrap_or_default(),
         hash: Some(hash.to_string()),
+        parent: Some(item.parent.map(|p| p.to_string()).unwrap_or_default()),
         ..Default::default()
     }
 }
@@ -148,11 +150,16 @@ fn editor(
 ) -> Html {
     let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
     let kind = form.kind.as_deref().unwrap_or("note");
-    let parent = form.parent.as_deref().unwrap_or("");
+    let own_parent = current.map(|(i, _)| i.parent.map(|p| p.to_string()).unwrap_or_default());
+    let parent = form
+        .parent
+        .as_deref()
+        .or(own_parent.as_deref())
+        .unwrap_or_default();
     let cancel = current
         .map(|(i, _)| i.id)
         .or_else(|| parent.parse().ok())
-        .map_or_else(|| "/tree".to_string(), |id| format!("/items/{id}"));
+        .map_or_else(|| "/items".to_string(), |id| format!("/items/{id}"));
     let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
     let version = current.map(|(_, hash)| {
         if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) {
@@ -182,6 +189,7 @@ fn editor(
 
                 @if form.child { input type="hidden" name="child" value="true"; }
             }
+            @if let Some((item, _)) = current { label { "Parent" (parent_select(index, parent, Some(item.id))) } }
             (draft_fields(form, todo))
             (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
             div.editor-buttons {
@@ -282,6 +290,7 @@ pub(super) fn due_form(
     }
 }
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
+    single_line(form)?;
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
     {
@@ -395,6 +404,85 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
         },
     })
 }
+/// The values of the details column are single lines: a line break or NUL in one is refused
+/// before anything is written.
+fn single_line(form: &ItemForm) -> Result<(), Issue> {
+    let fields = [
+        ("title", form.title.as_str()),
+        ("labels", form.tags.as_str()),
+        ("due date", form.due.as_str()),
+        ("parent", form.parent.as_deref().unwrap_or_default()),
+    ];
+    match fields
+        .into_iter()
+        .find(|(_, value)| value.contains(['\r', '\n', '\0']))
+    {
+        Some((name, _)) => Err(Issue::invalid(format!(
+            "{name} must be one line without NUL"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The parent a save asks for, when it is not the item's own (an empty value is the root).
+fn moved_to(form: &ItemForm, item: &Item) -> Result<Option<Option<ItemId>>, Issue> {
+    let Some(raw) = form.parent.as_deref().filter(|_| form.intent != "due") else {
+        return Ok(None);
+    };
+    let wanted = parent(raw)?;
+    Ok((wanted != item.parent).then_some(wanted))
+}
+
+/// The stored item with `patch` applied, as `ops::update_item` applies it.
+fn apply(item: &Item, patch: ops::ItemPatch) -> Result<Item, Issue> {
+    let mut edited = item.clone();
+    if let Some(due) = patch.due {
+        edited
+            .todo
+            .as_mut()
+            .ok_or_else(|| Issue::invalid("only a todo has a due date"))?
+            .due = due;
+    }
+    if let Some(title) = patch.title {
+        edited.title = title;
+    }
+    if let Some(tags) = patch.tags {
+        edited.tags = tags;
+    }
+    if let Some(body) = patch.body {
+        edited.body = body;
+    }
+    Ok(edited)
+}
+
+/// The one write of an edit: `update_item` when the parent stays, else one `save_edited_item`.
+/// `None` is a save; `Some` is the refusal to show.
+fn write_edit(
+    s: &Store,
+    id: ItemId,
+    item: &Item,
+    patch: ops::ItemPatch,
+    moved: Option<Option<ItemId>>,
+    hash: Hash,
+    actor: &str,
+) -> Result<Option<Issue>, PageError> {
+    let written = match moved {
+        None => ops::update_item(s, &id, patch, Expect::Hash(hash), actor).map(drop),
+        Some(wanted) => {
+            let mut edited = match apply(item, patch) {
+                Ok(edited) => edited,
+                Err(issue) => return Ok(Some(issue)),
+            };
+            edited.parent = wanted;
+            ops::save_edited_item(s, &id, &edited.to_bytes(), hash, actor).map(drop)
+        }
+    };
+    match written {
+        Ok(()) => Ok(None),
+        Err(e) => Issue::op(e).map(Some),
+    }
+}
+
 fn save_edit(
     s: &Store,
     index: &Index,
@@ -428,11 +516,15 @@ fn save_edit(
     } else {
         form
     };
-    let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
-        Ok((hash, patch)) => {
-            match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
-                Ok(_) => return Ok(redirect(id)),
-                Err(e) => Issue::op(e)?,
+    let checked = expected(&form.hash, hash).and_then(|h| {
+        single_line(form)?;
+        Ok((h, patch(form, &item)?, moved_to(form, &item)?))
+    });
+    let issue = match checked {
+        Ok((hash, patch, moved)) => {
+            match write_edit(s, id, &item, patch, moved, hash, &user.actor)? {
+                None => return Ok(redirect(id)),
+                Some(issue) => issue,
             }
         }
         Err(e) => e,
@@ -486,7 +578,7 @@ pub async fn update(
                 Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
                     Ok(page(false, layout::Tab::Items, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
-                        a.btn.secondary href="/tree" { "Back to tree" }
+                        a.btn.secondary href="/items" { "Back to Items" }
                         fieldset { legend { "Submitted draft" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
                             (draft_fields(&form, true))
