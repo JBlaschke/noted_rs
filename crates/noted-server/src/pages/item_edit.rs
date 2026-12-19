@@ -267,7 +267,7 @@ pub(super) fn due_form(
     issue: Option<&Issue>,
 ) -> Html {
     html! {
-        form method="post" action={"/items/" (id)} data-unsaved[issue.is_some()] {
+        form method="post" action={"/items/" (id)} data-draft[issue.is_some()] data-unsaved[issue.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(version, None))
             input type="hidden" name="intent" value="due";
             label { "Due date" input type="date" name="due" value=(due); }

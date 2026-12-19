@@ -543,7 +543,7 @@ fn parent_row(
         }
     };
     let panel = html! {
-        form method="post" action={(path) "/move"} data-unsaved[typed.is_some()] {
+        form method="post" action={(path) "/move"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(&version(hash), None))
             @if let Some((d, _)) = typed { (d.alert()) }
             label { "New parent" (parent_select(index, typed.map_or(current.as_str(), |(_, p)| p), Some(item.id))) }
@@ -580,7 +580,7 @@ fn state_row(
     };
     let version = typed.map_or_else(|| hash.to_string(), |(d, _)| d.version(hash));
     let panel = html! {
-        form data-state-form data-unsaved[typed.is_some()] method="post" action={"/items/" (item.id) "/state"} {
+        form data-state-form data-draft[typed.is_some()] data-unsaved[typed.is_some()] method="post" action={"/items/" (item.id) "/state"} {
             (layout::csrf_field(user)) (layout::version_field(&version, None))
             @if let Some((d, action)) = typed {
                 (d.alert())
@@ -643,7 +643,7 @@ fn labels_row(
     };
     let version = typed.map_or_else(|| hash.to_string(), |(d, ..)| d.version(hash));
     let panel = html! {
-        form method="post" action={"/items/" (item.id) "/labels"} data-unsaved[typed.is_some()] {
+        form method="post" action={"/items/" (item.id) "/labels"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(&version, None))
             @if let Some((d, ..)) = typed { (d.alert()) }
             (layout::picker("label", &options, true, layout::PickKind::Own { was: &was, new_field: Some("new") }))
@@ -813,15 +813,13 @@ fn detail(
         article.item-content data-item=(item.id) {
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
-                div.item-title-row {
-                    @if show.is_some() { h1 { (&item.title) } }
-                    (header_actions(index, item, hash, user))
-                }
+                @if show.is_some() { h1 { (&item.title) } }
                 div.item-toolbar {
                     (layout::kind_glyph(item.kind))
                     @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { (layout::state_badge(state)) }
                     (layout::labels(&item.tags, defs))
                 }
+                (header_actions(index, item, hash, user))
             }
             div.item-columns {
                 div.item-main {
