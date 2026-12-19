@@ -1,59 +1,76 @@
-// Native forms remain the source of the card version, marker version and CSRF token.
+// Native forms remain the source of every version and of the CSRF token. The script adds gestures
+// to them: the drag of a card and of a column, Undo in place, U and the arrow keys.
 (() => {
   const main = document.querySelector('main');
   if (!main?.querySelector('[data-board]')) return;
-  const message = main.querySelector('[data-move-message]');
+  const wrap = main.querySelector('[data-move-message]');
+  const box = wrap?.querySelector('[data-toast]');
   const pointer = matchMedia('(pointer: fine)');
+  const wide = matchMedia('(min-width: 900px)');
   const storageKey = 'noted.board.closed';
-  let dragged, pressedControl, busy = false;
+  const receiptKeys = ['moved', 'hash', 'from', 'was'];
+  let dragged, draggedColumn, pressedControl, busy = false;
+
+  // drop-anchor:begin
+  // Where a dragged column lands. `columns` are the labelled columns in board order, as
+  // {label, left, right}; `x` is the pointer's position. The answer is the label of the column
+  // that the dragged one goes before, '' for the end, or null when that is where it already is.
+  function dropAnchor(columns, x, label) {
+    const rest = columns.filter(column => column.label !== label);
+    const next = rest.find(column => x < (column.left + column.right) / 2);
+    const anchor = next ? next.label : '';
+    const at = columns.findIndex(column => column.label === label);
+    const was = at < 0 ? undefined : columns[at + 1]?.label ?? '';
+    return anchor === was ? null : anchor;
+  }
+  // drop-anchor:end
 
   function findCard(id) {
     return main.querySelector(`[data-card="${CSS.escape(id)}"]`);
   }
 
-  function showReceipt(action, fields, text) {
-    message.textContent = text;
-    const undo = document.createElement('form');
-    undo.method = 'post';
-    undo.action = action;
-    for (const [name, value] of Object.entries(fields)) {
-      const input = document.createElement('input');
-      input.type = 'hidden'; input.name = name; input.value = value; undo.append(input);
-    }
-    const button = document.createElement('button');
-    button.textContent = 'Undo'; undo.append(button); message.append(undo);
+  function columnOf(element) {
+    return element.closest('[data-board] > *');
   }
 
-  // Keep a receipt with this history entry on reload, without triggering navigation
-  // (the shared live updater stops refreshing once navigation begins).
-  function remember(receipt) {
-    if (window.navigation?.currentEntry) {
-      navigation.updateCurrentEntry({state: {...navigation.currentEntry.getState(), boardReceipt: receipt}});
-    }
+  function say(text) {
+    box?.replaceChildren(document.createTextNode(text));
   }
 
-  const saved = window.navigation?.currentEntry?.getState()?.boardReceipt;
-  if (saved) {
-    const card = findCard(saved.id);
-    if (card?.dataset.hash === saved.hash) {
-      const form = card.querySelector('[data-card-form]');
-      showReceipt(form.action, {csrf: form.elements.csrf.value, config: form.elements.config.value,
-        next: form.elements.next.value, hash: saved.hash, column: saved.from, rank: saved.was, slot: 'rank'}, saved.text);
-    } else if (card) {
-      message.textContent = `${saved.text}; it has changed since`;
-    } else {
-      // A filter or a column's display limit can hide a perfectly current
-      // receipt. Let the normal board GET check it against the full index.
-      const url = new URL(location.href);
-      for (const [name, value] of Object.entries({moved: saved.id, hash: saved.hash, from: saved.from, was: saved.was})) {
-        url.searchParams.set(name, value);
-      }
-      if (url.pathname === '/board' && url.href !== location.href) { location.replace(url); return; }
-    }
+  // The server draws the toast; the script takes its children.
+  function show(note) {
+    box?.replaceChildren(...[...note.childNodes].map(node => document.importNode(node, true)));
+  }
+
+  function receiptInAddress() {
+    return receiptKeys.some(key => new URL(location.href).searchParams.has(key));
+  }
+
+  // A reload of the receipt's address draws the toast again, checked by the server, until the
+  // toast closes or times out and the four values leave the address.
+  function setAddress(url) {
+    const next = new URL(url, location.href);
+    if (next.origin !== location.origin || next.pathname !== '/board') return;
+    history.replaceState(history.state, '', next.pathname + next.search + location.hash);
+  }
+  function cleanAddress() {
+    if (!receiptInAddress()) return;
+    const url = new URL(location.href);
+    for (const key of receiptKeys) url.searchParams.delete(key);
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  }
+  if (box) {
+    if (!box.childNodes.length) cleanAddress();
+    new MutationObserver(() => { if (!box.childNodes.length) cleanAddress(); })
+      .observe(box, {childList: true});
   }
 
   function restore() {
-    if (!dragged?.isConnected) dragged = null;
+    const handles = pointer.matches && wide.matches;
+    for (const handle of main.querySelectorAll('[data-column-handle]')) {
+      handle.hidden = !handles;
+      handle.draggable = handles;
+    }
     for (const card of main.querySelectorAll('[data-board] [data-card]')) card.draggable = pointer.matches;
     try {
       const open = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
@@ -65,13 +82,18 @@
   }
   restore();
   pointer.addEventListener('change', restore);
+  wide.addEventListener('change', restore);
   main.addEventListener('noted:refreshed', restore);
+
+  // A card that was written after the move: the toast keeps its words and loses Undo.
   function reconcileReceipt() {
-    const undo = message.querySelector('form');
+    const undo = box?.querySelector('form');
     if (!undo) return;
     const card = findCard(new URL(undo.action).pathname.split('/')[2]);
     if (card && card.dataset.hash !== undo.elements.hash.value) {
-      undo.remove(); message.append('; it has changed since');
+      const text = undo.previousElementSibling || box;
+      undo.remove();
+      text.append('; it has changed since');
     }
   }
   main.addEventListener('noted:refreshed', reconcileReceipt);
@@ -95,6 +117,16 @@
     pressedControl = target.closest('a, button, summary, input, select');
   });
   main.addEventListener('dragstart', event => {
+    const handle = event.target.closest('[data-column-handle]');
+    if (handle) {
+      if (busy || !handle.draggable) { event.preventDefault(); return; }
+      draggedColumn = handle.dataset.columnHandle;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', draggedColumn);
+      event.dataTransfer.setDragImage(handle.parentElement, 16, 16);
+      columnOf(handle).setAttribute('aria-grabbed', 'true');
+      return;
+    }
     const card = event.target.closest('[data-card]');
     if (!card) return;
     if (pressedControl || busy || !pointer.matches) { event.preventDefault(); return; }
@@ -102,7 +134,32 @@
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', card.dataset.card);
   });
-  main.addEventListener('dragend', () => { dragged = null; });
+  main.addEventListener('dragend', () => {
+    dragged = null;
+    draggedColumn = undefined;
+    markDrop(null);
+    for (const column of main.querySelectorAll('[aria-grabbed]')) column.removeAttribute('aria-grabbed');
+  });
+
+  function columnBoxes() {
+    return [...main.querySelectorAll('[data-board] [data-column-handle]')].map(handle => {
+      const rect = columnOf(handle).getBoundingClientRect();
+      return {label: handle.dataset.columnHandle, left: rect.left, right: rect.right, element: columnOf(handle)};
+    });
+  }
+  // The indicator sits at the edge where the column would go: before the anchor, or before the
+  // dashed "Add column" at the end.
+  function markDrop(target) {
+    for (const marked of main.querySelectorAll('[aria-dropeffect]')) marked.removeAttribute('aria-dropeffect');
+    target?.setAttribute('aria-dropeffect', 'move');
+  }
+  function dropTarget(event) {
+    const columns = columnBoxes();
+    const anchor = dropAnchor(columns, event.clientX, draggedColumn);
+    if (anchor === null) return {anchor, element: null};
+    return {anchor, element: anchor === '' ? main.querySelector('[data-add-column]')
+      : columns.find(column => column.label === anchor)?.element};
+  }
 
   function targetList(target) {
     const list = target.closest('[data-column]');
@@ -112,9 +169,27 @@
     return section?.querySelector(':scope > [data-column]');
   }
   main.addEventListener('dragover', event => {
-    if (dragged && targetList(event.target)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
+    if (draggedColumn !== undefined) {
+      if (!event.target.closest('[data-board]')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      markDrop(dropTarget(event).element);
+    } else if (dragged && targetList(event.target)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    }
   });
   main.addEventListener('drop', event => {
+    if (draggedColumn !== undefined) {
+      if (!event.target.closest('[data-board]')) return;
+      event.preventDefault();
+      const label = draggedColumn;
+      const {anchor} = dropTarget(event);
+      draggedColumn = undefined;
+      markDrop(null);
+      if (anchor !== null && !busy) void moveColumn({action: 'move', column: label, anchor});
+      return;
+    }
     const list = targetList(event.target);
     if (!dragged || !list || busy) return;
     event.preventDefault();
@@ -137,98 +212,88 @@
     body.set('hash', card.dataset.hash);
     body.set('slot', above && !closed ? 'after' : 'top');
     if (above && !closed) body.set('anchor', above.dataset.card);
-    void submit(form.action, body, card, () => {
-      if (!closed && list.isConnected && card.isConnected) list.insertBefore(card, below || null);
-    });
+    void send(form.action, body, {card, failure: 'The card was not moved'});
+  });
+
+  // The `hash` and the token of every form in a column menu are the `noted.toml` the page showed.
+  function moveColumn(fields) {
+    const form = main.querySelector('[data-add-column] form');
+    if (!form) return;
+    const body = new URLSearchParams({csrf: form.elements.csrf.value, hash: form.elements.hash.value, ...fields});
+    return send(form.action, body, {failure: 'The column was not moved'});
+  }
+
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const handle = event.target.closest?.('[data-column-handle]');
+    if (handle && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.shiftKey) {
+      event.preventDefault();
+      const labels = [...main.querySelectorAll('[data-board] [data-column-handle]')].map(h => h.dataset.columnHandle);
+      const at = labels.indexOf(handle.dataset.columnHandle);
+      const left = event.key === 'ArrowLeft';
+      if (busy || (left ? at <= 0 : at + 1 >= labels.length)) return;
+      void moveColumn({action: left ? 'left' : 'right', column: labels[at]});
+      return;
+    }
+    if (event.key.toLowerCase() !== 'u' || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    const undo = box?.querySelector('form button');
+    if (undo && !busy) { event.preventDefault(); undo.click(); }
   });
 
   main.addEventListener('submit', event => {
     const form = event.target;
-    if (!message.contains(form)) return;
+    if (!wrap?.contains(form)) return;
     event.preventDefault();
     if (busy) return;
     const id = new URL(form.action).pathname.split('/')[2];
-    const card = findCard(id);
-    void submit(form.action, new URLSearchParams(new FormData(form)), card);
+    void send(form.action, new URLSearchParams(new FormData(form)), {card: findCard(id), failure: 'The card was not moved'});
   });
 
-  async function refreshBoard(next) {
-    if (location.pathname === '/board') {
-      if (!window.noted.holdsDraft(main) && !main.querySelector('[role=alert]')) return window.noted.refresh();
-
-      // Supersede any live GET that started before the POST. If protection
-      // declines the refresh synchronously, keep the existing status: this
-      // request is for our own move, not a notification from another writer.
-      const status = document.querySelector('[data-message]');
-      const previous = status?.textContent;
-      void window.noted.refresh();
-      if (status && status.textContent !== previous) status.textContent = previous;
-    }
-    const url = new URL(next, location.origin);
-    if (url.origin !== location.origin || url.pathname !== '/board') return;
-    const current = main.querySelector('[data-board]');
-    const response = await fetch(url, {cache: 'no-store'});
-    if (!response.ok || response.redirected) return;
-    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const fresh = page.querySelector('[data-board]');
-    // A live GET may already have installed another snapshot while this GET
-    // was in flight. Only replace the board this request set out to refresh.
-    if (!fresh || main.querySelector('[data-board]') !== current) return;
+  // Puts the fresh board in place of the one that the request set out to refresh, and keeps
+  // every open form of the old one, with what was typed in it.
+  function swap(current, fresh) {
+    if (main.querySelector('[data-board]') !== current) return;
     const active = document.activeElement;
     const hadFocus = current.contains(active);
-    for (const controls of current.querySelectorAll('[data-protect-open][open]')) {
-      const card = controls.closest('[data-card]');
-      const replacement = fresh.querySelector(`[data-card="${CSS.escape(card.dataset.card)}"] [data-protect-open]`);
-      if (replacement) replacement.replaceWith(controls);
+    const handle = active?.closest?.('[data-column-handle]')?.dataset.columnHandle;
+    for (const control of current.querySelectorAll('[data-protect-open][open]')) {
+      const owner = control.closest('[data-card], [data-column-menu], [data-add-column]');
+      let selector = '[data-add-column]';
+      if (owner?.matches('[data-card]')) selector = `[data-card="${CSS.escape(owner.dataset.card)}"]`;
+      else if (owner?.matches('[data-column-menu]')) selector = `[data-column-menu="${CSS.escape(owner.dataset.columnMenu)}"]`;
+      if (owner) fresh.querySelector(`${selector} [data-protect-open]`)?.replaceWith(control);
     }
     current.replaceWith(fresh);
     main.dispatchEvent(new Event('noted:refreshed'));
-    if (hadFocus && active.isConnected) active.focus({preventScroll: true});
+    if (!hadFocus) return;
+    const focus = handle === undefined ? (active.isConnected ? active : null)
+      : fresh.querySelector(`[data-column-handle="${CSS.escape(handle)}"]`);
+    focus?.focus({preventScroll: true});
   }
 
-  async function submit(action, body, card, place) {
+  // One POST that the server answers with the board it now draws: the redirect after a move
+  // (with its toast) or the page of a refusal (with its message). The script takes the toast and
+  // the board from that page, so it never writes the words or the Undo form itself.
+  async function send(action, body, {card, failure}) {
+    const current = main.querySelector('[data-board]');
     busy = true;
     card?.setAttribute('aria-busy', 'true');
-    const id = new URL(action).pathname.split('/')[2];
-    const title = card?.getAttribute('aria-label') || id;
-    const originalMessage = message.querySelector('form')?.previousSibling?.textContent;
     try {
-      const response = await fetch(action, {method: 'POST', body, headers: {Accept: 'application/json'}});
-      if (!response.ok) {
-        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const notice = page.querySelector('[data-move-message]');
-        const error = notice?.querySelector('[role=alert]');
-        const reason = response.status === 409 ? 'it changed elsewhere' : error?.textContent ||
-          (response.status === 503 && 'board kept changing; retry the move');
-        message.textContent = ['The card was not moved', reason].filter(Boolean).join(' — ');
-        if (response.status === 409 && body.get('slot') === 'rank' && notice && !notice.querySelector('form')) {
-          error?.remove();
-          const receipt = document.createElement('p');
-          receipt.textContent = originalMessage ? `${originalMessage}; it has changed since` : notice.textContent;
-          message.append(receipt);
-        }
-        return;
-      }
-      const answer = await response.json();
-      if (card) card.dataset.hash = answer.hash;
-      place?.();
-      const text = `Moved ${title} to ${answer.column || 'Unsorted'}`;
-      const from = answer.from || '', was = answer.was || '';
-      showReceipt(action, {csrf: body.get('csrf'), next: body.get('next'), config: body.get('config'),
-        hash: answer.hash, column: from, rank: was, slot: 'rank'}, text);
-      remember({id, hash: answer.hash, from, was, text});
-      const shown = findCard(id);
-      if (shown && shown.dataset.hash !== body.get('hash')) reconcileReceipt();
+      const response = await fetch(action, {method: 'POST', body});
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const note = page.querySelector('[data-move-message] [data-toast]');
+      const fresh = page.querySelector('[data-board]');
+      if (note?.childNodes.length) show(note);
+      else if (!response.ok) say(response.status === 503 ? `${failure} — ${page.body.textContent.trim()}` : failure);
+      if (response.ok && response.redirected && note?.childNodes.length) setAddress(response.url);
+      if (fresh) swap(current, fresh);
+      else void window.noted.refresh();
     } catch {
-      message.textContent = 'The card was not moved — reload to check its position';
+      say(`${failure} — reload to check the board`);
     } finally {
-      try { await refreshBoard(body.get('next')); }
-      catch { message.append(' — reload to see the current board'); }
-      finally {
-        card?.removeAttribute('aria-busy');
-        busy = false;
-        reconcileReceipt();
-      }
+      card?.removeAttribute('aria-busy');
+      busy = false;
+      reconcileReceipt();
     }
   }
 })();
