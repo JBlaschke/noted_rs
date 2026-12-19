@@ -389,7 +389,7 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
         &app,
         preview().header("sec-fetch-site", "same-origin"),
         valid.clone(),
-        StatusCode::NOT_IMPLEMENTED,
+        StatusCode::OK,
     )
     .await;
     for request in [

@@ -585,7 +585,10 @@ fn picture(draft: &Draft) -> Html {
         })
         .collect();
     let Some(layout) = graph::layout(&stages, false, 0) else {
-        return html! { p.page-muted { "Too many stages to draw; the cards list them all." } };
+        return html! {
+            svg data-dag width="0" height="0" aria-hidden="true" {}
+            p.page-muted { "Too many stages to draw; the cards list them all." }
+        };
     };
     let captions: Vec<String> = stages.iter().map(|s| shorten(&s.name, 24)).collect();
     let nodes: Vec<DagNode<'_>> = named
@@ -751,7 +754,7 @@ fn editor(
                     p.page-muted.workflow-hint {
                         "The graph shows what each stage needs. Tick the stages that a stage needs in its card. With a script you can also drag from the dot of a stage onto another stage to make it a prerequisite, drop on an empty place to add a stage, or click a line and press Delete to remove it."
                     }
-                    p.workflow-message role="status" aria-live="polite" hidden {}
+                    (layout::toast(html! {}, None))
                     div.workflow-drawing.tracker-scroll { (picture(&draft)) }
                 }
                 section.workflow-stages aria-labelledby="stages-heading" {

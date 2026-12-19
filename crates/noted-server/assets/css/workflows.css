@@ -14,7 +14,6 @@
   .workflow-graph-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
   .workflow-graph-head .button-row { margin-block: 0; }
   .workflow-hint { max-width: 62ch; }
-  .workflow-message:not([hidden]) { border-inline-start: 3px solid var(--info); padding: var(--s2) var(--s3); background: var(--card); }
   .workflow-drawing { flex: 1 1 auto; min-height: 8rem; min-width: 0; overflow: auto; }
   .workflow-drawing svg { display: block; }
   .workflow-cycle { margin: var(--s2) 0 0; color: var(--bad); }
@@ -22,6 +21,7 @@
   .stage-list { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
   .stage-card { display: grid; gap: var(--s2); min-width: 0; padding: var(--s3); scroll-margin-block: var(--s5);
     border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+  .stage-card[hidden] { display: none; }
   .stage-card:target, .stage-card[aria-current=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .stage-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
   .stage-buttons { display: flex; gap: var(--s1); }
@@ -45,7 +45,6 @@
   [data-dag-node] text { user-select: none; }
   [data-dag-node]:focus { outline: none; }
   [data-dag-node]:focus-visible rect, [data-dag-node][aria-current=true] rect { stroke: var(--accent); stroke-width: 3; }
-  [data-dag-node][aria-invalid=true] rect { stroke: var(--bad); stroke-width: 3; stroke-dasharray: 4 3; }
   [data-dag-edge] { cursor: pointer; }
   [data-dag-edge][aria-current=true] { stroke: var(--accent); stroke-width: 3; }
   [data-dag] > line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
