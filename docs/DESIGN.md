@@ -2623,10 +2623,14 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   are content-addressed, immutable and harmless without a reference. It returns what the
   caller needs to attach. A web upload streams into the writer (D45) and calls this;
   `import_file` is the same for a path.
-* **`import_file`** takes a local path: a regular file (a symlink to one is followed; a
-  directory, device or pipe is `Invalid`, key `file`, with the path in the message), its size
-  checked before any read (`StoreError::TooLarge` above `MAX_BLOB_BYTES`, and again while
-  copying, since a file can grow), copied in 64 KiB pieces into a `BlobWriter`, the first
+* **`import_file`** takes a local path. It calls `std::fs::metadata(path)` (a symlink is
+  followed) **before it opens anything**, and a path that is not a regular file (a directory, a
+  device, a socket, a pipe) is `Invalid`, key `file`, with the path in the message: opening a
+  FIFO for reading blocks until a writer appears, so the kind is never learnt from `open`. It
+  opens only a regular file and checks again on the opened file (`File::metadata`) that it is
+  regular and within the bound (`StoreError::TooLarge` above `MAX_BLOB_BYTES`, before any read,
+  and again while copying, since a file can grow); a path swapped for a pipe between the two
+  calls is not defended against. It copies in 64 KiB pieces into a `BlobWriter`, the first
   `FILE_HEAD_BYTES` kept as `head`, then `seal_file` with the path's last component as the raw name. An
   unreadable file is `Invalid` with the system's reason, never a panic. It runs on a worker
   thread in the TUI and in the CLI's main thread; it reads nothing but `path`.
@@ -8130,7 +8134,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       of `store-v12` it writes the item alone; a pull or a PUT of a file item under a schema 1
       `noted.toml` is refused; the 14 documents of `store-v12` have the bytes they had.
     * *Ops:* `import_file` gives the blob whose hash is the SHA-256 of the bytes and a description
-      with `size`, `media_type`, `file_name`; a missing path, a directory, an empty file and a file
+      with `size`, `media_type`, `file_name`; a missing path, a directory, a FIFO (Unix; made
+      with `mkfifo`, and the case finishes: it does not hang), an empty file and a file
       of `MAX_BLOB_BYTES + 1` bytes (sparse, refused on its size before any byte is read) are each
       refused with the message of §5.4 and leave no temporary file in the store; a file that grows
       while it is copied is refused at the bound; `attach_file` with a stale `expect` leaves the
