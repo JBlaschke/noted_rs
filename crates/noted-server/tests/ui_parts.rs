@@ -765,27 +765,142 @@ fn script(name: &str) -> String {
     fs::read_to_string(assets_dir().join("js").join(name)).unwrap()
 }
 
-/// The selectors a script hands to `querySelector`, `querySelectorAll`, `matches` or `closest`.
-fn selectors(source: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for call in [
-        "querySelectorAll(",
-        "querySelector(",
-        "matches(",
-        "closest(",
-    ] {
-        let mut rest = source;
-        while let Some(at) = rest.find(call) {
-            rest = &rest[at + call.len()..];
-            let mut chars = rest.chars();
-            if let Some(quote @ ('\'' | '"' | '`')) = chars.next()
-                && let Some(end) = rest[1..].find(quote)
-            {
-                found.push(rest[1..1 + end].to_string());
+/// The text of every string and template literal of a script, comments left out. A `${}` in a
+/// template stands for one letter, so that a selector built from a template is still read as one.
+/// A selector may sit in a constant, an array or a template: reading only the first argument of
+/// `querySelector` would miss all three.
+fn literals(source: &str) -> Vec<String> {
+    let mut lexer = Lexer {
+        chars: source.chars().collect(),
+        at: 0,
+        found: Vec::new(),
+    };
+    lexer.code(false);
+    lexer.found
+}
+
+struct Lexer {
+    chars: Vec<char>,
+    at: usize,
+    found: Vec<String>,
+}
+
+impl Lexer {
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    /// Reads code to the end of the source, or to the `}` that closes a `${` when `nested`.
+    fn code(&mut self, nested: bool) {
+        let mut depth = 0usize;
+        let mut last = None;
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '/' if self.peek(1) == Some('/') => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                    continue;
+                }
+                '/' if self.peek(1) == Some('*') => {
+                    self.at += 2;
+                    while self.peek(0).is_some()
+                        && !(self.peek(0) == Some('*') && self.peek(1) == Some('/'))
+                    {
+                        self.at += 1;
+                    }
+                    self.at += 2;
+                    continue;
+                }
+                '/' if last.is_none_or(|c| "(,=:[!&|?{};".contains(c)) => self.regex(),
+                '\'' | '"' => self.quoted(ch),
+                '`' => self.template(),
+                '{' => {
+                    depth += 1;
+                    self.at += 1;
+                }
+                '}' if nested && depth == 0 => return,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    self.at += 1;
+                }
+                _ => self.at += 1,
+            }
+            if !ch.is_whitespace() {
+                last = Some(ch);
             }
         }
     }
-    found
+
+    /// Skips a regular expression literal: a quote in it does not start a string.
+    fn regex(&mut self) {
+        self.at += 1;
+        let mut class = false;
+        while let Some(ch) = self.peek(0) {
+            self.at += 1;
+            match ch {
+                '\\' => self.at += 1,
+                '[' => class = true,
+                ']' => class = false,
+                '/' if !class => return,
+                '\n' => return,
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads a `'` or `"` string; one that runs into a line end was not a string, and is dropped.
+    fn quoted(&mut self, quote: char) {
+        self.at += 1;
+        let mut text = String::new();
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '\\' => {
+                    text.extend(self.peek(1));
+                    self.at += 2;
+                }
+                '\n' => return,
+                _ if ch == quote => {
+                    self.at += 1;
+                    self.found.push(text);
+                    return;
+                }
+                _ => {
+                    text.push(ch);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+
+    /// Reads a template; the code of a `${}` is read for the literals in it.
+    fn template(&mut self) {
+        self.at += 1;
+        let mut text = String::new();
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '\\' => {
+                    text.extend(self.peek(1));
+                    self.at += 2;
+                }
+                '`' => {
+                    self.at += 1;
+                    break;
+                }
+                '$' if self.peek(1) == Some('{') => {
+                    self.at += 2;
+                    text.push('x');
+                    self.code(true);
+                    self.at += 1;
+                }
+                _ => {
+                    text.push(ch);
+                    self.at += 1;
+                }
+            }
+        }
+        self.found.push(text);
+    }
 }
 
 /// Whether a selector names a class (a `.` outside brackets, quotes and numbers).
@@ -813,11 +928,13 @@ fn names_a_class(selector: &str) -> bool {
 fn the_new_scripts_find_markup_only_by_data_hooks() {
     for name in ["ui.js", "items.js", "dag.js"] {
         let source = script(name);
-        for selector in selectors(&source) {
-            assert!(!names_a_class(&selector), "{name}: {selector}");
+        for text in literals(&source) {
+            assert!(!names_a_class(&text), "{name}: {text}");
         }
         assert!(
-            !source.contains("classList") && !source.contains("className"),
+            !source.contains("classList")
+                && !source.contains("className")
+                && !source.contains("getElementsByClassName"),
             "{name}"
         );
     }
@@ -850,10 +967,40 @@ fn the_selector_scanner_finds_classes() {
     assert!(names_a_class(".pick"));
     assert!(!names_a_class("[data-pick] > label"));
     assert!(!names_a_class("a[href='x.y']"));
+}
+
+#[test]
+fn the_literal_reader_finds_a_selector_wherever_it_is_held() {
+    let hits = |source: &str| {
+        literals(source)
+            .iter()
+            .filter(|text| names_a_class(text))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        selectors("a.querySelector('[data-x] .y'); b.closest(\"a\")"),
+        literals("a.querySelector('[data-x] .y'); b.closest(\"a\")"),
         ["[data-x] .y", "a"]
     );
+    assert_eq!(hits("const pick = '.pick'; x.closest(pick);"), [".pick"]);
+    assert_eq!(
+        hits("const all = ['a[data-x]', \"a.btn\", `.card`];"),
+        ["a.btn", ".card"]
+    );
+    assert_eq!(hits("x.matches(`.${name}`)"), [".x"]);
+    assert_eq!(
+        hits("x.matches(`[data-${kind}] .${name}`)"),
+        ["[data-x] .x"]
+    );
+    assert_eq!(hits("f(`a ${b.c} ${g('.d')}`)"), [".d"]);
+    assert!(hits("const text = `${shown} of ${labels.length}`;").is_empty());
+    assert!(hits("// .pick\n/* .pick */ let x = 1;").is_empty());
+    assert!(hits("const text = 'No match. Type a new name...';").is_empty());
+    assert!(hits("const words = text.split(/[\"'.,]+/).filter(Boolean); f('a');").is_empty());
+    assert_eq!(hits("const words = text.split(/[\"']+/); f('.d');"), [".d"]);
+    assert_eq!(hits("let half = n / 2; f('.d');"), [".d"]);
+    assert_eq!(hits("let stray = it's\nf('.d');"), [".d"]);
+    assert_eq!(hits("f('it\\'s'); g('.d');"), [".d"]);
 }
 
 #[test]
