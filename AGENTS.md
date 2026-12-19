@@ -247,19 +247,19 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `Cargo.toml`, `Cargo.lock`, route and `data-` hook stays frozen, and so do `js/core.js` and
     `window.noted`. WP-131 and WP-132 make the declarations (the first commit of WP-131 says what
     it freezes); a WP that finds one wrong stops and reports it.
-  * **Resources and files (WP-145 … WP-148).** The one feature that lifts four rules of this
+  * **Resources and files (WP-135b, WP-145 … WP-148).** The one feature that lifts four rules of this
     bullet, and only as `DESIGN.md` §3 "Changed (v1.3): what D43 to D45 lift" lists, item by
     item: (WP-145) `ops::edit_resource` and `ResourcePatch`; (WP-146) `Resource::file`,
     `Item::needs_schema_2` and the classifier of `store::required_schema`, the merge of `file`,
     the blobs that a push collects, `ops/files.rs` (`seal_file`, `import_file`, `attach_file`,
     `clean_file_name`, `media_type_for`, `StoredFile`) and three constants of `limits`;
-    (WP-135, WP-147) the routes `POST /items/{id}/resources/{rid}`, `…/delete` and
+    (WP-135b) the routes `POST /items/{id}/resources/{rid}` and `…/delete`; (WP-147) the route
     `POST /items/{id}/files`, `pages/files.rs`, `auth::CsrfMultipart`, the hooks `data-file` and
     `data-upload`, and `axum`'s feature `multipart` (it adds `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`) to `Cargo.lock`, and the
     orchestrator runs `cargo fetch` for it, because an agent has no network); (WP-140,
     WP-148) `OpRequest::{EditResource, AttachFile}`, `Job::{AttachFile, OpenFile}`,
     `Effect::OpenFile`, the keys of §9 "Resources", `noted attach` and `noted unlink`. The
-    lines that WP-135 and WP-147 add to `app.rs` and `lib.rs` are in PLAN.md M10 "Resources and
+    lines that WP-135b and WP-147 add to `app.rs` and `lib.rs` are in PLAN.md M10 "Resources and
     files". No fixture changes: a test that needs a file resource makes it with
     `ops::attach_file` on a copy of `store-v12` or `store-basic`. A package that finds that it
     needs more than the list stops and reports it; every other rule below holds.

@@ -6058,7 +6058,8 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | `POST /workflows/{slug}/stages` | `hash`, `action` (`needs`, `up`, `down`), `stage` (0-based), repeated `need` (0-based) | `ops::edit_workflow`. Redirect to `/workflows/{slug}#stage-{n}`. 409 stale, 422 a cycle or more than `MAX_STAGE_NEEDS`, with the workflow page and the reason |
 
 **Resources (v1.3, D43 to D45).** The item page's Resources panel (`ui-rework-1.md` §4.2, built
-by WP-135 for links and WP-147 for files) lists one card per resource (`id="resource-{rid}"`)
+by WP-135b for links, on the rows that WP-135 leaves room in, and by WP-147 for files) lists one
+card per resource (`id="resource-{rid}"`)
 and is always drawn, so that its two add buttons are always there. A card shows, from the left:
 a kind word (`Link` or `File`), the name (a link's title or host; a file's title, else the name
 in its description), muted under it for a link the host and for a file the type and size
@@ -8227,9 +8228,11 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       neighbours): the v1.1 binary on a store that holds a file resource refuses it at open and no
       file of the store has changed (a hash over every file before and after); the report says what
       it printed. This case is the owner's check that a v1.1 process does not lose the reference.
-  * **WP-135, the link part** (`noted-server/tests/item_page.rs`):
-    * the Resources panel is drawn with no resource and has *Add link*; with one it has a card
-      with the buttons in one row, `id="resource-{rid}"` and the note rendered once;
+  * **WP-135b** (`noted-server/tests/item_page.rs`, wave 3; links only, WP-135 adds no button
+    for them):
+    * the Resources panel is drawn with no resource and has *Add link*, a pop-over with its own
+      form and the item's `hash`; with one resource it has a card with the buttons in one row,
+      in the action area that WP-135 left, `id="resource-{rid}"` and the note rendered once;
     * *Edit* and *Delete* are forms with their own `hash`; each, posted with a stale `hash`, is 409,
       writes nothing, draws the page with that resource's pop-over open, the typed address and title
       and `data-unsaved`; a bad address is 422 with the same redraw; the same posts work without
@@ -8412,13 +8415,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     of `server_security.rs` and `frame.rs` that name the old navigation.
   * WP-143, wave 4: `labels.rs`, `sync_page.rs`, markup only.
   * **Resources and files** (D43 to D45), each with the invariant that holds after it:
-    * WP-146, wave 1: the three test literals that build a `Resource` (`noted-sync/tests/sync.rs`,
+    * WP-146, beside wave 2: the three test literals that build a `Resource` (`noted-sync/tests/sync.rs`,
       and the tests of `noted-core/src/item.rs` and `noted-core/src/ops/labels.rs`) gain
       `file: None`; the three bodies that build one (`add_resource`, the reader, `merge_resource`) set
       the field: the same item bytes as before, the same assertions.
       `item_format.rs` gains a third block and changes no assertion. `store-v12` and
       `store-basic` are not touched.
-    * WP-135, wave 2: the cases of `item_page.rs` that read the old resource list, which has no
+    * WP-135b, wave 3: the cases of `item_page.rs` that read the old resource list, which has no
       buttons for edit and delete and is left out when empty, read the card and the panel that
       is always drawn; the invariant is that a link is shown with its title or host, its note and
       its archived copy as before, and that the write of each button is one op with the hash seen.

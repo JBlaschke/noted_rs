@@ -30,7 +30,7 @@ are sketches of proportions, not of pixels.
 | 7 | Editor like HackMD; title, kind, workflow, labels, due to the side | §4.4 | WP-137 |
 | 7.1 | "Editor and live preview are not aligned with the …" (cut off) | §4.4 "Alignment", Question 1 | WP-137 |
 | TUI | Wastes width on a big terminal; small ones are fine | §1.3, §5 | WP-136, WP-140, WP-141 |
-| R | Added later: add, edit and delete resources in both front ends; a file (PDF, slides) as a resource | §9 | WP-145, WP-146 (core), WP-135, WP-140 (links), WP-147, WP-148 (files) |
+| R | Added later: add, edit and delete resources in both front ends; a file (PDF, slides) as a resource | §9 | WP-145, WP-146 (core), WP-135b, WP-140 (links), WP-147, WP-148 (files) |
 | P | Added later: the TUI and the web offer the same actions, as a rule | §10, D43 | every package's reviewer checks its rows |
 
 ## 1. Two layouts, one set of URLs (item 1)
@@ -720,17 +720,18 @@ this file, they win.
 | **2** | the editor page, Items in the browser, the workflow editor with the live DAG; the TUI Board and Item on a big terminal | WP-137 editor (6), WP-138 Items (6), WP-139 workflow editor (8), WP-140 TUI Board and Item (6) |
 | **3** | the TUI workflow editor, Sync and Help wide; the browser suite green again; polish and README pictures | WP-141 TUI Workflows, Sync, Help (6), WP-142 browser suite (10), WP-143 final look and docs (5) |
 
-**Total about 114 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
+**Total about 115 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
 here was 66 and the work packages turned out larger once the test damage was counted). With
-four workers at a time, three batches: about 17 hours to the end of batch 1, 10 for batch 2 and
+four workers at a time, three batches: about 15 hours to the end of batch 1, 11 for batch 2 and
 12 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
 with you.
 
-**Resources (§9, §10) are in those numbers**: 30 of the 114 hours. The part of it that is not in
+**Resources (§9, §10) are in those numbers**: 31 of the 115 hours. The part of it that is not in
 the table above: WP-145 `edit_resource` (2) and WP-146 file resources in the core (9) run beside
-batch 1 and you do not see them; WP-135 grows from 8 to 10 hours and brings add, edit and delete
-of a link in the browser in batch 1; WP-140 grows from 6 to 8 and brings the same keys in the
-TUI in batch 2; WP-147 attach, open and download a file in the browser (7) comes in batch 2;
+batch 1 and you do not see them; WP-135 stays at 8 hours and keeps the Resources panel as it is,
+with room in each row for the buttons; add, edit and delete of a link in the browser are a small
+package of their own in batch 2, WP-135b (3); WP-140 grows from 6 to 8 and brings the same keys
+in the TUI; WP-147 attach, open and download a file in the browser (7) is in batch 2 as well;
 WP-148 files in the TUI and the CLI (7) in batch 3; WP-142 gains one hour and WP-143 a
 paragraph of the README. Batch 1 does not wait for any of it. The questions it adds are
 Q22 to Q29 of `DESIGN.md` §12.
@@ -922,8 +923,8 @@ action changes its row in the same commit, and its reviewer checks the table aga
 | 12 | **Resource: add a link** | `POST /items/{id}/resources` | **no**: `OpRequest::AddResource` exists, no key sends it | WP-140 |
 | 13 | Resource: archive a link | `…/resources/{rid}/archive` | `x` | — |
 | 14 | Resource: edit its note | `…/resources/{rid}/note` | `e` | — |
-| 15 | **Resource: edit a link's address or title** | **no** | **no** | WP-145 (op), WP-135, WP-140 |
-| 16 | **Resource: delete** | **no** | **no** (`OpRequest::RemoveResource` exists, no key) | WP-135, WP-140 |
+| 15 | **Resource: edit a link's address or title** | **no** | **no** | WP-145 (op), WP-135b, WP-140 |
+| 16 | **Resource: delete** | **no** | **no** (`OpRequest::RemoveResource` exists, no key) | WP-135b, WP-140 |
 | 17 | Resource: open a link; read an archived copy | link; `/blobs/{sha256}` | `o` (system browser; verified preview, `s` saves) | — |
 | 18 | **Resource: attach a file** | **no** | **no** | WP-146, WP-147, WP-148 |
 | 19 | **Resource: open or save a file** | **no** | **no** | WP-147, WP-148 |
@@ -945,8 +946,8 @@ action changes its row in the same commit, and its reviewer checks the table aga
 resources that M10 closes anyway (26, 28) and 5 outside resources that nothing closes (3, 22,
 23, 24, 31). In numbers:
 
-* **Resources: 6 rows, closed by this plan** (WP-145 to WP-148, with the link parts inside WP-135
-  and WP-140).
+* **Resources: 6 rows, closed by this plan** (WP-145 to WP-148, with the link parts in WP-135b
+  and inside WP-140).
 * **Outside resources and already planned for another reason: 2 rows** (26, 28), closed by WP-134
   and WP-140 as the plan stands.
 * **Outside resources and not closed: 6 gaps**, all of them *the browser can, the TUI cannot*:

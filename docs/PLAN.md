@@ -2462,7 +2462,7 @@ without JavaScript), D42 (the workflow form) and the "Keys (v1.3)" table of §9.
 
 The orchestrator copies this list into `AGENTS.md`, in "Conventions the skeleton set", as the
 bullet "M10", which replaces "M9 …" and "Frozen declarations" for the WPs of M10. WP-144 has
-already written the lines for WP-145 to WP-148 into that bullet (its "Unfrozen" and "What stays"
+already written the lines for WP-135b and WP-145 to WP-148 into that bullet (its "Unfrozen" and "What stays"
 items name `DESIGN.md` §3 "what D43 to D45 lift"); the orchestrator keeps them.
 
 ---------------------------------------------------------------------------------------------------
