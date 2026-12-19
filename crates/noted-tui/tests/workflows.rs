@@ -779,7 +779,7 @@ fn space_writes_one_set_needs_with_the_drawn_hash_and_the_graph_follows() {
     };
     check_request(&untick, SLUG, hash, &edit);
     let path = DocPath::workflow(SLUG).unwrap();
-    let read = perform(&mut s, &store, &untick, &[path.clone()], false);
+    let read = perform(&mut s, &store, &untick, std::slice::from_ref(&path), false);
     let hash = loaded(&mut s, &store, read, SLUG);
     let frame = app::render_to_string(&s, 120, 40);
     assert!(frame.contains("[ ] 1. Request Okta PAM OPA"), "{frame}");
