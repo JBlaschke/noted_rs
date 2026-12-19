@@ -923,3 +923,15 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
         }
     }
 }
+
+#[tokio::test]
+async fn zz_dump() {
+    let b = Browser::new("store-v12", false).await;
+    for (n, p) in [
+        ("todo", "/items/01M8RQKSEG0000000000000002"),
+        ("note", "/items/01M8RQKRF80000000000000001"),
+    ] {
+        let item = b.get(p).await;
+        std::fs::write(format!("/private/var/folders/_1/4wfvp9l93ln8l9rfqbv8qm_w0000gp/T/opencode/wp135/dump-{n}.html"), item.html().to_string()).unwrap();
+    }
+}

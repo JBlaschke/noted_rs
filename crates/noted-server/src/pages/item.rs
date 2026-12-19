@@ -716,11 +716,21 @@ fn resources(
         section.card {
             h2 { "Resources" }
             ul.resources data-resource-list { @for (i, r) in item.resources.iter().enumerate() {
-                li.card id={"resource-" (&r.id)} {
-                    @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
-                        a href=(url.as_str()) { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
-                        p.resource-meta { (url.host_str().unwrap_or_default()) }
-                    } @else { (&r.url) }
+                li.card.resource id={"resource-" (&r.id)} {
+                    div.resource-head {
+                        div.resource-title {
+                            @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
+                                a href=(url.as_str()) { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
+                                p.resource-meta { (url.host_str().unwrap_or_default()) }
+                            } @else { (&r.url) }
+                        }
+                        div.resource-actions data-resource-actions {
+                            @if r.archive.is_none() { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                                (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive" }
+                            } }
+                            a.btn.secondary.small href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Edit note" }
+                        }
+                    }
                     @if let Some(note) = &r.note { div.markdown {
                         (Html::from_already_escaped(markdown.render(note, Some(&format!("resource:{i}")))))
                     } }
@@ -730,10 +740,7 @@ fn resources(
                         @if let Some(Some(meta)) = descriptions.get(&archive) { " · " (meta.size) " bytes · " (&meta.media_type) }
                         @else { " · archive description unavailable" }
                     } }
-                    @else { p.resource-meta { "Not archived" } form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                        (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive" }
-                    } }
-                    a href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Edit note" }
+                    @else { p.resource-meta { "Not archived" } }
                 }
             } }
             details data-protect-open { summary { "Add link" } (resource_form(user,item.id,hash,None)) }
@@ -776,7 +783,8 @@ fn detail(
         resources: &item.resources,
     };
     let page = MarkdownPage::new(ctx);
-    let markdown = page.render(&item.body, None);
+    // As the editor preview does: HTML parsing drops a literal NUL, so it shows as U+FFFD.
+    let markdown = page.render(&item.body.replace('\0', "\u{fffd}"), None);
     let workflow_name = item
         .todo
         .as_ref()
