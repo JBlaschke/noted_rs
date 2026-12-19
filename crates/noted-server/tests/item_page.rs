@@ -244,15 +244,18 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
     assert_eq!(tree.select(".tree-browser a.tree-title").length(), 3);
-    let mut cycle = Form::read(&original, "button[value=to]");
-    assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
-    assert!(original.select("select[name=parent]").text().contains("— "));
+    let mut cycle = parent_form(&original);
+    assert!(
+        !original
+            .select(&format!(
+                "[data-pick=parent] input[value='{parent}'], [data-pick=parent] input[value='{kid}']"
+            ))
+            .exists()
+    );
+    assert!(original.select("[data-pick=parent]").text().contains("— "));
     cycle.set("parent", parent);
     let rejected = document(b.submit(&cycle, 422).await).await;
-    assert_eq!(
-        Form::read(&rejected, "button[value=to]").values["parent"],
-        parent
-    );
+    assert_eq!(parent_form(&rejected).values["parent"], parent);
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
@@ -260,7 +263,7 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let up = Form::read(&b.get(&child).await, ".item-actions button[value=up]");
     b.submit(&up, 303).await;
     let stale = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
-    let mut to = Form::read(&b.get(&other).await, "button[value=to]");
+    let mut to = parent_form(&b.get(&other).await);
     to.set("parent", "");
     b.submit(&to, 303).await;
     b.submit(&stale, 409).await;
@@ -284,7 +287,7 @@ async fn deleted_move_shows_destination_without_writing() {
     let destination = b.create("Destination", "").await;
     let parent = destination.trim_start_matches("/items/");
     let item = b.get(&b.create("Move this", "").await).await;
-    let mut draft = Form::read(&item, "button[value=to]");
+    let mut draft = parent_form(&item);
     draft.set("parent", parent);
     b.submit(&Form::read(&item, "button[value=subtree]"), 303)
         .await;
@@ -930,6 +933,18 @@ fn state_of(b: &Browser) -> (Vec<(noted_core::DocPath, noted_core::Hash)>, u64) 
     (b.store.list().unwrap(), b.store.head_seq())
 }
 
+/// The Parent form as a browser posts it: `Form::read` keeps the last radio, the checked one is the choice.
+fn parent_form(doc: &dom_query::Document) -> Form {
+    let mut form = Form::read(doc, "aside form:has(input[name=parent]) button[value=to]");
+    let checked = doc.select("aside input[name=parent][checked]");
+    assert_eq!(checked.length(), 1, "one parent is chosen");
+    form.set(
+        "parent",
+        checked.attr("value").as_deref().unwrap_or_default(),
+    );
+    form
+}
+
 fn open_panel(doc: &dom_query::Document, form: &str) -> bool {
     let open = doc.select("aside[data-side] details[open]");
     open.length() == 1 && open.select(&format!("form[data-unsaved]{form}")).length() == 1
@@ -946,14 +961,11 @@ async fn each_side_form_refuses_a_stale_hash_and_a_bad_value_with_its_panel_open
 
     let mut state = Form::read(&page, "aside form[data-state-form] button[value=cancel]");
     let mut due = Form::read(&page, "aside form:has(input[name=due]) button:not([name])");
-    let mut parent = Form::read(
-        &page,
-        "aside form:has(select[name=parent]) button[value=to]",
-    );
+    let mut parent = parent_form(&page);
     for (form, field, bad, shown) in [
         (&mut state, "action", "bogus", "[data-state-form]"),
         (&mut due, "due", "not a date", ":has(input[name=due])"),
-        (&mut parent, "parent", TODO, ":has(select[name=parent])"),
+        (&mut parent, "parent", TODO, ":has(input[name=parent])"),
     ] {
         let saved = form.values[field].clone();
         form.set("hash", &stale);
@@ -1180,7 +1192,7 @@ async fn cancel_is_a_link_that_writes_nothing_and_the_parent_picker_leaves_out_t
     }
     assert!(subtree.len() > 1);
     let offered: Vec<String> = page
-        .select("aside select[name=parent] option")
+        .select("aside [data-pick=parent] input[name=parent]")
         .iter()
         .map(|o| o.attr("value").unwrap().to_string())
         .collect();
@@ -1544,4 +1556,78 @@ process.exit(0);
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[tokio::test]
+async fn parent_is_a_searchable_single_choice_list_that_redraws_the_typed_choice() {
+    let b = Browser::new("store-basic", false).await;
+    let first = b.create("First parent", "").await;
+    let second = b.create("Second parent", "").await;
+    let first_id = first.trim_start_matches("/items/");
+    let second_id = second.trim_start_matches("/items/");
+    let child = b.create("Child", first_id).await;
+    let page = b.get(&child).await;
+
+    let pick = page.select("aside [data-pick=parent]");
+    assert!(pick.exists());
+    assert!(!page.select("aside select[name=parent]").exists());
+    assert!(pick.select("input[data-pick-search][hidden]").exists());
+    assert!(
+        pick.select("[data-pick-list] input[type=radio][name=parent]")
+            .length()
+            >= 4
+    );
+    assert!(pick.select("input[type=radio][value='']").exists());
+    assert_eq!(
+        pick.select("input[checked]").attr("value").as_deref(),
+        Some(first_id)
+    );
+    assert!(
+        page.select("aside form:has(input[name=parent]) a[data-cancel]")
+            .exists()
+    );
+
+    let mut form = parent_form(&page);
+    assert_eq!(form.values["action"], "to");
+    let (_, hash) = ops::load_item(
+        &b.store,
+        &child.trim_start_matches("/items/").parse().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(form.values["hash"], hash.to_string());
+    let before = state_of(&b);
+    form.set("parent", second_id);
+    form.set(
+        "hash",
+        &noted_core::Hash::of(b"an older version").to_string(),
+    );
+    let conflict = document(b.submit(&form, 409).await).await;
+    assert!(open_panel(&conflict, ":has(input[name=parent])"));
+    assert_eq!(
+        conflict
+            .select("aside input[name=parent][checked]")
+            .attr("value")
+            .as_deref(),
+        Some(second_id)
+    );
+    assert_eq!(state_of(&b), before);
+
+    let replay = parent_form(&conflict);
+    assert_eq!(replay.values["parent"], second_id);
+    assert_eq!(replay.values["hash"], hash.to_string());
+    b.submit(&replay, 303).await;
+    let id: ItemId = child.trim_start_matches("/items/").parse().unwrap();
+    assert_eq!(
+        ops::load_item(&b.store, &id)
+            .unwrap()
+            .0
+            .parent
+            .map(|p| p.to_string())
+            .as_deref(),
+        Some(second_id)
+    );
+    let mut root = parent_form(&b.get(&child).await);
+    root.set("parent", "");
+    b.submit(&root, 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.parent, None);
 }
