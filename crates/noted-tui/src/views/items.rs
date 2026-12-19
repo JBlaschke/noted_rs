@@ -402,18 +402,7 @@ fn leave_hidden_preview(state: &mut State) {
 fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     match msg {
         Msg::Key(key) => key_pressed(state, *key),
-        Msg::Paste(text) if typing(state) => {
-            let mut changed = false;
-            for c in text.chars() {
-                let c = if c.is_control() { ' ' } else { c };
-                changed |= state
-                    .items
-                    .line
-                    .handle(InputRequest::InsertChar(c))
-                    .is_some();
-            }
-            Some(if changed { retype(state) } else { vec![] })
-        }
+        Msg::Paste(text) if typing(state) => Some(paste(state, text)),
         Msg::Reloaded(_) => Some(reloaded(state)),
         Msg::ItemLoaded(reply) => Some(item_loaded(state, reply)),
         Msg::OpDone(done) if done.owner == ITEMS => {
@@ -740,6 +729,26 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         }
         _ => None,
     }
+}
+
+/// A paste is one edit at the cursor and one read of the words, as the other single-line fields
+/// take it: a line break or a tab is a space (CR LF one), other control characters are dropped.
+fn paste(state: &mut State, text: &str) -> Vec<Effect> {
+    let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if text.is_empty() {
+        return vec![];
+    }
+    let line = &state.items.line;
+    let mut value = line.value().to_owned();
+    let at = value
+        .char_indices()
+        .nth(line.cursor())
+        .map_or(value.len(), |(at, _)| at);
+    value.insert_str(at, &text);
+    let cursor = line.cursor() + text.chars().count();
+    state.items.line = Input::new(value).with_cursor(cursor);
+    retype(state)
 }
 
 /// Typing re-reads the words of the line and redraws at once.

@@ -230,6 +230,77 @@ fn enter_and_escape_move_between_the_line_and_the_list() {
     assert!(state.items.filter().is_default());
 }
 
+fn paste(state: &mut State, store: &Store, text: &str) -> Vec<Effect> {
+    drive(state, store, [Msg::Paste(text.into())])
+}
+
+#[test]
+fn a_paste_goes_into_the_filter_line_and_nowhere_else() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/");
+    assert!(paste(&mut state, &store, "kind:todo state:open").is_empty());
+    assert_eq!(state.items.line(), "kind:todo state:open");
+    assert_eq!(state.items.focus(), Focus::Filter);
+    // The list shows the words at once, as typing does.
+    assert_eq!(words(&state), "kind:todo state:open");
+    assert!(render_to_string(&state, 160, 45).contains("5 of 9"));
+
+    // It goes in at the cursor, as one edit; a line break, a tab and a carriage return
+    // return become one space each (CR LF one), other control characters are dropped.
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        ))],
+    );
+    assert_eq!(state.items.line(), "");
+    keys(&mut state, &store, "ab");
+    drive(&mut state, &store, [Msg::Key(press("Left").unwrap())]);
+    paste(&mut state, &store, "1\r\n2\n3\t4\r5\u{7}6");
+    assert_eq!(state.items.line(), "a1 2 3 4 56b");
+
+    // Without the line a paste has no target: nothing changes, nothing fails.
+    keys(&mut state, &store, "\n");
+    assert_eq!(state.items.focus(), Focus::List);
+    let before = observed(&state);
+    assert!(paste(&mut state, &store, "kind:note").is_empty());
+    assert_eq!(observed(&state), before);
+    keys(&mut state, &store, "3");
+    assert_eq!(state.view, ViewId::Board);
+    let line = state.items.line().to_owned();
+    paste(&mut state, &store, "kind:note");
+    assert_eq!(state.items.line(), line);
+
+    // The open command section takes it, not the line behind it.
+    keys(&mut state, &store, "/");
+    let line = state.items.line().to_owned();
+    drive(&mut state, &store, [Msg::Key(press("Ctrl-P").unwrap())]);
+    paste(&mut state, &store, "help");
+    assert_eq!(state.items.line(), line);
+    assert!(render_to_string(&state, 160, 45).contains(": help"));
+}
+
+#[test]
+fn a_very_long_paste_is_one_edit_with_one_refilter() {
+    // No limit of `noted_core::limits` applies to a line that is never stored; the paste is
+    // taken whole, and the filter is read once for it, not once per character.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/");
+    let text = "word ".repeat(40_000);
+    let start = std::time::Instant::now();
+    paste(&mut state, &store, &text);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(state.items.line(), text);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.lines().all(|l| l.chars().count() <= 160));
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.items.focus(), Focus::List);
+    assert_eq!(state.items.line(), words(&state));
+}
+
 #[test]
 fn tab_visits_filter_list_and_preview() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
