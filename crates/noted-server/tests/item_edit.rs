@@ -498,6 +498,169 @@ async fn a_stale_save_with_a_changed_parent_is_409_and_keeps_every_typed_field()
     );
 }
 
+/// The item moved by someone else, behind the open form's back.
+fn move_elsewhere(b: &Browser, id: ItemId, to: Option<ItemId>) {
+    let index = Index::build(&b.store).unwrap();
+    ops::move_item(
+        &b.store,
+        &index,
+        &id,
+        Placement::Last(to),
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+}
+
+fn patch_elsewhere(b: &Browser, id: ItemId, patch: ops::ItemPatch) {
+    ops::update_item(&b.store, &id, patch, Expect::Any, "fixture-device").unwrap();
+}
+
+/// The `dd` of the line called `label` in the "Current version" of a 409 page.
+fn current_value(doc: &dom_query::Document, label: &str) -> Option<String> {
+    let values = doc.select("section.card dl.values");
+    values
+        .select("dt")
+        .iter()
+        .zip(values.select("dd").iter())
+        .find(|(dt, _)| dt.text().as_ref() == label)
+        .map(|(_, dd)| dd.text().to_string())
+}
+
+/// The sentence beside the Parent control that says what saving does.
+fn parent_note(doc: &dom_query::Document) -> Option<String> {
+    doc.select(".editor-details p")
+        .iter()
+        .map(|p| p.text().to_string())
+        .find(|text| text.contains("Saving will move"))
+}
+
+#[tokio::test]
+async fn a_stale_save_after_a_move_elsewhere_shows_where_the_item_is_and_what_saving_does() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let away = put(&b, "Away", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let mut stale = read_edit(&b, note).await;
+    assert_eq!(stale.values["parent"], home.to_string());
+    stale.set("body", "typed only in the body");
+    move_elsewhere(&b, note, Some(away));
+    let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+    // "Current version" names the stored parent as it names the stored title.
+    let shown = current_value(&conflict, "Parent").expect("a Parent line in Current version");
+    assert!(
+        shown.contains("Away") && shown.contains(&away.to_string()),
+        "{shown}"
+    );
+    assert!(!shown.contains("Home"), "{shown}");
+    // The draft keeps the parent that its author saw, and a sentence says what a save does.
+    let retry = Form::read(&conflict, "form[data-unsaved] button");
+    assert_eq!(retry.values["parent"], home.to_string());
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now under “Away”"), "{said}");
+    assert!(said.contains("move it under “Home”"), "{said}");
+    // The sentence is true: the retry puts the item back under the parent that is shown.
+    b.submit(&retry, 303).await;
+    assert_eq!(stored(&b, note).parent, Some(home));
+
+    // The same for a move to the top level.
+    let mut stale = read_edit(&b, note).await;
+    stale.set("body", "typed again");
+    move_elsewhere(&b, note, None);
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        current_value(&conflict, "Parent").as_deref(),
+        Some("top level")
+    );
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now at the top level"), "{said}");
+    assert!(said.contains("move it under “Home”"), "{said}");
+    // A draft that asks for the top level says so as well.
+    let stale = read_edit(&b, note).await;
+    assert_eq!(stale.values["parent"], "");
+    move_elsewhere(&b, note, Some(home));
+    let conflict = document(b.submit(&stale, 409).await).await;
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now under “Home”"), "{said}");
+    assert!(said.contains("move it to the top level"), "{said}");
+}
+
+#[tokio::test]
+async fn a_stale_save_that_met_no_move_names_the_parent_and_adds_no_sentence() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let top = put(&b, "Top", Kind::Note, Placement::Last(None));
+    for (item, expected) in [(note, "Home"), (top, "top level")] {
+        let mut stale = read_edit(&b, item).await;
+        stale.set("title", "Typed title");
+        patch_elsewhere(
+            &b,
+            item,
+            ops::ItemPatch {
+                title: Some(format!("Changed elsewhere {expected}")),
+                ..Default::default()
+            },
+        );
+        let conflict = document(b.submit(&stale, 409).await).await;
+        let shown = current_value(&conflict, "Parent").expect("a Parent line");
+        assert!(shown.contains(expected), "{shown}");
+        if item == note {
+            assert!(shown.contains(&home.to_string()), "{shown}");
+        }
+        assert_eq!(parent_note(&conflict), None, "{expected}");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_save_after_labels_or_due_were_removed_elsewhere_says_they_are_none_now() {
+    let b = Browser::new("store-basic", false).await;
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            tags: Some(vec!["alpha".into()]),
+            due: Some(Some("2027-02-03".parse().unwrap())),
+            ..Default::default()
+        },
+    );
+    let mut stale = read_edit(&b, task).await;
+    stale.set("body", "typed");
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            tags: Some(vec![]),
+            due: Some(None),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(current_value(&conflict, "Tags").as_deref(), Some("none"));
+    assert_eq!(current_value(&conflict, "Due").as_deref(), Some("none"));
+    let retry = Form::read(&conflict, "form[data-unsaved] button");
+    assert_eq!(retry.values["tags"], "alpha");
+    assert_eq!(retry.values["due"], "2027-02-03");
+    // Where the draft holds no labels and no date either, nothing is added to the list.
+    let mut stale = read_edit(&b, task).await;
+    stale.set("body", "typed");
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            title: Some("Retitled".into()),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(current_value(&conflict, "Tags"), None);
+    assert_eq!(current_value(&conflict, "Due"), None);
+}
+
 #[tokio::test]
 async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unknown_parent() {
     let b = Browser::new("store-basic", false).await;

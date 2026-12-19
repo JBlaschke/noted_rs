@@ -190,6 +190,42 @@ fn parent_choices(
     choices
 }
 
+/// The title of a parent for a sentence, or what stands in for one that the index lacks.
+fn parent_title(index: &Index, parent: ItemId) -> String {
+    index
+        .get(&parent)
+        .map_or_else(|| "Unavailable parent".to_owned(), |e| e.title.clone())
+}
+
+/// What "Current version" lists beyond title, labels, due date and body: where the item is now,
+/// and the labels and due date that the draft holds but the stored item no longer has.
+fn stale_lines(index: &Index, item: &Item, form: &ItemForm) -> Html {
+    let due = item.todo.as_ref().and_then(|t| t.due);
+    html! {
+        dt { "Parent" }
+        dd {
+            @if let Some(id) = item.parent { (parent_title(index, id)) " " code { (id) } } @else { "top level" }
+        }
+        @if item.tags.is_empty() && !tags(&form.tags).is_empty() { dt { "Tags" } dd { "none" } }
+        @if due.is_none() && !form.due.is_empty() { dt { "Due" } dd { "none" } }
+    }
+}
+
+/// On a stale save whose draft asks for another parent than the stored one: where the item is
+/// now and what saving does, so that the parent that stays selected is not applied unseen.
+fn parent_note(index: &Index, item: &Item, form: &ItemForm) -> Option<String> {
+    let wanted = parent(form.parent.as_deref()?)
+        .ok()
+        .filter(|w| *w != item.parent)?;
+    let now = |id: ItemId| format!("under “{}”", parent_title(index, id));
+    Some(format!(
+        "This item is now {}. Saving will move it {}.",
+        item.parent
+            .map_or_else(|| "at the top level".to_owned(), now),
+        wanted.map_or_else(|| "to the top level".to_owned(), now),
+    ))
+}
+
 /// The pencil that opens a picker in the details column: script-only, so it is `hidden` until
 /// `editor-glue.js` shows it.
 fn pick_pop(what: &str, picker: Html) -> Html {
@@ -224,6 +260,7 @@ fn details(
     index: &Index,
     workflows: &WorkflowOptions,
     parent: &str,
+    parent_note: Option<&str>,
 ) -> Html {
     let kind = form.kind.as_deref().unwrap_or("note");
     let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
@@ -289,6 +326,7 @@ fn details(
             label { "Parent" (parent_select(index, parent, current.map(|(i, _)| i.id))) }
             (pick_pop("Choose parent", layout::picker("parent", &parent_options, false, layout::PickKind::Into)))
         }
+        @if let Some(note) = parent_note { p.editor-hint { (note) } }
         @if form.escaped_body || form.body.contains('\0') {
             input type="hidden" name="escaped_body" value="true";
             p.editor-hint { (r"Use \0 for NUL and \\ for a backslash.") }
@@ -323,6 +361,10 @@ fn editor(
         }
     });
     let unsaved = issue.is_some() || !form.intent.is_empty();
+    let note = issue
+        .filter(|i| i.0 == StatusCode::CONFLICT)
+        .zip(current)
+        .and_then(|(_, (item, _))| parent_note(index, item, form));
     let crumbs = match current {
         Some((item, _)) => layout::breadcrumb(index, &item.id, &item.title),
         None => new_crumbs(index, parent),
@@ -338,7 +380,7 @@ fn editor(
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
             @if issue.0 == StatusCode::CONFLICT && let Some((item, _)) = current {
-                (current_version(item, html! {}))
+                (current_version(item, stale_lines(index, item, form)))
                 h2 { "Submitted draft" }
             }
         }
@@ -360,7 +402,7 @@ fn editor(
             div.editor-grid {
                 div.editor-details id="editor-details" role="group" aria-label="Details" {
                     p.editor-head hidden { "Details" }
-                    div.editor-details-body { (details(form, current, index, workflows, parent)) }
+                    div.editor-details-body { (details(form, current, index, workflows, parent, note.as_deref())) }
                 }
                 (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
                 @if form.intent == "preview" && let Ok(body) = submitted_body(form) {
