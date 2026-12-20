@@ -77,7 +77,7 @@ async fn fixture_board_is_independent_of_workflow() {
     );
     for label in ["todo", "doing", "blocked", "done"] {
         assert!(
-            page.select(&format!(".column-head a.label[href='/labels/{label}']"))
+            page.select(&format!(".column-tools a.label[href='/labels/{label}']"))
                 .exists()
         );
     }
@@ -369,10 +369,12 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     let paths = [DocPath::item(&id), DocPath::events(&id)];
     writes(&b.store, before, &paths);
     let url = response.headers()["location"].to_str().unwrap();
+    let (address, fragment) = url.split_once('#').expect("the address ends at the card");
+    assert_eq!(fragment, format!("card-{CHAPTER}"));
     let (moved, hash) = ops::load_item(&b.store, &id).unwrap();
     assert_eq!(moved.todo.unwrap().stages, todo.stages);
     let query: BTreeMap<_, _> =
-        url::form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes()).collect();
+        url::form_urlencoded::parse(address.split_once('?').unwrap().1.as_bytes()).collect();
     for (field, value) in [
         ("moved", CHAPTER),
         ("hash", &hash.to_string()),
@@ -383,6 +385,11 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
         assert_eq!(query[field], value);
     }
     let page = b.get(url).await;
+    assert!(
+        page.select(&format!("[data-column=blocked] article#card-{CHAPTER}"))
+            .exists(),
+        "the fragment names the moved card in its new column"
+    );
     assert!(
         page.select("[data-move-message] [data-toast]")
             .text()
@@ -897,11 +904,14 @@ async fn board_columns_metadata_filters_and_options() {
             ("workflow", vec!["", "new-user-account", "simple"]),
         ] {
             let values = page
-                .select(&format!("select[name={name}] option"))
+                .select(&format!(
+                    "form.board-filters [data-pick={name}] input[type=radio][name={name}]"
+                ))
                 .iter()
                 .map(|o| o.attr("value").unwrap().to_string())
                 .collect::<Vec<_>>();
             assert_eq!(values, expected);
+            assert!(!page.select(&format!("select[name={name}]")).exists());
         }
     }
     let list = browser
@@ -1070,6 +1080,135 @@ async fn a_stale_column_form_is_409_with_its_menu_open_and_the_typed_value() {
         "the refusal is in the toast"
     );
     assert!(!toast.select("form").exists(), "and has no Undo");
+}
+
+/// The refusal text of the page, as one line.
+fn said(page: &Document) -> String {
+    page.select("[data-move-message] [data-toast]")
+        .text()
+        .trim()
+        .to_string()
+}
+
+#[tokio::test]
+async fn refusals_are_plain_sentences_without_a_file_name_or_a_form_key() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let menu = |column: &str, action: &str| {
+        Form::read(
+            page.select(&format!("[data-column-menu={column}]")),
+            &format!("button[value={action}]"),
+        )
+    };
+    let mut first = menu("todo", "remove");
+    put(&mut first, "action", "left");
+    let mut last = menu("done", "remove");
+    put(&mut last, "action", "right");
+    let mut nameless = menu("done", "remove");
+    put(&mut nameless, "column", "");
+    let mut taken = menu("todo", "change");
+    put(&mut taken, "to", "done");
+    let mut change = menu("doing", "change");
+    put(&mut change, "to", "");
+    put(&mut change, "new", "queue");
+    let card = to(&page, CHAPTER, "blocked");
+    let mut more = Form::read(page.select("main"), "button[value=add]");
+    put(&mut more, "column", "");
+    put(&mut more, "new", "extra");
+
+    for (form, sentence) in [
+        (&first, "the column is already the first"),
+        (&last, "the column is already the last"),
+        (&nameless, "choose a column"),
+        (&taken, "done is already a column"),
+    ] {
+        assert_eq!(said(&refused(&b, form, 422).await), sentence);
+    }
+
+    let swapped: Vec<String> = ["doing", "todo", "blocked", "done"]
+        .map(String::from)
+        .into();
+    ops::set_columns(&b.store, &swapped, Expect::Any, "other").unwrap();
+    let columns_changed = "the board's columns changed since this page was drawn; reload";
+    assert_eq!(said(&refused(&b, &change, 409).await), columns_changed);
+    assert_eq!(said(&refused(&b, &card, 409).await), columns_changed);
+
+    let fresh = b.get("/board").await;
+    let card = to(&fresh, CHAPTER, "blocked");
+    external_move(&b.store, CHAPTER, "done", CardSlot::Top);
+    assert_eq!(
+        said(&refused(&b, &card, 409).await),
+        "a card changed since this page was drawn; reload"
+    );
+
+    let full = (0..limits::MAX_BOARD_COLUMNS)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>();
+    ops::set_columns(&b.store, &full, Expect::Any, "other").unwrap();
+    put(
+        &mut more,
+        "hash",
+        &ops::load_config(&b.store).unwrap().1.to_string(),
+    );
+    assert_eq!(
+        said(&refused(&b, &more, 422).await),
+        format!("a board has at most {} columns", limits::MAX_BOARD_COLUMNS)
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_whose_origin_column_is_gone_offers_no_undo() {
+    let b = initialized().await;
+    let form = to(&b.get("/board").await, CHAPTER, "blocked");
+    let response = b.post(&form, 303, false).await;
+    let url = response.headers()["location"].to_str().unwrap().to_owned();
+    fn toast(page: &Document) -> dom_query::Selection<'_> {
+        page.select("[data-move-message] [data-toast]")
+    }
+    let page = b.get(&url).await;
+    assert!(
+        toast(&page).select("form button").exists(),
+        "Undo while the column is there"
+    );
+    let without: Vec<String> = ["doing", "blocked", "done"].map(String::from).into();
+    ops::set_columns(&b.store, &without, Expect::Any, "other").unwrap();
+    let before = snapshot(&b.store);
+    let page = b.get(&url).await;
+    writes(&b.store, before, &[]);
+    assert!(
+        toast(&page).text().starts_with("Moved "),
+        "the receipt is still shown"
+    );
+    assert!(
+        !toast(&page).select("form").exists(),
+        "but its Undo would be refused"
+    );
+}
+
+#[tokio::test]
+async fn a_count_is_read_aloud_in_the_singular_and_the_plural() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let counts: Vec<_> = page
+        .select(".column-count")
+        .iter()
+        .map(|c| {
+            (
+                c.text().to_string(),
+                c.attr("aria-label").unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        counts.contains(&("1".into(), "1 open card".into())),
+        "{counts:?}"
+    );
+    for (count, said) in &counts {
+        assert_eq!(
+            said,
+            &format!("{count} open card{}", if count == "1" { "" } else { "s" })
+        );
+    }
 }
 
 #[tokio::test]
@@ -1264,18 +1403,46 @@ async fn unsorted_has_no_handle_and_a_menu_that_only_places_and_an_empty_board_k
 }
 
 #[tokio::test]
-async fn the_filter_bar_is_a_get_form_with_the_v12_fields_and_autosubmit() {
+async fn the_filter_bar_is_a_get_form_with_the_v12_fields_and_two_pickers() {
     let b = initialized().await;
-    let page = b.get("/board?q=lovelace").await;
+    let page = b.get("/board?q=lovelace&tag=hpc").await;
     let form = page.select("form.board-filters[method=get][action='/board']");
     assert!(form.exists());
-    for name in ["tag", "workflow"] {
+    assert!(!form.select("select").exists(), "no select is left");
+    for (name, caption, choice) in [("tag", "Label", "hpc"), ("workflow", "Workflow", "")] {
+        let pop = form.select(&format!(
+            ".board-filter[data-protect-focus] > details[data-pop]:has([data-pick={name}])"
+        ));
+        assert_eq!(pop.length(), 1, "{name} is a picker in a pop-over");
+        assert!(!pop.is("[data-protect-open]"), "no form inside the panel");
+        let shown = if choice.is_empty() { "Any" } else { choice };
+        assert_eq!(
+            pop.select("summary").text().trim(),
+            format!("{caption}: {shown}")
+        );
+        let radios = pop.select("[data-pick] input[type=radio]");
+        assert!(radios.length() > 2, "{name}: Any and the values");
         assert!(
-            form.select(&format!("select[name={name}][data-autosubmit]"))
-                .exists(),
-            "{name}"
+            radios
+                .iter()
+                .all(|r| r.attr("name").as_deref() == Some(name))
+        );
+        let ticked: Vec<_> = radios
+            .iter()
+            .filter(|r| r.attr("checked").is_some())
+            .map(|r| r.attr("value").unwrap().to_string())
+            .collect();
+        assert_eq!(ticked, [choice], "{name}: one box is ticked, the choice");
+        assert_eq!(
+            radios.iter().next().unwrap().attr("value").as_deref(),
+            Some(""),
+            "{name}: Any comes first"
         );
     }
+    assert!(
+        form.select("[data-pick=tag] .label").exists(),
+        "a label is drawn as its pill"
+    );
     assert_eq!(
         form.select("input[name=q]").attr("value").as_deref(),
         Some("lovelace")
@@ -1312,6 +1479,92 @@ async fn the_toast_box_is_there_from_the_load_inside_the_element_that_holds_it()
     assert!(
         toast.children().length() == 0,
         "empty until something is said"
+    );
+}
+
+#[tokio::test]
+async fn no_column_summary_holds_a_control_and_the_handle_and_label_follow_it() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let heads = page.select("details.board-column > summary.column-head");
+    assert_eq!(heads.length(), 5, "Unsorted and the four columns");
+    assert!(
+        !heads.select("a, button, input, select, textarea").exists(),
+        "a summary is a button to assistive technology: nothing to press inside it"
+    );
+    for label in ["todo", "doing", "blocked", "done"] {
+        let tools = page.select(&format!(
+            "details.board-column > summary.column-head + div.column-tools[hidden]:has([data-column-handle='{label}'])"
+        ));
+        assert_eq!(tools.length(), 1, "{label}: the tools follow the summary");
+        assert_eq!(
+            tools
+                .select("button[data-column-handle][value]")
+                .attr("value")
+                .as_deref(),
+            Some(label)
+        );
+        assert!(
+            tools
+                .select(&format!("a.label[href='/labels/{label}']"))
+                .exists()
+        );
+        assert!(
+            page.select(&format!(
+                "details.board-column:has(> div.column-tools [data-column-handle='{label}']) > summary .column-title .label"
+            ))
+            .exists(),
+            "{label}: the summary still names the column"
+        );
+    }
+    assert!(
+        !page
+            .select("details.board-column:has(> summary .column-title:contains('Unsorted')) .column-tools")
+            .exists(),
+        "Unsorted has no handle"
+    );
+}
+
+#[tokio::test]
+async fn the_toast_follows_the_board_outside_every_region_that_is_replaced() {
+    let b = initialized().await;
+    let id = CHAPTER;
+    let moved = b
+        .post(&to(&b.get("/board").await, id, "blocked"), 303, false)
+        .await;
+    let receipt = moved.headers()["location"].to_str().unwrap().to_owned();
+    for url in ["/board", receipt.as_str()] {
+        let page = b.get(url).await;
+        assert!(
+            page.select("main [data-board] + [data-move-message]")
+                .exists(),
+            "{url}: the holder is the next element after the board, so its Undo is the first stop after the board's controls"
+        );
+        assert!(
+            !page.select("main [data-live] [data-move-message]").exists(),
+            "{url}: a region that the live refresh replaces would take the status region away"
+        );
+    }
+}
+
+#[test]
+fn the_toast_buttons_keep_their_width_in_the_desktop_layout() {
+    let css = fs::read_to_string(assets().join("css/board.css")).unwrap();
+    let desktop = css.split("@media (min-width: 900px)").nth(1).unwrap();
+    let rule = desktop
+        .lines()
+        .find(|l| l.trim_start().starts_with(".toast form"))
+        .expect("a rule for the form of the toast in the desktop block");
+    assert!(
+        rule.contains("flex:none") && rule.contains("white-space:nowrap"),
+        "{rule}"
+    );
+    assert!(
+        !css.split("/* desktop */")
+            .next()
+            .unwrap()
+            .contains(".toast"),
+        "the compact part is pinned and has no toast rule"
     );
 }
 
@@ -1434,4 +1687,309 @@ console.log('ok');
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[tokio::test]
+async fn each_column_handle_has_a_value_that_names_its_column() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let handles: Vec<(String, Option<String>)> = page
+        .select("[data-column-handle]")
+        .iter()
+        .map(|h| {
+            (
+                h.attr("data-column-handle").unwrap().to_string(),
+                h.attr("value").map(|v| v.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(handles.len(), 4);
+    for (label, value) in handles {
+        assert_eq!(
+            value.as_deref(),
+            Some(label.as_str()),
+            "core.js tells buttons apart by value and text, and every handle shows the same glyph"
+        );
+    }
+}
+
+/// Chromium over the DevTools pipe for the cells that need a real page. `run` takes an async
+/// function of `b` with `go`, `js`, `key`, `sleep` and `login`; the Rust side starts the server.
+const CHROMIUM: &str = r##"
+const {spawn} = require('child_process');
+const assert = require('assert');
+const [origin, profile] = process.argv.slice(1);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function run(body) {
+  const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+    '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
+    '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server', '--hide-scrollbars', 'about:blank',
+  ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
+  const closed = new Promise(r => chrome.once('close', r));
+  const pending = new Map();
+  let loaded, serial = 0, buffer = '';
+  chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+    const parts = (buffer + chunk).split('\0');
+    buffer = parts.pop();
+    for (const part of parts) {
+      const p = JSON.parse(part);
+      pending.get(p.id)?.(p);
+      if (p.method === 'Page.loadEventFired') loaded?.();
+    }
+  });
+  const call = (method, params = {}, sessionId) => new Promise((res, rej) => {
+    const id = ++serial;
+    const t = setTimeout(() => rej(Error('timeout ' + method)), 20000);
+    pending.set(id, p => { clearTimeout(t); pending.delete(id); p.error ? rej(Error(JSON.stringify(p.error))) : res(p.result); });
+    chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+  });
+  try {
+    const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+    const send = (m, p) => call(m, p, sessionId);
+    await send('Page.enable');
+    await send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+    const b = {
+      sleep, send,
+      async go(path) {
+        const ready = new Promise(r => { loaded = r; });
+        await send('Page.navigate', {url: new URL(path, origin).href});
+        await ready; loaded = null; await sleep(300);
+      },
+      async js(expression) {
+        const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+        if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+        return result.value;
+      },
+      async key(key) {
+        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', {type, key, code: key});
+      },
+      async login() {
+        await b.go('/login');
+        await b.js(`document.querySelector('[name=name]').value = 'browser';
+          document.querySelector('[name=password]').value = 'fake-test-password';
+          document.querySelector('button').click()`);
+        for (let i = 0; i < 50 && await b.js(`location.pathname === '/login'`); i++) await sleep(100);
+      },
+    };
+    await b.login();
+    await body(b);
+    console.log('ok');
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    chrome.kill();
+    await closed;
+  }
+}
+"##;
+
+/// Starts a server on a copy of `store-v12` and runs `body` (JavaScript, see [`CHROMIUM`]) in a
+/// browser against it; returns the store's directory for what the test reads from disk.
+async fn in_chromium(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+        dir.path(),
+    );
+    let server = noted_server::start(ServeConfig {
+        store: Store::open(dir.path()).unwrap(),
+        bind: "127.0.0.1:0".into(),
+        config: noted_server::ServerConfig {
+            users: vec![noted_server::config::UserEntry {
+                name: "browser".into(),
+                password_hash: noted_server::auth::hash_password("fake-test-password").unwrap(),
+            }],
+            ..Default::default()
+        },
+        allow_hosts: vec![],
+        open_browser: false,
+    })
+    .await
+    .unwrap();
+    let url = server.url();
+    let profile = tempfile::tempdir().unwrap();
+    let program = format!("{CHROMIUM}\nrun(async b => {{\n{body}\n}});");
+    let profile_dir = profile.path().to_path_buf();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg("-e")
+            .arg(program)
+            .arg(url)
+            .arg(profile_dir)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn the_arrow_keys_move_a_column_twice_and_the_focus_stays_on_its_handle() {
+    let dir = in_chromium(
+        r#"
+await b.go('/board');
+const order = () => b.js(`[...document.querySelectorAll('[data-board] [data-column-handle]')].map(h => h.dataset.columnHandle).join(' ')`);
+const focus = () => b.js(`document.activeElement?.dataset?.columnHandle ?? document.activeElement?.tagName`);
+assert.strictEqual(await order(), 'todo doing blocked done');
+await b.js(`document.querySelector('[data-column-handle=todo]').focus()`);
+assert.strictEqual(await focus(), 'todo');
+const seen = [];
+for (const expected of ['doing todo blocked done', 'doing blocked todo done']) {
+  await b.key('ArrowRight');
+  for (const ms of [300, 3000]) {
+    await b.sleep(ms);
+    seen.push([await order(), await focus()]);
+    assert.strictEqual(seen.at(-1)[0], expected, JSON.stringify(seen));
+    assert.strictEqual(seen.at(-1)[1], 'todo', 'the focus follows the moved column: ' + JSON.stringify(seen));
+  }
+}
+"#,
+    )
+    .await;
+    let config = fs::read_to_string(dir.path().join("noted.toml")).unwrap();
+    assert!(
+        config.contains(r#"columns = ["doing", "blocked", "todo", "done"]"#),
+        "{config}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn the_address_of_a_native_move_ends_at_the_card_and_toast_undo_and_cleaning_still_work() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 80; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form')`, 'the toast of the script move');
+const receipt = await b.js(`location.pathname + location.search`);
+for (const key of ['moved', 'hash', 'from', 'was']) assert(receipt.includes(key + '='), receipt);
+
+// What the browser follows after a form without a script: the receipt, ending at the card.
+await b.send('Emulation.setScriptExecutionDisabled', {value: true});
+await b.go('/workflows');
+await b.go(receipt + '#card-' + card);
+assert.strictEqual(await b.js(`document.querySelector(':target')?.dataset.card`), card, 'the card is the target of the page');
+assert(await b.js(`document.querySelector('[data-column=blocked] [data-card="${card}"]') !== null`));
+await b.send('Emulation.setScriptExecutionDisabled', {value: false});
+
+// With the script on, the same address keeps its toast and its Undo.
+await b.go('/workflows');
+await b.go(receipt + '#card-' + card);
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+assert(await b.js(`document.querySelector('[data-toast]').textContent.startsWith('Moved ')`));
+assert.strictEqual(await b.js(`document.querySelector('[data-toast] form button').textContent`), 'Undo');
+for (const key of ['moved', 'hash', 'from', 'was']) {
+  assert(await b.js(`new URL(location.href).searchParams.has('${key}')`), key + ' is in the address while the toast shows');
+}
+
+await b.js(`document.querySelector('[data-toast] form button').click()`);
+await until(`document.querySelector('[data-column=todo] [data-card="${card}"]')`, 'the card is back in todo');
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+assert(await b.js(`document.querySelector('[data-toast]').textContent.startsWith('Moved ')`), 'the undo has its own receipt');
+
+await b.sleep(11000);
+assert.strictEqual(await b.js(`document.querySelector('[data-toast]').childNodes.length`), 0, 'the toast went away');
+const url = await b.js(`location.search + location.hash`);
+for (const key of ['moved', 'hash', 'from', 'was']) assert(!url.includes(key + '='), 'cleaned: ' + url);
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn a_choice_in_a_filter_picker_applies_at_once_and_a_live_refresh_leaves_the_open_picker() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const pop = `document.querySelector('[data-pick=tag]').closest('details')`;
+assert.strictEqual(await b.js(`${pop}.open`), false);
+await b.js(`${pop}.querySelector('summary').focus(); ${pop}.querySelector('summary').click()`);
+assert.strictEqual(await b.js(`${pop}.open`), true);
+await b.js(`window.noted.refresh()`);
+await b.sleep(500);
+assert.strictEqual(await b.js(`${pop}.open`), true, 'a live refresh leaves the open picker');
+await b.js(`document.querySelector('[data-pick=tag] input[value=hpc]').click()`);
+await until(`location.search.includes('tag=hpc')`, 'the choice is in the address');
+await until(`document.readyState === 'complete' && document.querySelector('[data-pick=tag] input[value=hpc]')?.checked`, 'the page shows the choice');
+assert.strictEqual(await b.js(`${pop}.querySelector('summary').textContent.trim()`), 'Label: hpc');
+assert.strictEqual(await b.js(`document.querySelector('[data-pick=workflow] input:checked').value`), '');
+assert.strictEqual(await b.js(`document.querySelectorAll('[data-board] [data-card]').length > 0`), true);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn the_undo_of_the_toast_is_one_line_at_the_desktop_width() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form button')`, 'the toast of the move');
+assert.strictEqual(await b.js(`(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-toast] form button')); return r.getClientRects().length; })()`), 1, 'Undo is on one line');
+const height = await b.js(`document.querySelector('[data-toast] form button').getBoundingClientRect().height`);
+assert(height < 60, 'the Undo button is one line high: ' + height);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn u_presses_undo_only_without_a_modifier_and_a_capital_u_does_not() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form button')`, 'the toast of the move');
+const inBlocked = () => b.js(`document.querySelector('[data-column=blocked] [data-card="${card}"]') !== null`);
+assert(await inBlocked());
+
+// Shift+U, and the capital U that Caps Lock gives, do nothing.
+await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'U', code: 'KeyU', modifiers: 8});
+await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'U', code: 'KeyU', modifiers: 8});
+await b.sleep(1200);
+assert(await inBlocked(), 'Shift+U does not press Undo');
+assert(await b.js(`document.querySelector('[data-toast] form button') !== null`), 'the toast still offers Undo');
+
+// A plain u does.
+await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'u', code: 'KeyU'});
+await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'u', code: 'KeyU'});
+await until(`document.querySelector('[data-column=todo] [data-card="${card}"]')`, 'the card is back in todo');
+"#,
+    )
+    .await;
 }

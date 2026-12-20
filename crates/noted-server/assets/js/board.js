@@ -215,6 +215,14 @@
     void send(form.action, body, {card, failure: 'The card was not moved'});
   });
 
+  // A choice in a filter picker applies at once, as the select that it replaced did. The picker's
+  // boxes are `layout::picker`'s and carry no `data-autosubmit`; without this script the Filter
+  // button applies the choice.
+  main.addEventListener('change', event => {
+    const box = event.target;
+    if (box.matches?.('[data-live="board-controls"] [data-pick] input[type=radio]')) box.form?.requestSubmit();
+  });
+
   // The `hash` and the token of every form in a column menu are the `noted.toml` the page showed.
   function moveColumn(fields) {
     const form = main.querySelector('[data-add-column] form');
@@ -236,7 +244,7 @@
       void moveColumn({action: left ? 'left' : 'right', column: labels[at]});
       return;
     }
-    if (event.key.toLowerCase() !== 'u' || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (event.key !== 'u' || event.shiftKey || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     const undo = box?.querySelector('form button');
     if (undo && !busy) { event.preventDefault(); undo.click(); }
   });

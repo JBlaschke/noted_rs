@@ -6377,11 +6377,20 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
 * **Board (D40, D41).**
   * **Filters.** One row: the Label filter (a picker, `tag`), the Workflow filter (a picker),
     the text field `q`, and a chip "In: TITLE ✕" while `parent` limits the board. It is a `GET
-    /board` form with the fields of v1.2 and a button without a script; with a script it
-    applies on change (`data-autosubmit`, kept). The row of pills of v1.1 and v1.2 is gone.
-  * **Columns.** Each column header holds, in this order, a drag handle (`data-column-handle`,
-    for a column other than Unsorted), the label's pill, the number of open cards and a menu
-    (`data-column-menu`, on the element that holds the menu and not on the pop-over inside it; the
+    /board` form with the fields of v1.2 (`tag`, `workflow`, `q`, `parent`) and a button without a
+    script. Each picker is a pop-over (`layout::pop`, wrapped in `data-protect-focus` so that a
+    live refresh leaves it open while the focus is in it) whose panel is a `layout::picker` of
+    radios named `tag` or `workflow`, with "Any" (the value `""`) first and the summary "Label:
+    hpc" or "Label: Any". With a script a choice applies at once (`board.js` submits the form on
+    the change of such a radio: `layout::picker` gives its boxes no `data-autosubmit`, which
+    `core.js` reads from the changed control). The row of pills of v1.1 and v1.2 is gone.
+  * **Columns.** Each column header shows, in this order, a drag handle (`data-column-handle`,
+    for a column other than Unsorted), the label's pill, the number of open cards and a menu.
+    The `<summary>` of the column holds only the label's name and the number: a `summary` is a
+    button to assistive technology and holds nothing to press. The handle and the pill as a link
+    to `/labels/NAME` are drawn in a `div.column-tools` that follows the summary, which the
+    desktop layout sets over the header (in the compact layout it is hidden, and "Colour and
+    description…" of the menu is the way to the label's page). The menu (`data-column-menu`, on the element that holds the menu and not on the pop-over inside it; the
     pop-over is a `<details class="pop">` and is the one that is also `data-protect-open`). The menu
     of a column holds, each a form with the `hash` of the `noted.toml` the page showed: **Label**
     (a picker with one choice and, for a name that has no match, "Create label NAME"; Save =
@@ -6410,8 +6419,10 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     region exists empty from the load as `role="status"`, and the text is put into it when a
     card moves. It stays 10 seconds; the time stops while the pointer is over it or the focus is
     in it and starts again when they leave; with `prefers-reduced-motion` it vanishes without a
-    fade. `U` (outside a field and with no modifier) presses Undo. The toast is the first stop in
-    the tab order after the moved card's. A reload of `/board?moved=ID&hash=H&from=COL&was=RANK`
+    fade. `U` (a plain `u`, outside a field: not with Shift or Caps Lock, not with Ctrl, Alt or
+    Meta) presses Undo. The element that holds the toast follows the board, outside every region
+    that a live refresh replaces, so the toast is the first stop in the tab order after the
+    board. "Undo" and "✕" keep their width (no line break inside a button). A reload of `/board?moved=ID&hash=H&from=COL&was=RANK`
     checks the receipt as in v1.2. **Without JavaScript** the same address is the whole of it:
     the server draws the toast from the four values, the browser scrolls to `#card-ID`, a CSS
     animation hides the toast after 10 seconds, and "TITLE has changed since the move" has no
@@ -8033,7 +8044,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
 * **The board** (WP-134; `noted-server/tests/board.rs`):
   * a move writes the card as in v1.2 and redirects to `/board?moved=ID&hash=H&from=COL&was=RANK#card-ID`;
     the page draws `[data-toast]` with "Moved TITLE to COLUMN" and the Undo form with `hash`,
-    `config`, `column`, `slot`, `anchor` and `next` as the native card form has them, and
+    `config`, `column` (the column it came from), `slot` = `rank`, `rank` (the old rank) and `next`
+    (no `anchor`: Undo puts the card back at a rank, not next to a card), and
     `[data-move-message]` is the element that holds the toast (the test reads
     `[data-move-message] [data-toast]`); a reload after another write to the card draws the
     toast without Undo and says that the card changed; an Undo of a card that changed writes
@@ -8057,7 +8069,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * the Unsorted menu's "Place" posts `/board/init` as before; a board without columns keeps
     "Set up the board"; the Columns box, `details.board-settings` and its `data-protect-open`
     are gone;
-  * the filter bar is a `GET /board` form with the v1.2 fields and keeps `data-autosubmit`;
+  * the filter bar is a `GET /board` form with the v1.2 fields; the Label and Workflow filters
+    are pickers of one choice (radios named `tag` and `workflow`, "Any" first), no `<select>`;
+    with a script a choice applies at once (`board.js`);
   * `node --check board.js`; a `node` test of the drop target between headers finds the anchor.
 * **The item page** (WP-135; `noted-server/tests/{item_page,stages}.rs`):
   * each of State, Labels, Due and Parent is a form of its own with the item's `hash`; with a

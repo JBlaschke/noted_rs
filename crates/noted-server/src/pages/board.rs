@@ -115,10 +115,9 @@ async fn render_board(
     let status = error.as_ref().map_or(StatusCode::OK, |e| e.status);
     let toast = page.toast(receipt, error.as_ref());
     let content = html! {
-        (toast)
         div data-live="board-controls" {
             form.board-filters method="get" action="/board" {
-                (todos::filter_fields(&index, &filter))
+                (page.filter_fields(&filter))
                 @if let Some(parent) = parent { input type="hidden" name="parent" value=(parent.id); }
                 button { "Filter" }
                 @if let Some(parent) = parent {
@@ -141,6 +140,7 @@ async fn render_board(
             }
             (page.add_column())
         }
+        (toast)
     };
     Ok((
         status,
@@ -217,6 +217,57 @@ impl BoardPage<'_> {
         }
     }
 
+    /// The Label and Workflow filters (pickers of one choice, posted as `tag` and `workflow`) and
+    /// the text field `q`. A pop-over that holds no form is no `data-protect-open`, so the wrapper
+    /// keeps a live refresh from closing it while the focus is in it.
+    fn filter_fields(&self, filter: &TodoFilter) -> Html {
+        let mut tags: BTreeSet<&String> = BTreeSet::new();
+        let mut workflows: BTreeSet<&String> = BTreeSet::new();
+        for todo_entry in self.index.entries() {
+            if let Some(todo) = &todo_entry.todo {
+                tags.extend(&todo_entry.tags);
+                workflows.extend(&todo.workflow);
+            }
+        }
+        tags.extend(&filter.tag);
+        workflows.extend(&filter.workflow);
+        let pick = |field: &str,
+                    caption: &str,
+                    values: BTreeSet<&String>,
+                    current: &Option<String>| {
+            let mut options = vec![PickOption {
+                value: "",
+                label: html! { "Any" },
+                picked: current.is_none(),
+            }];
+            options.extend(values.into_iter().map(|value| PickOption {
+                value,
+                label: if field == "tag" {
+                    layout::label_pill(value, self.config.labels.get(value), None)
+                } else {
+                    html! { (value) }
+                },
+                picked: current.as_ref() == Some(value),
+            }));
+            let summary = html! { (caption) ": " (current.as_deref().unwrap_or("Any")) };
+            let panel = layout::picker(
+                field,
+                &options,
+                false,
+                PickKind::Own {
+                    was: &[],
+                    new_field: None,
+                },
+            );
+            html! { div.board-filter data-protect-focus { (layout::pop(summary, panel, false)) } }
+        };
+        html! {
+            (pick("tag", "Label", tags, &filter.tag))
+            (pick("workflow", "Workflow", workflows, &filter.workflow))
+            label { "Title" input name="q" value=[filter.text.as_deref()]; }
+        }
+    }
+
     fn cancel(&self) -> Html {
         html! { a.btn.secondary data-cancel href=(self.next) { "Cancel" } }
     }
@@ -235,12 +286,17 @@ impl BoardPage<'_> {
         let refused = c.label.is_some() && self.draft.is_some_and(|d| d.column == label);
         html! { details.board-column open[!c.open.is_empty() || refused] {
             summary.column-head {
-                @if let Some(label) = &c.label {
-                    button.column-handle.quiet type="button" hidden data-column-handle=(label)
+                span.column-title { @if let Some(label) = &c.label {
+                    (layout::label_pill(label, self.config.labels.get(label), None))
+                } @else { "Unsorted" } }
+                span.column-count aria-label={(c.open.len()) (if c.open.len() == 1 { " open card" } else { " open cards" })} { (c.open.len()) }
+            }
+            @if let Some(label) = &c.label {
+                div.column-tools hidden {
+                    button.column-handle.quiet type="button" hidden data-column-handle=(label) value=(label)
                         aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
-                    span.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
-                } @else { span.column-title { "Unsorted" } }
-                span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
+                    (layout::linked_label(label, self.config.labels.get(label)))
+                }
             }
             @if let Some(menu) = menu { (menu) }
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }
@@ -317,7 +373,7 @@ impl BoardPage<'_> {
                 summary { "Place unsorted todos by their state…" }
                 form method="post" action="/board/init" {
                     (self.versions())
-                    p { (placeable) (if placeable == 1 { " todo goes" } else { " todos go" }) " to the column of its state" }
+                    p { (placeable) (if placeable == 1 { " todo goes to the column of its state" } else { " todos go to the column of their state" }) }
                     (layout::button_row(vec![html! { button { "Place" } }, self.cancel()]))
                 }
             }
@@ -411,12 +467,14 @@ impl BoardPage<'_> {
                 cut(&entry.title),
                 column.as_deref().unwrap_or("Unsorted")
             );
-            let undo = html! {
+            let from = query.from.as_deref().unwrap_or_default();
+            let back = from.is_empty() || self.config.board.columns.iter().any(|c| c == from);
+            let undo = back.then(|| html! {
                 form method="post" action={"/items/" (id) "/card"} {
-                    (self.card_fields(hash)) input type="hidden" name="column" value=(query.from.as_deref().unwrap_or_default());
+                    (self.card_fields(hash)) input type="hidden" name="column" value=(from);
                     input type="hidden" name="slot" value="rank"; input type="hidden" name="rank" value=(query.was.as_deref().unwrap_or_default()); button { "Undo" }
                 }
-            };
+            });
             return Some(Receipt::Moved { text, undo });
         }
         let title = entry.map_or_else(|| id.to_string(), |e| e.title.clone());
@@ -434,7 +492,7 @@ impl BoardPage<'_> {
                 (text, None)
             }
             (_, Some(e)) => (e.message.clone(), None),
-            (Some(Receipt::Moved { text, undo }), None) => (text, Some(undo)),
+            (Some(Receipt::Moved { text, undo }), None) => (text, undo),
             (Some(Receipt::Changed(text)), None) => (text, None),
             (None, None) => (String::new(), None),
         };
@@ -444,9 +502,28 @@ impl BoardPage<'_> {
     }
 }
 
+/// A refusal as one plain sentence: no file name and no form key.
+fn words(error: &OpError) -> String {
+    match error {
+        OpError::Store(StoreError::Stale { path, .. }) if *path == DocPath::config() => {
+            "the board's columns changed since this page was drawn; reload".to_owned()
+        }
+        OpError::Store(StoreError::Stale { .. }) => {
+            "a card changed since this page was drawn; reload".to_owned()
+        }
+        OpError::NotAColumn(name) if name.is_empty() => "choose a column".to_owned(),
+        OpError::Invalid(problems) => problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+        other => other.to_string(),
+    }
+}
+
 /// What the address of a move says about the card.
 enum Receipt {
-    Moved { text: String, undo: Html },
+    Moved { text: String, undo: Option<Html> },
     Changed(String),
 }
 
@@ -615,7 +692,7 @@ async fn refusal(
         query,
         Some(BoardError {
             status,
-            message: error.to_string(),
+            message: words(&error),
             columns,
         }),
     )
@@ -657,7 +734,11 @@ pub async fn move_card(
     // HTTP request URIs omit fragments. Preserve the submitted suffix separately
     // while editing only the query portion of this local return address.
     let (path_query, fragment) = next.split_at(next.find('#').unwrap_or(next.len()));
-    let fragment = fragment.to_owned();
+    let fragment = if fragment.is_empty() {
+        format!("#card-{id}")
+    } else {
+        fragment.to_owned()
+    };
     let uri: Uri = path_query
         .parse()
         .map_err(|_| PageError::BadRequest("invalid return path".into()))?;
@@ -833,6 +914,15 @@ impl ColumnsForm {
                 return Ok(());
             }
             _ => return Err(invalid("action", "invalid column action")),
+        }
+        if columns.len() > noted_core::limits::MAX_BOARD_COLUMNS {
+            return Err(invalid(
+                "label",
+                &format!(
+                    "a board has at most {} columns",
+                    noted_core::limits::MAX_BOARD_COLUMNS
+                ),
+            ));
         }
         ops::set_columns(store, &columns, Expect::Hash(hash), actor)?;
         Ok(())
