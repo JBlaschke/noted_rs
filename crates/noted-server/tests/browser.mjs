@@ -2313,13 +2313,18 @@ await check('item.stage-node-opens-its-entry-without-javascript', async () => {
 });
 
 // ---------------------------------------------------------------- links in the tracker
-const moveItem = `${qa('details[data-protect-open]')}.find(d => d.querySelector(':scope > summary')?.textContent.trim() === 'Move')`;
+// v1.3 (§10.2 item page "Side column"): the parent is chosen in the Parent row's pop-over, a picker of radios with "Root"
+// first and the button `action=to` "Move" (v1.2's "Move" disclosure with a select is gone).
+const parentPop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-pick=parent]'))`;
 async function chooseParent(t, id, label) {
   await t.go(itemUrl(id));
-  await t.click(`${moveItem}.querySelector(':scope > summary')`);
-  await t.until(`${moveItem}.open`, 'Move opened');
-  await choose(t, `${moveItem}.querySelector('select[name=parent]')`, label);
-  await t.submitted(() => t.click(`${moveItem}.querySelector('button[name=action][value=to]')`), 'Move', 200);
+  await t.click(`${parentPop}.querySelector(':scope > summary')`);
+  await t.until(`${parentPop}.open`, 'the Parent pop-over opened');
+  const option = `[...${parentPop}.querySelectorAll('[data-pick=parent] label')].find(l => l.textContent.replace(/^[—\\s]+/, '').trim() === ${j(label)})`;
+  assert.ok(await t.js(`!!${option}`), `the parent picker offers ${label}`);
+  await t.click(option);
+  await t.until(`${option}.querySelector('input[name=parent]').checked`, `${label} is chosen`);
+  await t.submitted(() => t.click(`${parentPop}.querySelector('button[name=action][value=to]')`), 'Move', 200);
 }
 await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   const {a, b} = await itemTabs('links');
