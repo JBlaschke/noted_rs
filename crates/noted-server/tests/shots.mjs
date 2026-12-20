@@ -160,7 +160,7 @@ try {
         const label = await evaluate(`(() => { const all = [...document.querySelectorAll('main details[data-pop], header details[data-pop]')];
           for (const d of all) d.open = false;
           const pop = all[${i}]; for (let d = pop; d; d = d.parentElement?.closest('details')) d.open = true;
-          pop.scrollIntoView({block: 'nearest', inline: 'nearest'});
+          (pop.querySelector(':scope > :not(summary)') || pop).scrollIntoView({block: 'nearest', inline: 'nearest'});
           return pop.querySelector(':scope > summary').textContent.trim().replace(/\\s+/g, ' ').slice(0, 40); })()`);
         console.log(`${name}-pop-${i + 1}: ${JSON.stringify(label)}`);
         await capture(`${name}-pop-${i + 1}`);
