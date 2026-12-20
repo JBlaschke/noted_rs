@@ -17,7 +17,7 @@ use std::pin::Pin;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::app::AppState;
-use crate::auth::{CsrfMultipart, FilePart, Part, SignedIn};
+use crate::auth::{CsrfMultipart, FilePart, Part, ReadError, SignedIn};
 use crate::pages::item::{self, Draft, ShowQuery, Typed};
 use crate::pages::layout::PageError;
 
@@ -215,10 +215,8 @@ async fn read_file<D: Future<Output = ()>>(
             Ok(Some(chunk)) if chunk.is_empty() => continue,
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                return Ok(Err(Received::Refused(Refusal::TooLarge)));
-            }
-            Err(error) => return Ok(Err(Received::Reply(error.into_response()))),
+            Err(ReadError::TooLarge) => return Ok(Err(Received::Refused(Refusal::TooLarge))),
+            Err(ReadError::Reply(reply)) => return Ok(Err(Received::Reply(reply))),
         };
         head.extend_from_slice(&chunk[..chunk.len().min(limits::FILE_HEAD_BYTES - head.len())]);
         let current = match upload.take() {

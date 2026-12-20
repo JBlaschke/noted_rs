@@ -1259,9 +1259,10 @@ async fn a_header_block_over_the_bound_in_a_part_after_csrf_is_413_when_the_boun
     then_a_normal_upload_works(&b, &shown).await;
 }
 
-/// A form whose preamble and header blocks are long but each under the bound.
+/// A form whose preamble and header blocks are long: together 500 kB of what is neither a field nor
+/// the file, which is under the bound with room for what the reader reads ahead.
 fn padded_form(shown: &Shown, data: &[u8]) -> Vec<u8> {
-    let pad = "a".repeat(400 << 10);
+    let pad = "a".repeat(100 << 10);
     let part = |name: &str, extra: &str, value: &[u8]| {
         [
             format!(
@@ -1274,7 +1275,7 @@ fn padded_form(shown: &Shown, data: &[u8]) -> Vec<u8> {
         .concat()
     };
     [
-        format!("{}\r\n", "p".repeat(500 << 10)).into_bytes(),
+        format!("{}\r\n", "p".repeat(200 << 10)).into_bytes(),
         text_part("csrf", &shown.csrf),
         part("hash", "", shown.hash.as_bytes()),
         part("title", "", b"Padded title"),
