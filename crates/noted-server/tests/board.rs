@@ -1961,6 +1961,85 @@ assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
 
 #[tokio::test]
 #[ignore = "needs Chromium and Node; the report shows the run"]
+async fn a_refresh_keeps_the_scroll_of_the_board_and_the_first_one_after_a_receipt_shows_the_card()
+{
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 80; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+const board = `document.querySelector('[data-board]')`;
+await b.send('Page.addScriptToEvaluateOnNewDocument', {source: `document.addEventListener('DOMContentLoaded', () => {
+  window.__refreshes = 0;
+  document.querySelector('main')?.addEventListener('noted:refreshed', () => { window.__refreshes++; });
+})`});
+const refresh = async () => {
+  const before = await b.js(`window.__refreshes`);
+  await b.js(`window.noted.refresh()`);
+  await until(`window.__refreshes > ${before}`, 'a refresh');
+};
+const shown = id => b.js(`(() => { const r = document.querySelector('[data-card="${id}"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()`);
+const move = async (column, to) => {
+  await b.go('/board');
+  const card = await b.js(`document.querySelector('[data-column=${column}] [data-card]').dataset.card`);
+  await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=${to}]').click()`);
+  await until(`document.querySelector('[data-toast] form')`, 'the toast of the move');
+  return card;
+};
+
+// A refresh replaces the board; the new element is put where the old one was scrolled.
+await b.go('/board');
+await until(`window.__refreshes >= 1`, 'the refresh of the first live event');
+assert(await b.js(`${board}.scrollWidth > ${board}.clientWidth + 150`), 'the columns do not fit the window');
+await b.js(`window.__board = ${board}; ${board}.scrollLeft = 150; 0`);
+await b.sleep(300);
+await refresh();
+assert(await b.js(`${board} !== window.__board`), 'the refresh replaced the board');
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 150, 'the board keeps its sideways scroll');
+
+// The receipt's address ends at the card; the first live refresh must not take it out of sight.
+const card = await move('todo', 'done');
+assert((await b.js(`location.hash`)).startsWith('#card-'), 'the address ends at the card');
+await until(`window.__refreshes >= 1`, 'the first refresh after the load');
+assert(await shown(card), 'the card is in view after the first live refresh');
+// A user who scrolled away is not pulled back by a later one.
+await b.js(`${board}.scrollLeft = 0; 0`);
+await b.sleep(300);
+await refresh();
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 0, 'a later refresh leaves the board where the user put it');
+assert(!(await shown(card)), 'the card stays out of sight');
+
+// Without the browser's own scroll to the fragment (and with no live events, so that the refresh is
+// the one that the test asks for) the first refresh brings the card into view.
+await b.send('Page.addScriptToEvaluateOnNewDocument', {source: `window.EventSource = undefined`});
+const receiptOf = async (column) => {
+  const card = await move(column, 'done');
+  const receipt = await b.js(`location.pathname + location.search`);
+  await b.go('/workflows');
+  await b.go(receipt);
+  assert.strictEqual(await b.js(`location.hash`), '');
+  assert.strictEqual(await b.js(`${board}.scrollLeft`), 0);
+  assert(!(await shown(card)), 'the card is out of sight at the load');
+  return card;
+};
+const second = await receiptOf('doing');
+await refresh();
+assert(await shown(second), 'the first refresh brings the card into view');
+
+// Anything that the user does before that refresh keeps the board where it is.
+const third = await receiptOf('blocked');
+await b.key('Shift');
+await refresh();
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 0, 'a refresh after a key leaves the board alone');
+assert(!(await shown(third)), 'and the card stays out of sight');
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
 async fn a_choice_in_a_filter_picker_applies_at_once_and_a_live_refresh_leaves_the_open_picker() {
     in_chromium(
         r#"

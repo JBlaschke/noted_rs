@@ -111,6 +111,30 @@
     }
   }
   main.addEventListener('noted:refreshed', reconcileReceipt);
+
+  // The board is its own scroller, and a live refresh replaces it with an element that starts at
+  // 0 (and is no longer the `:target` of the receipt's `#card-ID`). `scroll` does not bubble, so a
+  // capture on `main` remembers where the board was last seen, since the refresh reports after
+  // the old element is gone.
+  let scrolled;
+  main.addEventListener('scroll', ({target}) => {
+    if (target.matches?.('[data-board]')) scrolled = {left: target.scrollLeft, top: target.scrollTop};
+  }, {capture: true, passive: true});
+  // The address of a receipt ends at the card and the browser scrolls there while the page loads.
+  // The first refresh after that load shows the card again, unless the user has done anything
+  // before it: a later refresh never pulls them back.
+  let receiptCard = box?.childNodes.length ? new URL(location.href).searchParams.get('moved') : null;
+  for (const type of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
+    document.addEventListener(type, () => { receiptCard = null; }, {capture: true, passive: true, once: true});
+  }
+  main.addEventListener('noted:refreshed', () => {
+    const board = main.querySelector('[data-board]');
+    if (board && scrolled) { board.scrollLeft = scrolled.left; board.scrollTop = scrolled.top; }
+    const id = receiptInAddress() ? receiptCard : null;
+    receiptCard = null;
+    // After the refresh of core.js, which puts back the scroll of `main` when it has finished.
+    if (id) queueMicrotask(() => findCard(id)?.scrollIntoView({block: 'nearest', inline: 'nearest'}));
+  });
   main.addEventListener('toggle', ({target}) => {
     let section = target;
     if (!section.matches('[data-closed]')) {
@@ -286,6 +310,7 @@
       else if (owner?.matches('[data-column-menu]')) selector = `[data-column-menu="${CSS.escape(owner.dataset.columnMenu)}"]`;
       if (owner) fresh.querySelector(`${selector} [data-protect-open]`)?.replaceWith(control);
     }
+    scrolled = {left: current.scrollLeft, top: current.scrollTop};
     current.replaceWith(fresh);
     main.dispatchEvent(new Event('noted:refreshed'));
     if (!hadFocus) return;
