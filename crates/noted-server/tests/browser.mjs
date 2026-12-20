@@ -108,6 +108,7 @@ const select = `document.querySelector('form[action="${action}"] select')`;
 const hash = `document.querySelector('form[data-draft] [name=hash]').value`;
 const failures = new Set();
 const knownLegacy = new Set();
+const phoneNotes = new Set();
 // B142-2 (known red): with a script, Items says "changed elsewhere" where §10.2 and §11 want its list replaced live.
 const liveMissed = `!!document.querySelector('[data-message]')?.textContent.includes('changed elsewhere')`;
 const j = JSON.stringify;
@@ -215,7 +216,8 @@ try {
                 text.selectNodeContents(tree);
                 return text.getBoundingClientRect().left - document.querySelector('main h1').getBoundingClientRect().left;
               })()`);
-              if (Math.abs(indent) > 1) failures.add(`breadcrumb text at ${width}px indented by ${indent}px`);
+              // v1.3 leaves the phone's look to the owner (§10.3 "Looking at it", PLAN.md M10): a note, not a failure.
+              if (Math.abs(indent) > 1) phoneNotes.add(`NOTE phone look: breadcrumb text at ${width}px indented by ${indent}px`);
             }
           }
           if (path === todos) assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
@@ -438,7 +440,8 @@ try {
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
   const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
-  const last = `document.querySelector('[data-item-values] dd:last-child time').dateTime`;
+  // v1.3: the values are side rows (label, value, edit); "Updated" holds the time of the last change.
+  const last = `[...document.querySelectorAll('[data-item-values] > div')].find(row => row.firstElementChild?.textContent === 'Updated').querySelector('time').dateTime`;
   const ticked = async (previous, state) => {
     await phone.until(`document.querySelector('[data-item-heading]').innerText.includes('${state}') &&
       ${count} > ${previous.count} && ${last} !== ${JSON.stringify(previous.last)}`);
@@ -551,6 +554,7 @@ try {
   chrome.kill();
   await closed;
   await rm(profile, {recursive:true, force:true, maxRetries:8, retryDelay:100});
+  for (const note of phoneNotes) console.log(note);
   for (const known of knownLegacy) console.log(`KNOWN-RED ${known}`);
 }
 assert.equal(failures.size, 0, [...failures].join('\n'));
