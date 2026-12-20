@@ -909,7 +909,7 @@ archived plain 120x40
  │                                                                  │╭ Resources 2 ───────────────────────────────────╮
  │   Create the account with sacctmgr; see                          ││ › [archived locally] sacctmgr manual           │
  │   https://slurm.schedmd.com/sacctmgr.html.                       ││     └ archived copy                            │
- ╰──────────────────────────────────────────────────────────────────╯│   [not archived] https://example.org/hpc/onboa │
+ ╰──────────────────────────────────────────────────────────────────╯│   [not archived] https://example.org/hpc/onbo… │
                                                                      │     └ internal checklist, not archived         │
                                                                      ╰────────────────────────────────────────────────╯
                                                                      ╭ Children 1 ────────────────────────────────────╮
@@ -951,7 +951,7 @@ archived ascii 120x40
  |                                                                  |+ Resources 2 -----------------------------------+
  |   Create the account with sacctmgr; see                          || > [archived locally] sacctmgr manual           |
  |   https://slurm.schedmd.com/sacctmgr.html.                       ||     `- archived copy                           |
- +------------------------------------------------------------------+|   [not archived] https://example.org/hpc/onboa |
+ +------------------------------------------------------------------+|   [not archived] https://example.org/hpc/onbo~ |
                                                                      |     `- internal checklist, not archived        |
                                                                      +------------------------------------------------+
                                                                      + Children 1 ------------------------------------+
