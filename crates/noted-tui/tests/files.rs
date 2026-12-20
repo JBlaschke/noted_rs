@@ -522,15 +522,27 @@ fn store_described_file(
 #[test]
 fn the_copy_is_named_by_the_cleaned_stem_and_the_extension_of_the_type() {
     let mut scene = scene(&[], (160, 45), "");
-    for (stored, expected) in [
-        ("evil.command", "evil.pdf"),
-        ("../../etc/passwd", "passwd.pdf"),
-        ("..\\..\\run.terminal", "run.pdf"),
-        ("quarterly.report.webloc", "quarterly.report.pdf"),
-        ("", "file.pdf"),
+    for (stored, media, expected) in [
+        ("evil.command", "application/pdf", "evil.pdf"),
+        ("../../etc/passwd", "application/pdf", "passwd.pdf"),
+        ("..\\..\\run.terminal", "application/pdf", "run.pdf"),
+        // Every dot of the stem becomes `_`: the copy has one extension, the type's.
+        (
+            "quarterly.report.webloc",
+            "application/pdf",
+            "quarterly_report.pdf",
+        ),
+        ("x.command.gz", "application/gzip", "x_command.gz"),
+        ("payload.app.zip", "application/zip", "payload_app.zip"),
+        ("x.pdf.app", "application/pdf", "x_pdf.pdf"),
+        ("evil.desktop", "text/markdown", "evil.md"),
+        ("-rf", "application/pdf", "-rf.pdf"),
+        ("....", "application/pdf", "file.pdf"),
+        ("a\nb.pdf", "application/pdf", "a b.pdf"),
+        ("", "application/pdf", "file.pdf"),
     ] {
         let bytes = format!("%PDF-1.4 {stored}\n").into_bytes();
-        let blob = store_described_file(&scene, &bytes, "application/pdf", stored, "a document");
+        let blob = store_described_file(&scene, &bytes, media, stored, "a document");
         let (mut worker, launches) = jobs(&scene.store, None, None);
         let answer = run(
             &mut worker,
@@ -545,7 +557,10 @@ fn the_copy_is_named_by_the_cleaned_stem_and_the_extension_of_the_type() {
         );
         let launched = launches.lock().unwrap().clone();
         let copy = PathBuf::from(&launched[0].1[0]);
-        assert_eq!(copy.file_name().unwrap(), expected, "{stored}");
+        assert_eq!(copy.file_name().unwrap(), expected, "{stored:?}");
+        let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.matches('.').count(), 1, "{name}");
+        assert_eq!(launched[0].1.len(), 1, "one argument, no shell");
         assert!(
             copy.parent()
                 .unwrap()

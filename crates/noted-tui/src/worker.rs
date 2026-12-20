@@ -276,16 +276,17 @@ pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
     })
 }
 
-/// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name and the
-/// extension of the type, never the stored extension.
+/// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name with every
+/// `.` of it replaced by `_`, and the extension of the type: the copy has exactly one
+/// extension, so that no opener sees an inner one (`x.command.gz` is `x_command.gz`).
 pub fn copy_name(stored: Option<&str>, extension: &str) -> String {
     let cleaned = noted_core::ops::clean_file_name(stored.unwrap_or(""));
     let stem = match cleaned.rsplit_once('.') {
         Some((stem, _)) => stem,
         None => &cleaned,
     };
-    let stem = stem.trim_matches([' ', '.']);
-    let stem = if stem.is_empty() { "file" } else { stem };
+    let stem = stem.trim_matches([' ', '.']).replace('.', "_");
+    let stem = if stem.is_empty() { "file" } else { &stem };
     format!("{stem}.{extension}")
 }
 
