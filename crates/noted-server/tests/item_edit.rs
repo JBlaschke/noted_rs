@@ -1185,7 +1185,24 @@ async fn the_stage_text_and_resource_note_pages_have_no_details_column_and_keep_
         assert!(page.select("a[data-cancel]").exists());
         assert!(
             !page
-                .select("[aria-label=Details], .editor-details, .editor-bar, .editor-grid")
+                .select("[aria-label=Details], .editor-details")
+                .exists(),
+            "{path}"
+        );
+        // The editor page frame (WP-143): the bar above and a grid that holds editor fields only.
+        assert!(
+            page.select("main.page-content > form.item-editor.editor-page.card > div.editor-bar")
+                .exists(),
+            "{path}"
+        );
+        assert!(
+            page.select("form.item-editor > div.editor-grid > .editor-field")
+                .exists(),
+            "{path}"
+        );
+        assert!(
+            !page
+                .select("div.editor-grid > :not(.editor-field)")
                 .exists(),
             "{path}"
         );
