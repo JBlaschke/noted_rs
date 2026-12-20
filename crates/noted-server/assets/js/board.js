@@ -27,11 +27,11 @@
 
   // refusal:begin
   // What the toast says after the answer to a post: the script's own words as a string, or
-  // undefined when the toast that the page drew (if it drew one) is what to show. `answer` says
-  // whether the status is 200, whether the page carried a board and whether its toast has words;
-  // `text` is the page's text, which a 503 explains with. A 409 with a `conflict` is the one
-  // answer that the script words itself: the page's toast tells a user without a script to
-  // reload, but the board has been replaced already.
+  // undefined when the toast that the page drew (if it drew one) is what to show. The first
+  // argument is what came back: the status, whether it was a 200 (`ok`), whether the page carried
+  // a board and whether its toast has words; `text` is the page's text, which a 503 explains
+  // with. A 409 with a `conflict` is the one answer that the script words itself: the page's
+  // toast tells a user without a script to reload, but the board has been replaced already.
   function refusal({status, ok, board, note}, {failure, conflict}, text) {
     if (status === 409 && conflict && board) return `${failure} — ${conflict}`;
     if (note || ok) return undefined;
