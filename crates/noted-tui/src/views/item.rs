@@ -239,10 +239,12 @@ impl ItemState {
             if self.file().is_some() {
                 return &[
                     (Action::AttachFile, "attach"),
+                    (Action::AddStage, "add link"),
                     (Action::Rename, "title"),
                     (Action::OpenFile, "open"),
                     (Action::SetStatus, "save"),
                     (Action::OpenLink, "show"),
+                    (Action::Edit, "note"),
                     (Action::Delete, "remove"),
                     (Action::NextTab, "region"),
                 ];

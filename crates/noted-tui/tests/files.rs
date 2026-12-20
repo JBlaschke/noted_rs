@@ -1197,6 +1197,58 @@ fn offers_is_exactly_what_a_key_does_on_every_kind_of_file() {
 }
 
 #[test]
+fn the_footer_of_every_resource_row_lists_what_acts_there_and_nothing_else() {
+    let cases: [(&str, Scene, &[&str]); 2] = [
+        (
+            "file row",
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\tj"),
+            &[
+                "f attach",
+                "a add link",
+                "r title",
+                "O open",
+                "s save",
+                "o show",
+                "e note",
+                "d remove",
+            ],
+        ),
+        (
+            "link row",
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\t"),
+            &[
+                "a add", "f attach", "r edit", "d remove", "e note", "o open",
+            ],
+        ),
+    ];
+    for (name, scene, listed) in cases {
+        let frame = text(&scene);
+        let footer = frame
+            .lines()
+            .find(|line| line.contains("? help"))
+            .unwrap_or_else(|| panic!("{name}\n{frame}"));
+        let entries: Vec<&str> = footer.split(" · ").map(str::trim).collect();
+        for want in listed {
+            assert!(entries.contains(want), "{name}: {want}\n{footer}");
+        }
+        // Every key of the footer is one that `offers` accepts and Help lists.
+        let offered = available(&scene.state);
+        for entry in &entries {
+            let key = entry.split(' ').next().unwrap();
+            if matches!(key, ":" | "?" | "tab") {
+                continue;
+            }
+            assert!(
+                offered
+                    .iter()
+                    .any(|binding| binding.keys.split(' ').any(|k| k == key)),
+                "{name}: {entry} is in the footer but not offered\n{footer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn update_does_not_touch_the_file_system_for_f_o_or_s() {
     let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
     let before = documents(&scene.store);

@@ -46,7 +46,7 @@ resources 160x45 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 resources 160x45 plain
@@ -93,7 +93,7 @@ resources 160x45 plain
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 resources 160x45 ascii
@@ -140,7 +140,7 @@ resources 160x45 ascii
 
 
 
- f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ f attach | a add link | r title | O open | s save | o show | e note | d remove | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 resources 120x40 colour
@@ -182,7 +182,7 @@ resources 120x40 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 text row 160x45 colour
@@ -229,7 +229,7 @@ text row 160x45 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 text row 160x45 plain
@@ -276,7 +276,7 @@ text row 160x45 plain
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 text row 160x45 ascii
@@ -323,7 +323,7 @@ text row 160x45 ascii
 
 
 
- f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ f attach | a add link | r title | O open | s save | o show | e note | d remove | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 text row 120x40 colour
@@ -365,7 +365,7 @@ text row 120x40 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 path prompt 160x45 colour
@@ -1144,7 +1144,7 @@ pdf message 160x45 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                                                         ✓ PDF, 15 bytes: O opens it, s saves a copy
 
 pdf message 160x45 plain
@@ -1191,7 +1191,7 @@ pdf message 160x45 plain
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                                                         ✓ PDF, 15 bytes: O opens it, s saves a copy
 
 pdf message 160x45 ascii
@@ -1238,7 +1238,7 @@ pdf message 160x45 ascii
 
 
 
- f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ f attach | a add link | r title | O open | s save | o show | e note | d remove | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace                                                        ok PDF, 15 bytes: O opens it, s saves a copy
 
 pdf message 120x40 colour
@@ -1280,7 +1280,7 @@ pdf message 120x40 colour
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                 ✓ PDF, 15 bytes: O opens it, s saves a copy
 
 binary message 160x45 colour
@@ -1327,7 +1327,7 @@ binary message 160x45 colour
 
 
 
- f attach · r title · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
 
 binary message 160x45 plain
@@ -1374,7 +1374,7 @@ binary message 160x45 plain
 
 
 
- f attach · r title · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
 
 binary message 160x45 ascii
@@ -1421,7 +1421,7 @@ binary message 160x45 ascii
 
 
 
- f attach | r title | s save | o show | d remove | : commands | ? help
+ f attach | a add link | r title | s save | o show | e note | d remove | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace                                                                    ok File, 3 bytes: s saves a copy
 
 binary message 120x40 colour
@@ -1463,5 +1463,5 @@ binary message 120x40 colour
 
 
 
- f attach · r title · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace                             ✓ File, 3 bytes: s saves a copy
