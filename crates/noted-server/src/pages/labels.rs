@@ -398,7 +398,7 @@ async fn detail(
         name,
         html! {
             div.label-detail {
-            div.label-forms {
+            div.label-forms data-live="label" {
             p { (layout::label_pill(name, def, None)) " " (desc) @if column { " " span.badge { "Board column" } } }
             @if let Some(reason) = reason { p.errors role="alert" { (reason) } }
             @for action in ["save", "rename", "delete"].into_iter().filter(|action| exists || draft.is_some_and(|f| f.action == *action)) {
@@ -432,19 +432,17 @@ async fn detail(
                 a.btn.secondary href={"/board?tag=" (name)} { "Board" }
             }
             }
-            section.label-carriers aria-label="Items with this label" {
+            section.label-carriers aria-label="Items with this label" data-live="items" {
                 h2 { "Items (" (carried.matches) ")" }
-                div data-live="items" {
-                    p.items-count role="status" {
-                        (carried.matches) " of " (carried.total) " items"
-                        @if carried.truncated { " · first " (limits::MAX_ITEM_ROWS) "; Open in Items to narrow it further" }
-                    }
-                    @if carried.rows.is_empty() {
-                        p.msgbox { "No item carries this label" }
-                    } @else {
-                        div.tree-browser.card.items-list aria-label="Items" {
-                            (items::flat_rows(&index, user, &config, &path, layout::today(), &rows))
-                        }
+                p.items-count role="status" {
+                    (carried.matches) " of " (carried.total) " items"
+                    @if carried.truncated { " · first " (limits::MAX_ITEM_ROWS) "; Open in Items to narrow it further" }
+                }
+                @if carried.rows.is_empty() {
+                    p.msgbox { "No item carries this label" }
+                } @else {
+                    div.tree-browser.card.items-list aria-label="Items" {
+                        (items::flat_rows(&index, user, &config, &path, layout::today(), &rows))
                     }
                 }
             }

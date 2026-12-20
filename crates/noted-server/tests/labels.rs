@@ -635,17 +635,9 @@ async fn the_label_page_has_no_preview_pane_and_its_rows_are_plain_links() {
     ] {
         assert!(!label.select(hook).exists(), "{hook}");
     }
-    assert_eq!(label.select("main [data-live]").length(), 1);
-    assert_eq!(
-        label
-            .select("main [data-live]")
-            .attr("data-live")
-            .as_deref(),
-        Some("items")
-    );
     assert!(
         label
-            .select("[data-live] .tree-browser.items-list ol.items-flat")
+            .select("[data-live=items] .tree-browser.items-list ol.items-flat")
             .exists()
     );
     assert!(!label.select("script:not([src])").exists());
@@ -857,4 +849,53 @@ async fn a_list_longer_than_the_row_limit_is_cut_and_says_where_the_rest_is() {
     assert_eq!(titles.len(), noted_core::limits::MAX_ITEM_ROWS);
     assert_eq!(titles[0], "Note 00000");
     assert!(page.select("a[href='/items?label=crowd']").exists());
+}
+
+#[tokio::test]
+async fn everything_that_shows_stored_data_on_the_label_page_lies_in_a_named_live_region() {
+    let b = Browser::new().await;
+    ops::define_label(
+        &b.store,
+        "unused",
+        LabelDef::default(),
+        Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    for name in ["hpc", "slurm", "unused"] {
+        let page = b.get(&format!("/labels/{name}")).await;
+        let regions: Vec<String> = page
+            .select("main [data-live]")
+            .iter()
+            .map(|r| r.attr("data-live").unwrap().to_string())
+            .collect();
+        assert_eq!(regions, ["label", "items"], "{name}");
+        let detail = page.select("main .label-detail");
+        assert_eq!(detail.length(), 1, "{name}");
+        for child in detail.children().iter() {
+            assert!(child.has_attr("data-live"), "{name}: {}", child.html());
+        }
+        assert_eq!(
+            page.select("main > :not(.label-detail, h1)").length(),
+            0,
+            "{name}"
+        );
+        for inside in [
+            "[data-live=label] a.label, [data-live=label] span.label",
+            "[data-live=label] form[data-draft] input[name=description]",
+            "[data-live=label] nav.page-actions",
+            "[data-live=items] > h2",
+            "[data-live=items] > .items-count",
+        ] {
+            assert!(page.select(inside).exists(), "{name}: {inside}");
+        }
+        assert!(
+            !page.select(".label-carriers > div[data-live]").exists(),
+            "{name}"
+        );
+        assert_eq!(
+            page.select("[data-live=items] > h2").text().as_ref(),
+            page.select(".label-carriers > h2").text().as_ref()
+        );
+    }
 }
