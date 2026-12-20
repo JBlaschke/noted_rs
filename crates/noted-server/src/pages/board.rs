@@ -291,7 +291,7 @@ impl BoardPage<'_> {
                         aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
                     span.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
                 } @else { span.column-title { "Unsorted" } }
-                span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
+                span.column-count aria-label={(c.open.len()) (if c.open.len() == 1 { " open card" } else { " open cards" })} { (c.open.len()) }
             }
             @if let Some(menu) = menu { (menu) }
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }
@@ -368,7 +368,7 @@ impl BoardPage<'_> {
                 summary { "Place unsorted todos by their state…" }
                 form method="post" action="/board/init" {
                     (self.versions())
-                    p { (placeable) (if placeable == 1 { " todo goes" } else { " todos go" }) " to the column of its state" }
+                    p { (placeable) (if placeable == 1 { " todo goes to the column of its state" } else { " todos go to the column of their state" }) }
                     (layout::button_row(vec![html! { button { "Place" } }, self.cancel()]))
                 }
             }
@@ -462,12 +462,14 @@ impl BoardPage<'_> {
                 cut(&entry.title),
                 column.as_deref().unwrap_or("Unsorted")
             );
-            let undo = html! {
+            let from = query.from.as_deref().unwrap_or_default();
+            let back = from.is_empty() || self.config.board.columns.iter().any(|c| c == from);
+            let undo = back.then(|| html! {
                 form method="post" action={"/items/" (id) "/card"} {
-                    (self.card_fields(hash)) input type="hidden" name="column" value=(query.from.as_deref().unwrap_or_default());
+                    (self.card_fields(hash)) input type="hidden" name="column" value=(from);
                     input type="hidden" name="slot" value="rank"; input type="hidden" name="rank" value=(query.was.as_deref().unwrap_or_default()); button { "Undo" }
                 }
-            };
+            });
             return Some(Receipt::Moved { text, undo });
         }
         let title = entry.map_or_else(|| id.to_string(), |e| e.title.clone());
@@ -485,7 +487,7 @@ impl BoardPage<'_> {
                 (text, None)
             }
             (_, Some(e)) => (e.message.clone(), None),
-            (Some(Receipt::Moved { text, undo }), None) => (text, Some(undo)),
+            (Some(Receipt::Moved { text, undo }), None) => (text, undo),
             (Some(Receipt::Changed(text)), None) => (text, None),
             (None, None) => (String::new(), None),
         };
@@ -495,9 +497,28 @@ impl BoardPage<'_> {
     }
 }
 
+/// A refusal as one plain sentence: no file name and no form key.
+fn words(error: &OpError) -> String {
+    match error {
+        OpError::Store(StoreError::Stale { path, .. }) if *path == DocPath::config() => {
+            "the board's columns changed since this page was drawn; reload".to_owned()
+        }
+        OpError::Store(StoreError::Stale { .. }) => {
+            "a card changed since this page was drawn; reload".to_owned()
+        }
+        OpError::NotAColumn(name) if name.is_empty() => "choose a column".to_owned(),
+        OpError::Invalid(problems) => problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+        other => other.to_string(),
+    }
+}
+
 /// What the address of a move says about the card.
 enum Receipt {
-    Moved { text: String, undo: Html },
+    Moved { text: String, undo: Option<Html> },
     Changed(String),
 }
 
@@ -666,7 +687,7 @@ async fn refusal(
         query,
         Some(BoardError {
             status,
-            message: error.to_string(),
+            message: words(&error),
             columns,
         }),
     )
@@ -888,6 +909,15 @@ impl ColumnsForm {
                 return Ok(());
             }
             _ => return Err(invalid("action", "invalid column action")),
+        }
+        if columns.len() > noted_core::limits::MAX_BOARD_COLUMNS {
+            return Err(invalid(
+                "label",
+                &format!(
+                    "a board has at most {} columns",
+                    noted_core::limits::MAX_BOARD_COLUMNS
+                ),
+            ));
         }
         ops::set_columns(store, &columns, Expect::Hash(hash), actor)?;
         Ok(())

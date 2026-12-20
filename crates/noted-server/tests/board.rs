@@ -1082,6 +1082,135 @@ async fn a_stale_column_form_is_409_with_its_menu_open_and_the_typed_value() {
     assert!(!toast.select("form").exists(), "and has no Undo");
 }
 
+/// The refusal text of the page, as one line.
+fn said(page: &Document) -> String {
+    page.select("[data-move-message] [data-toast]")
+        .text()
+        .trim()
+        .to_string()
+}
+
+#[tokio::test]
+async fn refusals_are_plain_sentences_without_a_file_name_or_a_form_key() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let menu = |column: &str, action: &str| {
+        Form::read(
+            page.select(&format!("[data-column-menu={column}]")),
+            &format!("button[value={action}]"),
+        )
+    };
+    let mut first = menu("todo", "remove");
+    put(&mut first, "action", "left");
+    let mut last = menu("done", "remove");
+    put(&mut last, "action", "right");
+    let mut nameless = menu("done", "remove");
+    put(&mut nameless, "column", "");
+    let mut taken = menu("todo", "change");
+    put(&mut taken, "to", "done");
+    let mut change = menu("doing", "change");
+    put(&mut change, "to", "");
+    put(&mut change, "new", "queue");
+    let card = to(&page, CHAPTER, "blocked");
+    let mut more = Form::read(page.select("main"), "button[value=add]");
+    put(&mut more, "column", "");
+    put(&mut more, "new", "extra");
+
+    for (form, sentence) in [
+        (&first, "the column is already the first"),
+        (&last, "the column is already the last"),
+        (&nameless, "choose a column"),
+        (&taken, "done is already a column"),
+    ] {
+        assert_eq!(said(&refused(&b, form, 422).await), sentence);
+    }
+
+    let swapped: Vec<String> = ["doing", "todo", "blocked", "done"]
+        .map(String::from)
+        .into();
+    ops::set_columns(&b.store, &swapped, Expect::Any, "other").unwrap();
+    let columns_changed = "the board's columns changed since this page was drawn; reload";
+    assert_eq!(said(&refused(&b, &change, 409).await), columns_changed);
+    assert_eq!(said(&refused(&b, &card, 409).await), columns_changed);
+
+    let fresh = b.get("/board").await;
+    let card = to(&fresh, CHAPTER, "blocked");
+    external_move(&b.store, CHAPTER, "done", CardSlot::Top);
+    assert_eq!(
+        said(&refused(&b, &card, 409).await),
+        "a card changed since this page was drawn; reload"
+    );
+
+    let full = (0..limits::MAX_BOARD_COLUMNS)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>();
+    ops::set_columns(&b.store, &full, Expect::Any, "other").unwrap();
+    put(
+        &mut more,
+        "hash",
+        &ops::load_config(&b.store).unwrap().1.to_string(),
+    );
+    assert_eq!(
+        said(&refused(&b, &more, 422).await),
+        format!("a board has at most {} columns", limits::MAX_BOARD_COLUMNS)
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_whose_origin_column_is_gone_offers_no_undo() {
+    let b = initialized().await;
+    let form = to(&b.get("/board").await, CHAPTER, "blocked");
+    let response = b.post(&form, 303, false).await;
+    let url = response.headers()["location"].to_str().unwrap().to_owned();
+    fn toast(page: &Document) -> dom_query::Selection<'_> {
+        page.select("[data-move-message] [data-toast]")
+    }
+    let page = b.get(&url).await;
+    assert!(
+        toast(&page).select("form button").exists(),
+        "Undo while the column is there"
+    );
+    let without: Vec<String> = ["doing", "blocked", "done"].map(String::from).into();
+    ops::set_columns(&b.store, &without, Expect::Any, "other").unwrap();
+    let before = snapshot(&b.store);
+    let page = b.get(&url).await;
+    writes(&b.store, before, &[]);
+    assert!(
+        toast(&page).text().starts_with("Moved "),
+        "the receipt is still shown"
+    );
+    assert!(
+        !toast(&page).select("form").exists(),
+        "but its Undo would be refused"
+    );
+}
+
+#[tokio::test]
+async fn a_count_is_read_aloud_in_the_singular_and_the_plural() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let counts: Vec<_> = page
+        .select(".column-count")
+        .iter()
+        .map(|c| {
+            (
+                c.text().to_string(),
+                c.attr("aria-label").unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        counts.contains(&("1".into(), "1 open card".into())),
+        "{counts:?}"
+    );
+    for (count, said) in &counts {
+        assert_eq!(
+            said,
+            &format!("{count} open card{}", if count == "1" { "" } else { "s" })
+        );
+    }
+}
+
 #[tokio::test]
 async fn rename_shows_the_count_and_writes_each_document_once() {
     let b = initialized().await;
