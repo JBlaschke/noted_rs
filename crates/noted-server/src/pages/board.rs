@@ -236,7 +236,7 @@ impl BoardPage<'_> {
         html! { details.board-column open[!c.open.is_empty() || refused] {
             summary.column-head {
                 @if let Some(label) = &c.label {
-                    button.column-handle.quiet type="button" hidden data-column-handle=(label)
+                    button.column-handle.quiet type="button" hidden data-column-handle=(label) value=(label)
                         aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
                     span.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
                 } @else { span.column-title { "Unsorted" } }

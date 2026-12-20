@@ -1435,3 +1435,178 @@ console.log('ok');
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn each_column_handle_has_a_value_that_names_its_column() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let handles: Vec<(String, Option<String>)> = page
+        .select("[data-column-handle]")
+        .iter()
+        .map(|h| {
+            (
+                h.attr("data-column-handle").unwrap().to_string(),
+                h.attr("value").map(|v| v.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(handles.len(), 4);
+    for (label, value) in handles {
+        assert_eq!(
+            value.as_deref(),
+            Some(label.as_str()),
+            "core.js tells buttons apart by value and text, and every handle shows the same glyph"
+        );
+    }
+}
+
+/// Chromium over the DevTools pipe for the cells that need a real page. `run` takes an async
+/// function of `b` with `go`, `js`, `key`, `sleep` and `login`; the Rust side starts the server.
+const CHROMIUM: &str = r##"
+const {spawn} = require('child_process');
+const assert = require('assert');
+const [origin, profile] = process.argv.slice(1);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function run(body) {
+  const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+    '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
+    '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server', '--hide-scrollbars', 'about:blank',
+  ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
+  const closed = new Promise(r => chrome.once('close', r));
+  const pending = new Map();
+  let loaded, serial = 0, buffer = '';
+  chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+    const parts = (buffer + chunk).split('\0');
+    buffer = parts.pop();
+    for (const part of parts) {
+      const p = JSON.parse(part);
+      pending.get(p.id)?.(p);
+      if (p.method === 'Page.loadEventFired') loaded?.();
+    }
+  });
+  const call = (method, params = {}, sessionId) => new Promise((res, rej) => {
+    const id = ++serial;
+    const t = setTimeout(() => rej(Error('timeout ' + method)), 20000);
+    pending.set(id, p => { clearTimeout(t); pending.delete(id); p.error ? rej(Error(JSON.stringify(p.error))) : res(p.result); });
+    chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+  });
+  try {
+    const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+    const send = (m, p) => call(m, p, sessionId);
+    await send('Page.enable');
+    await send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+    const b = {
+      sleep,
+      async go(path) {
+        const ready = new Promise(r => { loaded = r; });
+        await send('Page.navigate', {url: new URL(path, origin).href});
+        await ready; loaded = null; await sleep(300);
+      },
+      async js(expression) {
+        const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+        if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+        return result.value;
+      },
+      async key(key) {
+        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', {type, key, code: key});
+      },
+      async login() {
+        await b.go('/login');
+        await b.js(`document.querySelector('[name=name]').value = 'browser';
+          document.querySelector('[name=password]').value = 'fake-test-password';
+          document.querySelector('button').click()`);
+        for (let i = 0; i < 50 && await b.js(`location.pathname === '/login'`); i++) await sleep(100);
+      },
+    };
+    await b.login();
+    await body(b);
+    console.log('ok');
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    chrome.kill();
+    await closed;
+  }
+}
+"##;
+
+/// Starts a server on a copy of `store-v12` and runs `body` (JavaScript, see [`CHROMIUM`]) in a
+/// browser against it; returns the store's directory for what the test reads from disk.
+async fn in_chromium(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+        dir.path(),
+    );
+    let server = noted_server::start(ServeConfig {
+        store: Store::open(dir.path()).unwrap(),
+        bind: "127.0.0.1:0".into(),
+        config: noted_server::ServerConfig {
+            users: vec![noted_server::config::UserEntry {
+                name: "browser".into(),
+                password_hash: noted_server::auth::hash_password("fake-test-password").unwrap(),
+            }],
+            ..Default::default()
+        },
+        allow_hosts: vec![],
+        open_browser: false,
+    })
+    .await
+    .unwrap();
+    let url = server.url();
+    let profile = tempfile::tempdir().unwrap();
+    let program = format!("{CHROMIUM}\nrun(async b => {{\n{body}\n}});");
+    let profile_dir = profile.path().to_path_buf();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg("-e")
+            .arg(program)
+            .arg(url)
+            .arg(profile_dir)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn the_arrow_keys_move_a_column_twice_and_the_focus_stays_on_its_handle() {
+    let dir = in_chromium(
+        r#"
+await b.go('/board');
+const order = () => b.js(`[...document.querySelectorAll('[data-board] [data-column-handle]')].map(h => h.dataset.columnHandle).join(' ')`);
+const focus = () => b.js(`document.activeElement?.dataset?.columnHandle ?? document.activeElement?.tagName`);
+assert.strictEqual(await order(), 'todo doing blocked done');
+await b.js(`document.querySelector('[data-column-handle=todo]').focus()`);
+assert.strictEqual(await focus(), 'todo');
+const seen = [];
+for (const expected of ['doing todo blocked done', 'doing blocked todo done']) {
+  await b.key('ArrowRight');
+  for (const ms of [300, 3000]) {
+    await b.sleep(ms);
+    seen.push([await order(), await focus()]);
+    assert.strictEqual(seen.at(-1)[0], expected, JSON.stringify(seen));
+    assert.strictEqual(seen.at(-1)[1], 'todo', 'the focus follows the moved column: ' + JSON.stringify(seen));
+  }
+}
+"#,
+    )
+    .await;
+    let config = fs::read_to_string(dir.path().join("noted.toml")).unwrap();
+    assert!(
+        config.contains(r#"columns = ["doing", "blocked", "todo", "done"]"#),
+        "{config}"
+    );
+}
