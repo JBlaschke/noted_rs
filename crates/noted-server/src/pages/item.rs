@@ -1730,19 +1730,32 @@ fn note_page(
         dashboard,
         status,
         html! {
-            section.card {
-                @if let Some(resource) = resource { h2 { (resource.title.as_ref().unwrap_or(&resource.url)) } }
-                @else { p { "The current item or resource is unavailable" } }
-                @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
-                form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
-                    (layout::csrf_field(user))
-                    @if let Some(version) = version { (layout::version_field(&version, None)) }
-                    @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
-                    (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
-                    div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }
-                        a.btn.secondary data-cancel href=(back) { "Cancel" } }
+            @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
+            @if status == StatusCode::CONFLICT && resource.is_some() {
+                section.card { h2 { "Current text" } pre { "\n" (field_text(note, false).0) } }
+            }
+            form.item-editor.editor-page.card data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
+                (layout::csrf_field(user))
+                @if let Some(version) = version { (layout::version_field(&version, None)) }
+                @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
+                div.editor-bar {
+                    div.editor-title {
+                        nav.breadcrumb aria-label="Breadcrumb" { a href="/items" { "Items" }
+                            @if let Some((item, _)) = snapshot { " " span aria-hidden="true" { "/" } " " a href={"/items/" (id)} { (&item.title) } }
+                            @if let Some(resource) = resource { " " span aria-hidden="true" { "/" } " " span aria-current="page" { (resource.title.as_ref().unwrap_or(&resource.url)) } }
+                        }
+                        @if resource.is_none() { span.page-muted { "The current item or resource is unavailable" } }
+                    }
+                    span.editor-unsaved role="status" hidden[rejected.is_none()] { "● unsaved" }
+                    div role="group" aria-label="Editor settings" {}
+                    (layout::button_row(vec![
+                        html! { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } } },
+                        html! { a.btn.secondary data-cancel href=(&back) { "Cancel" } },
+                    ]))
                 }
-                @if status == StatusCode::CONFLICT && resource.is_some() { h2 { "Current text" } pre { "\n" (field_text(note, false).0) } }
+                div.editor-grid {
+                    (layout::editor_field(&layout::EditorField { name: "text", value: &text, label: "Resource note", preview: true, item: Some(&id), rows: 8 }))
+                }
             }
         },
     )

@@ -71,7 +71,7 @@ async fn rejected(b: &Browser, form: &Form, status: u16) -> Document {
     doc
 }
 fn usage(doc: &Document, name: &str) -> String {
-    doc.select(&format!("li:has(.label[href='/labels/{name}'])"))
+    doc.select(&format!("tr:has(.label[href='/labels/{name}'])"))
         .text()
         .to_string()
 }

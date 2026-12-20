@@ -49,3 +49,35 @@
 .label-editor button { justify-self: start; }
 .workflow-editor fieldset { min-width: 0; }
 .workflow-editor textarea { width: 100%; }
+
+/* desktop */
+@media (min-width: 900px) {
+  .editor-bar .editor-title { display: flex; flex: 1 1 auto; align-items: center; gap: var(--s3); min-width: 0; overflow: hidden; white-space: nowrap; }
+  .editor-title .breadcrumb { flex: 0 1 auto; min-width: 0; }
+}
+
+@media (min-width: 900px) {
+  main.page-content:has(> .label-tools) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; align-items: center; column-gap: var(--s4); }
+  main.page-content:has(> .label-tools) > * { grid-column: 1 / -1; }
+  main.page-content:has(> .label-tools) > h1 { grid-column: 1; grid-row: 1; }
+  main.page-content:has(> .label-tools) > .label-tools { grid-column: 2; grid-row: 1; }
+  .label-tools .pop > summary { border: 1px solid var(--line); background: var(--card); font-weight: 600; }
+  .label-tools .pop-panel { inset-inline: auto 0; width: 20rem; max-width: 20rem; }
+  .label-tools .label-editor h2 { margin: 0; font-size: 1rem; }
+  .label-table .label-description { max-width: 28rem; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+  .label-table :is(th, td):last-child { text-align: end; }
+  .label-forms > .page-actions { margin-top: var(--s3); }
+  .label-table td .btn { min-height: 28px; padding-block: 0; }
+}
+
+@media (min-width: 1280px) {
+  .label-detail { display: grid; grid-template-columns: minmax(0, 40rem) minmax(0, 1fr); align-items: start; gap: var(--s5); }
+  .label-carriers h2 { margin-top: 0; }
+  .sync-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: var(--s4); }
+  .sync-conflicts .sync-detail { margin-top: 0; }
+  .sync-conflicts ul { padding: 0; list-style: none; }
+  .sync-conflicts li { padding-block: var(--s2); }
+  .sync-conflicts li + li { border-top: 1px solid var(--line); }
+  .sync-conflicts form { margin: 0; }
+  .sync-conflicts .button-row { align-items: flex-start; }
+}

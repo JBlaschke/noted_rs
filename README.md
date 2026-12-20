@@ -78,7 +78,7 @@ First seed the authoritative store. Choose one setup:
   ```
 
   Leave it running. Open `http://127.0.0.1:7890` on the same machine and check that **Book train**
-  is under **Not started** on the **Board**. That browser stands in for the phone.
+  is under **Unsorted** on the **Board**. That browser stands in for the phone.
 - **Real phone:** Follow [Run a server behind TLS](#run-a-server-behind-tls), which seeds the same
   example. Continue once the public HTTPS dashboard is reachable from your phone, you can sign
   in, and you have the laptop device token.
@@ -109,16 +109,17 @@ Open the terminal UI:
 noted tui
 ```
 
-Press `1` for Tree. Select **Trip planning**, expand it with `l` if necessary, and select
+Press `1` for Items. Select **Trip planning**, expand it with `l` if necessary, and select
 **Book train** using the arrow keys. Press `r`, replace the title with **Book night train**,
 and press Enter to save. The laptop now has the new title but the stage is still open.
 
-On the **online phone** (or the local browser in the rehearsal), find **Book train** under
-**Not started** on the **Board**. Press the card's **Done** button with the check mark to complete
-its sole stage. This saves directly to the server and moves the card to **Done**; on a narrow
-screen, tap that column's heading to open it. **Todos** defaults to **Open**, which leaves out
-completed todos. Choose the **Done** or **All** view there to find it again. The phone still sees
-the old title; the laptop still has its own rename and no stage change.
+On the **online phone** (or the local browser in the rehearsal), open **Items** and find **Book
+train** under **Trip planning**. Open it and tick its sole stage in **Stages**. This saves
+directly to the server; the item now shows **Done**. The **Open todos** preset
+leaves out completed todos, so choose **Done** or **All** there to find it again. On the
+**Board** the card stays in its column (**Unsorted**, in this store) and moves into that
+column's **Closed** part. The phone still sees the old title; the laptop still has its own
+rename and no stage change.
 
 ### 3. Reconnect and sync once on the laptop
 
@@ -159,19 +160,61 @@ or `@words` matching exactly one title. Quote references with spaces.
 
 Notes and todos can both contain child notes or todos. The tree rolls up the stages of
 non-cancelled todos in each subtree. Done and skipped stages count toward completion; a todo
-with all stages done or skipped is complete. The dashboard opens on **Board**, with cards in
-**Not started**, **In progress**, **Blocked** and **Done**. Press a card's stage button to mark
-that stage done; cards move as their stages change, without dragging. **Todos** lists todos across
-the tree, with **Open**, **Active**, **Blocked**, **Done**, **Cancelled** and **All** views. Narrow
-the list by **Tag**, **Workflow** or **Title** and use **Sort** to change its order. Open a title
-for its stage checklist, attributes, child and linked items. Use **Add child note** or **Add child
-todo** there to grow the tree. A due date is overdue if it is before today in the dashboard
-server's time zone, or in the laptop's time zone when you're using the TUI there.
+with all stages done or skipped is complete. A due date is overdue if it is before today in the
+dashboard server's time zone, or in the laptop's time zone when you're using the TUI there.
+
+### In the dashboard
+
+The dashboard has the tabs **Board**, **Items**, **Workflows** and **Labels**, and **Sync** in a
+store that has a remote. The search box in the header searches items.
+
+**Items** is one list of everything. It shows the tree by default and a flat list when you
+choose another **Sort**. Narrow it with **Search**, **Kind**, **State**, **Label** and **Due**, or
+with the presets **All**, **Open todos**, **Blocked**, **Overdue** and **Done**. A title opens in
+the preview beside the list; **Open** there shows the whole item, and **New note** and **New
+todo** create one. Old bookmarks to `/todos`, `/tree` and `/search` lead here.
+
+![The Items tab: the tree, the filter bar and the preview of one todo](docs/img/web-items.png)
+
+**Board** has one column per label (a new store gets **todo**, **doing**, **blocked** and
+**done**; `noted board init` sets them up in an older one) and an **Unsorted** column for todos
+that no column holds. A card sits
+in the column whose label it carries. Move a card with **Move to** on the card, or drag it when
+scripts are on; **Undo** takes the last move back, and `U` does the same from the keyboard. The
+**⋯** menu of a column renames, recolours, moves or removes it, and **+ Add column** adds one.
+
+![The Board tab with the columns todo, doing and blocked](docs/img/web-board.png)
+
+Open an item for its stages, attributes, child and linked items, resources and activity. **Edit**
+opens the editor: the Markdown body, its preview and the title, labels, due date and parent, in
+one form that you save once.
+
+![The editor page: body, preview and details](docs/img/web-editor.png)
 
 In the TUI, the header tells you where you are and the bottom row hints at the keys. Press `1`
-for Tree, `2` for Todos and `Enter` on a row to open the item. `Ctrl-P` opens a searchable palette
-of the current view's actions. Press `?` for the view's keys, or `F1` in Search, where `?` is part
-of the query.
+for Items, `2` for open todos by due date, `3` for Board, `4` for Workflows and `S` for Sync;
+`Enter` on a row opens the item. `/` filters the items, `Ctrl-P` or `:` opens a searchable
+palette of the current view's actions and `u` syncs now. In Items, `z` changes the sort order,
+`#` filters by label, `[` and `]` step through the states, `f` cycles the kind and `0` clears every
+filter. In Board, `h`/`l` choose a column, `H`/`L` move the card to the next column, `J`/`K`
+move it within its column, `m` picks a column, `U` undoes the move, and `N`, `f`, `r`, `C`, `D`
+add a column, change its label, rename the label, change its colour and remove it. Press `?` for
+the view's keys, or `F1` while the filter line has the keyboard (there `?` is part of the query);
+`q` quits.
+
+```
+ ╭ Items 9 ───────────────────────────────────────╮╭ Operations ──────────────────────────────────╮
+ │ / text  kind:todo  state:open  #label … 9 of 9 ││                                              │
+ │ › ▸ • Operations                     ▰▱▱▱▱ 2/9 ││                                              │
+ │     ⊘ Order spare disks              ▱▱▱▱▱ 0/2 ││                                              │
+ │     ○ Renew the TLS certificate      ▱▱▱▱▱ 0/1 ││                                              │
+ │     ● Retire the old scratch file s… ▰▰▰▰▰ 2/2 ││                                              │
+ │     ⊖ Order a replacement PSU        ▱▱▱▱▱ 0/1 ││                                              │
+ │     • Runbook: Slurm hpc reading               ││                                              │
+ ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────╯
+ a add · t todo · T child todo · e edit · : commands · ? help
+ noted  Cluster board  Items
+```
 
 Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
 the draft with this TOML and save:
@@ -200,8 +243,9 @@ Stage names are yours to choose; stage statuses are `not_started`, `in_progress`
 `done` and `skipped`. Todos copy their stages when created. Later workflow edits affect future
 todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
 
-In the TUI, `e` edits the item's Markdown body. `Ctrl-S` saves, `F2` toggles the Markdown preview,
-and `Esc` asks before leaving with unsaved edits. If the body changes elsewhere, your text stays
+In the TUI, `e` edits the item's Markdown body. `Ctrl-S` saves (with Vim keys on, which is the
+default, `:w` saves too), `F2` toggles the Markdown preview, and `Esc` asks before leaving with
+unsaved edits. If the body changes elsewhere, your text stays
 in the editor; `Ctrl-O` writes a private draft file and shows its path. Use `E` or `noted edit REF`
 to open the whole item file in `$VISUAL`, `$EDITOR` or `vi`. If a change elsewhere prevents the
 external editor's save, the error gives you the retained draft path, as with `noted workflow edit`.
@@ -223,6 +267,51 @@ to save the complete file to a new path. On a small terminal, press `m` when pro
 long error or draft recovery path. `Esc` closes the details, then closes the preview and returns
 to the same archive row. A laptop configured for lazy blobs needs a connection on the first
 open and can reopen the cached copy offline.
+
+### Links and files as resources
+
+An item's **Resources** hold links and files. In the dashboard they are cards on the item's page:
+
+![The Resources card of an item: a link and a file](docs/img/web-resources.png)
+
+* **Add link** takes an address, an optional title and, if you like, **Archive now**. A link's
+  buttons are **Open**, **Archive**, **Note**, **Edit** (address and title) and **Delete**.
+* **Attach file** takes a file of at most 64 MiB and an optional title; without one the card shows
+  the file's own name. A file's buttons are **Open** (in a new tab, for types the browser may
+  show), **Download**, **Note**, **Edit** (the title) and **Delete**. Each button works without
+  scripts, and a stale form keeps what you typed.
+* **Delete** asks first. Deleting a file resource removes the card only: the bytes stay in the
+  store's `blobs/`.
+
+On the command line, `noted attach` stores a file and `noted unlink` removes a link or a file;
+`noted show` prints each resource with the id that `unlink` takes:
+
+```sh
+noted attach '@Trip planning' ./tickets.pdf --title 'Train tickets'
+noted show '@Trip planning'
+noted unlink '@Trip planning' RESOURCE
+```
+
+In the TUI's Item view, the **Resources** panel takes these keys on the selected row:
+
+```
+ ╭ Resources 2 ───────────────────────────────────────────────────────────────────────────────────╮
+ │   [not archived] Sample account guide                                                          │
+ │     └ Read the sample guide.                                                                   │
+ │ › file  Account checklist  Text 78 bytes                                                       │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+ f attach · a add link · r title · O open · s save · o show · e note · : commands · ? help
+```
+
+| Key | What it does |
+| --- | --- |
+| `f` | Attach a file; it asks for the path. |
+| `a` | Add a link. |
+| `r` | Edit the selected link (address and title) or the title of the selected file. |
+| `d` | Remove the selected resource; it asks first, and a file's bytes stay in the store. |
+| `o` | Open a link, or show a file's contents in the terminal; `s` there saves them. |
+| `O` | Open the selected file in the system's viewer. |
+| `s` | Save a copy of the selected file; it asks for a new path. |
 
 ## Files in a store
 
@@ -323,7 +412,7 @@ the example in your proxy's configuration and reload the proxy. Keep the backend
 `127.0.0.1:7890`; the proxy should preserve the public `Host` and forward the whole site, including
 the sync and event endpoints. The phone and laptop connect to the HTTPS origin, never the backend
 port. Before cloning, open the public URL on the phone, sign in as `owner` and confirm that
-**Book train** appears under **Not started** on the **Board**. A running systemd unit by itself does
+**Book train** appears under **Unsorted** on the **Board**. A running systemd unit by itself does
 not verify TLS or login.
 
 ## Command reference
