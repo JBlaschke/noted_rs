@@ -993,6 +993,7 @@ const vimPanel = (i = 0) => `(${cmRoot(i)}?.querySelector('.cm-vim-panel')?.text
 const textareaOf = (i = 0) => `${qa('textarea[data-editor]')}[${i}]`;
 const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}[${i}]`;
 const switchBtn = (name, i = 0) => `[...${switchesOf(i)}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
+// Below 900 px the panes are "Write" and "Read" (v1.3, UI3-4; v1.2's "Preview" tab is "Read").
 const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
 const mounted = (i = 0) => `${cmContent(i)} != null`;
 // The editor shows its mode in a panel ("--NORMAL--", "--INSERT--"): wait until a mode is shown and two frames have drawn
@@ -1544,7 +1545,7 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await setPrefs(t, {rich: 'on', vim: 'off', preview: 'on'});
     await t.go(`/items/${T1}/stages/s20002/text`);
     await waitForEditor(t);
-    if (width < 900) await t.click(paneBtn('Preview'));
+    if (width < 900) await t.click(paneBtn('Read'));
     await t.until(`${q('[data-editor-preview]')}?.textContent.trim().length > 0 && !${q('[data-editor-preview]')}.hidden`, 'the preview shows the note');
     const bad = collect();
     const text = await t.js(`${q('[data-editor-preview]')}.textContent`);
@@ -1585,7 +1586,7 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await focusEditor(t); await t.selectAll();
     await t.type('Plain typed-marker-word');
     await eventually(() => previewPosts(t).slice(opened).some(r => new URLSearchParams(r.body ?? '').get('body')?.includes('typed-marker-word')), 'a request after typing');
-    if (width < 900) await t.click(paneBtn('Preview'));
+    if (width < 900) await t.click(paneBtn('Read'));
     await t.until(`${previewBox}.textContent.includes('typed-marker-word')`, 'the answer shows in the preview').catch(async e => { throw Error(`${e.message}: posts ${j(previewPosts(t).map(r => r.body?.slice(0, 200)))}; preview ${j((await previewText(t)).slice(0, 200))}; hidden ${await t.js(`${previewBox}.hidden`)}; problems ${j(t.problems)}`); });
     bad.ok(!(await t.js(`${previewBox}.hidden`)), 'the preview region is shown');
     bad.done();
@@ -1695,7 +1696,7 @@ for (const [rich, touch] of [['off', true], ['on', true], ['off', false]]) {
     const w = await t.js(fraction(writeSurface(0)));
     const bad = collect();
     bad.ok(w > 0.2 && w < 0.98, `the gesture scrolled the text to a useful position (${w.toFixed(3)})`);
-    await t.click(paneBtn('Preview'));
+    await t.click(paneBtn('Read'));
     await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
     await t.frames();
     const p = await t.js(fraction(previewBox));
@@ -1708,7 +1709,8 @@ for (const [rich, touch] of [['off', true], ['on', true], ['off', false]]) {
 await check('preview.plain-button-without-javascript', async () => {
   const t = await openTab({origin: origins.preview, width: 390, touch: true, script: false, label: 'plain preview'});
   await t.go(`/items/${N2}/edit`);
-  assert.equal(await t.js(`${q('form[data-draft]')}.querySelectorAll('[role=group]').length`), 0, 'no glue ran');
+  // v1.3: the editor page's bar holds an empty "Editor settings" group for the glue's switches; no glue fills it.
+  assert.equal(await t.js(`${q('form[data-draft]')}.querySelectorAll('[role=group][aria-label="Editor settings"] button, [role=group][aria-label="Editor pane"]').length`), 0, 'no glue ran');
   const hashBefore = await t.js(`${q('form[data-draft] input[name=hash]')}.value`);
   await t.click(textareaOf()); await t.selectAll(); await t.type('**Bold** and <script>alert(1)</script> *draft*');
   await t.submitted(() => t.click(`${qa('form[data-draft] button')}.find(b => b.value === 'preview')`), 'the Preview button', 200);
@@ -2860,7 +2862,7 @@ await check('preview.390px.touch.position-and-focus-after-a-delayed-mount', asyn
   const box = await t.rect(textareaOf());
   const range = await t.js(`${textareaOf()}.scrollHeight - ${textareaOf()}.clientHeight`);
   await t.scroll(box.x + box.w / 2, box.y + Math.min(box.h / 2, 120), Math.round(range * 0.6));
-  await t.click(paneBtn('Preview'));
+  await t.click(paneBtn('Read'));
   await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
   await t.frames();
   const active = `(() => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a ? a.tagName + ':' + (a.textContent ?? '').trim().slice(0, 20) : null; })()`;
