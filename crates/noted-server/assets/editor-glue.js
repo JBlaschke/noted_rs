@@ -298,12 +298,17 @@
     // Text edited before this script could listen to the textarea is seen as its value having moved.
     let typed = document.activeElement === text && text.value !== text.defaultValue;
     text.addEventListener('input', event => { if (event.isTrusted) typed = true; });
-    // From 900 px the editor fills its pane: the bundle caps its box at 70vh and draws a border
-    // and a padding of its own, which the pane already has.
-    const fill = new CSSStyleSheet();
-    fill.replaceSync('@media (min-width: 900px) { .cm-editor { height: 100%; max-height: none; min-height: 0;' +
-      ' border: 0; border-radius: 0 } .cm-editor .cm-scroller .cm-content { padding: 16px 0 }' +
-      ' .cm-editor .cm-scroller .cm-line { padding: 0 16px } }');
+    // On a page that has the editor frame (its bar holds the switches) the editor fills its pane
+    // from 900 px: the bundle caps its box at 70vh and draws a border and a padding of its own,
+    // which the pane already has. Elsewhere (the workflow form) there is no pane to fill, and the
+    // bundle's own box stays: at least the textarea's rows, growing with the text up to 70vh.
+    let fill = null;
+    if (bar) {
+      fill = new CSSStyleSheet();
+      fill.replaceSync('@media (min-width: 900px) { .cm-editor { height: 100%; max-height: none; min-height: 0;' +
+        ' border: 0; border-radius: 0 } .cm-editor .cm-scroller .cm-content { padding: 16px 0 }' +
+        ' .cm-editor .cm-scroller .cm-line { padding: 0 16px } }');
+    }
     async function configure(fromSwitch) {
       const current = ++generation;
       if (fromSwitch) typed = false;
@@ -324,7 +329,7 @@
         // Keys typed after the mount continue the text typed before it, not Vim commands.
         mount = api.mount(text, {vim, insert: inText && typed, onSave, onQuit});
         const root = text.nextElementSibling.shadowRoot;
-        if (root) root.adoptedStyleSheets = [...root.adoptedStyleSheets, fill];
+        if (root && fill) root.adoptedStyleSheets = [...root.adoptedStyleSheets, fill];
         trackEditor?.track(root);
         if (focus) mount.focus();
       } catch {
