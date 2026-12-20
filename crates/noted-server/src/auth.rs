@@ -304,10 +304,9 @@ async fn text_field(
 
 /// The most that the multipart reader takes from the body in one call (see [`Metered`]).
 ///
-/// It takes that much on every call, needed or not, and the first calls of a request (the token,
-/// each field) hand on a few bytes each, so when the file starts it has read ahead a dozen times
-/// this. It is small so that this stays well under `MAX_FORM_BYTES`, which bounds what the reader
-/// holds that it has not handed on.
+/// It takes that much on every call, needed or not, so what it has read ahead when a part starts
+/// is a few pieces of this size. It is small so that the read-ahead stays well under
+/// `MAX_FORM_BYTES`, the bound on what the reader holds that it has not handed on.
 const PACE_BYTES: usize = 32 * 1024;
 
 /// Why an upload was stopped by its [`Tally`].
@@ -319,11 +318,12 @@ enum Stop {
 
 /// What the multipart reader can hold of an upload, counted at the body.
 ///
-/// `pulled` is every byte that the body has handed to the reader and `delivered` every byte of
-/// a field or file piece that the reader has handed on, so the reader's buffer never holds more
-/// than `pulled - delivered`. In an upload that is the preamble, the header blocks and the
-/// boundaries, and what the reader has read ahead: the number does not fall when the reader
-/// reads ahead and gives out little, which a count that starts again with each part would.
+/// `pulled` is every byte that the body has handed to the reader and `delivered` every byte that
+/// the reader has handed on as a piece of a part's data (the token, a text field, the file). The
+/// difference is what is not data: the preamble, the header blocks and the boundaries, and the
+/// part of what the reader has read ahead that it has not handed on yet. The reader never holds
+/// more than that. It is counted over the whole request and not again for each part, so many
+/// parts that each give out little cannot add up to more than the bound.
 #[derive(Debug, Default)]
 struct Tally {
     pulled: AtomicU64,
