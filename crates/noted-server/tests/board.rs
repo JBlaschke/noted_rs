@@ -904,11 +904,14 @@ async fn board_columns_metadata_filters_and_options() {
             ("workflow", vec!["", "new-user-account", "simple"]),
         ] {
             let values = page
-                .select(&format!("select[name={name}] option"))
+                .select(&format!(
+                    "form.board-filters [data-pick={name}] input[type=radio][name={name}]"
+                ))
                 .iter()
                 .map(|o| o.attr("value").unwrap().to_string())
                 .collect::<Vec<_>>();
             assert_eq!(values, expected);
+            assert!(!page.select(&format!("select[name={name}]")).exists());
         }
     }
     let list = browser
@@ -1271,18 +1274,46 @@ async fn unsorted_has_no_handle_and_a_menu_that_only_places_and_an_empty_board_k
 }
 
 #[tokio::test]
-async fn the_filter_bar_is_a_get_form_with_the_v12_fields_and_autosubmit() {
+async fn the_filter_bar_is_a_get_form_with_the_v12_fields_and_two_pickers() {
     let b = initialized().await;
-    let page = b.get("/board?q=lovelace").await;
+    let page = b.get("/board?q=lovelace&tag=hpc").await;
     let form = page.select("form.board-filters[method=get][action='/board']");
     assert!(form.exists());
-    for name in ["tag", "workflow"] {
+    assert!(!form.select("select").exists(), "no select is left");
+    for (name, caption, choice) in [("tag", "Label", "hpc"), ("workflow", "Workflow", "")] {
+        let pop = form.select(&format!(
+            ".board-filter[data-protect-focus] > details[data-pop]:has([data-pick={name}])"
+        ));
+        assert_eq!(pop.length(), 1, "{name} is a picker in a pop-over");
+        assert!(!pop.is("[data-protect-open]"), "no form inside the panel");
+        let shown = if choice.is_empty() { "Any" } else { choice };
+        assert_eq!(
+            pop.select("summary").text().trim(),
+            format!("{caption}: {shown}")
+        );
+        let radios = pop.select("[data-pick] input[type=radio]");
+        assert!(radios.length() > 2, "{name}: Any and the values");
         assert!(
-            form.select(&format!("select[name={name}][data-autosubmit]"))
-                .exists(),
-            "{name}"
+            radios
+                .iter()
+                .all(|r| r.attr("name").as_deref() == Some(name))
+        );
+        let ticked: Vec<_> = radios
+            .iter()
+            .filter(|r| r.attr("checked").is_some())
+            .map(|r| r.attr("value").unwrap().to_string())
+            .collect();
+        assert_eq!(ticked, [choice], "{name}: one box is ticked, the choice");
+        assert_eq!(
+            radios.iter().next().unwrap().attr("value").as_deref(),
+            Some(""),
+            "{name}: Any comes first"
         );
     }
+    assert!(
+        form.select("[data-pick=tag] .label").exists(),
+        "a label is drawn as its pill"
+    );
     assert_eq!(
         form.select("input[name=q]").attr("value").as_deref(),
         Some("lovelace")
@@ -1662,6 +1693,34 @@ assert.strictEqual(await b.js(`document.querySelector('[data-toast]').childNodes
 const url = await b.js(`location.search + location.hash`);
 for (const key of ['moved', 'hash', 'from', 'was']) assert(!url.includes(key + '='), 'cleaned: ' + url);
 assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn a_choice_in_a_filter_picker_applies_at_once_and_a_live_refresh_leaves_the_open_picker() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const pop = `document.querySelector('[data-pick=tag]').closest('details')`;
+assert.strictEqual(await b.js(`${pop}.open`), false);
+await b.js(`${pop}.querySelector('summary').focus(); ${pop}.querySelector('summary').click()`);
+assert.strictEqual(await b.js(`${pop}.open`), true);
+await b.js(`window.noted.refresh()`);
+await b.sleep(500);
+assert.strictEqual(await b.js(`${pop}.open`), true, 'a live refresh leaves the open picker');
+await b.js(`document.querySelector('[data-pick=tag] input[value=hpc]').click()`);
+await until(`location.search.includes('tag=hpc')`, 'the choice is in the address');
+await until(`document.readyState === 'complete' && document.querySelector('[data-pick=tag] input[value=hpc]')?.checked`, 'the page shows the choice');
+assert.strictEqual(await b.js(`${pop}.querySelector('summary').textContent.trim()`), 'Label: hpc');
+assert.strictEqual(await b.js(`document.querySelector('[data-pick=workflow] input:checked').value`), '');
+assert.strictEqual(await b.js(`document.querySelectorAll('[data-board] [data-card]').length > 0`), true);
 "#,
     )
     .await;

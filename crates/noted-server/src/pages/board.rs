@@ -118,7 +118,7 @@ async fn render_board(
         (toast)
         div data-live="board-controls" {
             form.board-filters method="get" action="/board" {
-                (todos::filter_fields(&index, &filter))
+                (page.filter_fields(&filter))
                 @if let Some(parent) = parent { input type="hidden" name="parent" value=(parent.id); }
                 button { "Filter" }
                 @if let Some(parent) = parent {
@@ -214,6 +214,57 @@ impl BoardPage<'_> {
         html! {
             (layout::picker(field, &options, false, PickKind::Own { was: &[], new_field: None }))
             label.pick-new { "New label" input type="text" name="new" autocomplete="off" value=[new]; }
+        }
+    }
+
+    /// The Label and Workflow filters (pickers of one choice, posted as `tag` and `workflow`) and
+    /// the text field `q`. A pop-over that holds no form is no `data-protect-open`, so the wrapper
+    /// keeps a live refresh from closing it while the focus is in it.
+    fn filter_fields(&self, filter: &TodoFilter) -> Html {
+        let mut tags: BTreeSet<&String> = BTreeSet::new();
+        let mut workflows: BTreeSet<&String> = BTreeSet::new();
+        for todo_entry in self.index.entries() {
+            if let Some(todo) = &todo_entry.todo {
+                tags.extend(&todo_entry.tags);
+                workflows.extend(&todo.workflow);
+            }
+        }
+        tags.extend(&filter.tag);
+        workflows.extend(&filter.workflow);
+        let pick = |field: &str,
+                    caption: &str,
+                    values: BTreeSet<&String>,
+                    current: &Option<String>| {
+            let mut options = vec![PickOption {
+                value: "",
+                label: html! { "Any" },
+                picked: current.is_none(),
+            }];
+            options.extend(values.into_iter().map(|value| PickOption {
+                value,
+                label: if field == "tag" {
+                    layout::label_pill(value, self.config.labels.get(value), None)
+                } else {
+                    html! { (value) }
+                },
+                picked: current.as_ref() == Some(value),
+            }));
+            let summary = html! { (caption) ": " (current.as_deref().unwrap_or("Any")) };
+            let panel = layout::picker(
+                field,
+                &options,
+                false,
+                PickKind::Own {
+                    was: &[],
+                    new_field: None,
+                },
+            );
+            html! { div.board-filter data-protect-focus { (layout::pop(summary, panel, false)) } }
+        };
+        html! {
+            (pick("tag", "Label", tags, &filter.tag))
+            (pick("workflow", "Workflow", workflows, &filter.workflow))
+            label { "Title" input name="q" value=[filter.text.as_deref()]; }
         }
     }
 

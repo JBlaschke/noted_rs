@@ -4,9 +4,7 @@
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
-use noted_core::{
-    Entry, Index, ItemFilter, ItemSort, ItemState, TodoFilter, WorkState, config::StoreConfig,
-};
+use noted_core::{Entry, Index, ItemFilter, ItemSort, ItemState, WorkState, config::StoreConfig};
 use serde::Deserialize;
 
 use crate::app::AppState;
@@ -66,26 +64,6 @@ pub async fn list(
     // The filter drops what an address of Items would drop, and writes the canonical order.
     let filter = ItemFilter::from_query(&pairs.finish());
     Ok(super::tree::found(&format!("/items?{}", filter.to_query())))
-}
-
-pub(super) fn filter_fields(index: &Index, filter: &TodoFilter) -> Html {
-    let mut tags = std::collections::BTreeSet::new();
-    let mut workflows = std::collections::BTreeSet::new();
-    for entry in index.entries() {
-        if let Some(todo) = &entry.todo {
-            tags.extend(&entry.tags);
-            workflows.extend(&todo.workflow);
-        }
-    }
-    html! {
-        @for (name,label,options,selected) in [("tag","Label",tags,&filter.tag),("workflow","Workflow",workflows,&filter.workflow)] {
-            label { (label) select data-autosubmit name=(name) {
-                option value="" selected[selected.is_none()] { "Any" }
-                @for value in options { option value=(value) selected[selected.as_ref()==Some(value)] { (value) } }
-            } }
-        }
-        label { "Title" input name="q" value=[filter.text.as_deref()]; }
-    }
 }
 
 pub(super) fn summary(

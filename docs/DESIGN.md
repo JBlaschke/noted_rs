@@ -6369,8 +6369,13 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
 * **Board (D40, D41).**
   * **Filters.** One row: the Label filter (a picker, `tag`), the Workflow filter (a picker),
     the text field `q`, and a chip "In: TITLE ✕" while `parent` limits the board. It is a `GET
-    /board` form with the fields of v1.2 and a button without a script; with a script it
-    applies on change (`data-autosubmit`, kept). The row of pills of v1.1 and v1.2 is gone.
+    /board` form with the fields of v1.2 (`tag`, `workflow`, `q`, `parent`) and a button without a
+    script. Each picker is a pop-over (`layout::pop`, wrapped in `data-protect-focus` so that a
+    live refresh leaves it open while the focus is in it) whose panel is a `layout::picker` of
+    radios named `tag` or `workflow`, with "Any" (the value `""`) first and the summary "Label:
+    hpc" or "Label: Any". With a script a choice applies at once (`board.js` submits the form on
+    the change of such a radio: `layout::picker` gives its boxes no `data-autosubmit`, which
+    `core.js` reads from the changed control). The row of pills of v1.1 and v1.2 is gone.
   * **Columns.** Each column header holds, in this order, a drag handle (`data-column-handle`,
     for a column other than Unsorted), the label's pill, the number of open cards and a menu
     (`data-column-menu`, on the element that holds the menu and not on the pop-over inside it; the
@@ -8045,7 +8050,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * the Unsorted menu's "Place" posts `/board/init` as before; a board without columns keeps
     "Set up the board"; the Columns box, `details.board-settings` and its `data-protect-open`
     are gone;
-  * the filter bar is a `GET /board` form with the v1.2 fields and keeps `data-autosubmit`;
+  * the filter bar is a `GET /board` form with the v1.2 fields; the Label and Workflow filters
+    are pickers of one choice (radios named `tag` and `workflow`, "Any" first), no `<select>`;
+    with a script a choice applies at once (`board.js`);
   * `node --check board.js`; a `node` test of the drop target between headers finds the anchor.
 * **The item page** (WP-135; `noted-server/tests/{item_page,stages}.rs`):
   * each of State, Labels, Due and Parent is a form of its own with the item's `hash`; with a
