@@ -934,10 +934,9 @@ const KNOWN_RED = [
   [/^layout\.window-does-not-scroll\.(320|390)px\./, 'B142-5: below 900 px the .sr-only names of pop-over summaries (board column menus, item side rows) are placed against the page, so the window scrolls and the bottom bar rides up'],
   [/^flow\.move-to\.stale-drop-says-not-moved-and-changed-elsewhere$/, 'B142-6: a refused drop shows the server\'s refusal ("a card changed since this page was drawn; reload"), not "The card was not moved" with "it changed elsewhere" (§10.2 Board, drag)'],
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
-  [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
+  [/^editor\.box-keeps-the-textarea-rows\.workflow-form\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so on the workflow form, which is no editor page, a stage description shrinks to its text'],
   [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
   [/^board\.receipt-address-scrolls-to-the-card\./, 'B142-7: core.js refreshes on the first hello of the live events and replaces the board region, which drops its horizontal scroll to #card-ID (and the :target)'],
-  [/^items\.preview-pane-keeps-the-titles\.1280px\./, 'B142-8: items.css gives the flat row\'s fixed columns so much room beside the 26rem pane at 1280 px that the title shrinks to 0-23 px'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -3313,8 +3312,9 @@ for (const [width, touch] of scrollVariants) {
   });
 }
 
-// WP-142 (§10.3 "Look": at least as high as the textarea's box with its rows): outside the editor page, whose panes the
-// editor fills from 900 px, a mounted editor is as high as the textarea it replaces.
+// WP-142 (§10.3 "Look": at least as high as the textarea's box with its rows): a mounted editor is as high as the textarea
+// it replaces. On the workflow form it keeps the rows; the stage text page is the editor page's layout (§10.2 "Other
+// pages"), whose pane the editor fills from 900 px, which is higher still.
 for (const [page, path] of [['workflow-form', '/workflows/onboarding'], ['stage-text', `/items/${T1}/stages/s20001/text`]]) {
   for (const [width, touch] of [[1280, false], [390, true]]) {
     await check(`editor.box-keeps-the-textarea-rows.${page}.${width}px.${variant(touch)}`, async () => {
