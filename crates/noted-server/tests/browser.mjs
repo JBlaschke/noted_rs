@@ -1901,9 +1901,23 @@ for (const width of [1280, 768]) {
     bad.ok(start.includes(T3) && start.includes(T1), `the fixture has T1 and T3 in "doing": ${j(start)}`);
     const home = await columnOf(t, T2);
     const away = home === 'doing' ? 'blocked' : 'doing';
-    // Across columns: T2 to the end of another column; Undo puts it back; then the drop again.
-    await t.reveal(body(away));
-    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    // Across columns: T2 to the end of another column; Undo puts it back; then the drop again. Below 900 px the columns are
+    // stacked (§10.2 Board "Compact"): T2 is put at the top of the window, and when the end of the other column is still out of
+    // view the drop goes to the top of that column (a drop outside the window reaches no column).
+    const across = async () => {
+      await t.reveal(body(away));
+      const from = await cardPoint(t, T2);
+      if (width < 900) {
+        await t.js(`${card(T2)}.scrollIntoView({block: 'start', behavior: 'instant'})`);
+        await t.frames();
+        Object.assign(from, await t.js(`(() => { const r = ${card(T2)}.getBoundingClientRect(); return {x: r.x + 8, y: r.y + 8}; })()`));
+      }
+      let to = await endOf(t, away);
+      if (to.y > t.height - 8) to = await t.js(`(() => { const r = ${body(away)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + 4}; })()`);
+      assert.ok(to.y > 0 && to.y < t.height, `the column ${away} is in view for the drop (${j(to)})`);
+      await t.drag(from, to);
+    };
+    await across();
     await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away}`);
     bad.eq(await columnOf(t, T2), away, 'T2 after the drop');
     bad.eq(cardPosts(t).at(-1)?.path, `/items/${T2}/card`, 'the drop posts to the card form action');
@@ -1916,8 +1930,7 @@ for (const width of [1280, 768]) {
     bad.eq(await columnOf(t, T2), home, 'T2 after Undo');
     await boardTab(t);
     bad.eq(await columnOf(t, T2), home, 'T2 after Undo and a reload');
-    await t.reveal(body(away));
-    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    await across();
     await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away} again`);
     await boardTab(t);
     bad.eq(await columnOf(t, T2), away, 'T2 after the second drop and a reload');
