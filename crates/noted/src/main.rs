@@ -241,6 +241,8 @@ fn run(ctx: &Context, command: Option<Command>) -> anyhow::Result<()> {
         Command::Label(args) => cmd::label::label(ctx, &args),
         Command::Board(args) => cmd::board::board(ctx, &args),
         Command::Link(args) => cmd::items::link(ctx, &args),
+        Command::Attach(args) => cmd::items::attach(ctx, &args),
+        Command::Unlink(args) => cmd::items::unlink(ctx, &args),
         Command::Archive(args) => cmd::archive::archive(ctx, &args),
         Command::Workflow(args) => cmd::workflow::workflow(ctx, &args),
         Command::Doctor(args) => cmd::doctor::doctor(ctx, &args),

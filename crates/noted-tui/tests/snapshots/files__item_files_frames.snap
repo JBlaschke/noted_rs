@@ -1,0 +1,1467 @@
+---
+source: crates/noted-tui/tests/files.rs
+expression: out
+---
+resources 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+resources 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+resources 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+resources 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+text row 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │   file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │ › file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+text row 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │   file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │ › file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+text row 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            |   file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            | > file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+text row 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │   file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │ › file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+path prompt 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ path of the file to attach (~ is your home) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ~/Downloads/Budget 2028.pdf                                                                                                                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+path prompt 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ path of the file to attach (~ is your home) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ~/Downloads/Budget 2028.pdf                                                                                                                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+path prompt 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ + path of the file to attach (~ is your home) ---------------------------------------------------------------------------------------------------------------+
+ | > ~/Downloads/Budget 2028.pdf                                                                                                                              |
+ +-----------------------------------------------------------------------------------------------------------------------------------enter accept | esc cancel+
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+path prompt 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ path of the file to attach (~ is your home) ───────────────────────────────────────────────────────────────────────╮
+ │ › ~/Downloads/Budget 2028.pdf                                                                                      │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+title prompt 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ file title (empty: the file's name) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ›                                                                                                                                                          │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+title prompt 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ file title (empty: the file's name) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ ›                                                                                                                                                          │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+title prompt 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ + file title (empty: the file's name) -----------------------------------------------------------------------------------------------------------------------+
+ | >                                                                                                                                                          |
+ +-----------------------------------------------------------------------------------------------------------------------------------enter accept | esc cancel+
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+title prompt 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ file title (empty: the file's name) ───────────────────────────────────────────────────────────────────────────────╮
+ │ ›                                                                                                                  │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+save prompt 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ save a copy as (a new file) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ./Budget 2027.pdf                                                                                                                                        │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+save prompt 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ save a copy as (a new file) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ./Budget 2027.pdf                                                                                                                                        │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+save prompt 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ + save a copy as (a new file) -------------------------------------------------------------------------------------------------------------------------------+
+ | > ./Budget 2027.pdf                                                                                                                                        |
+ +-----------------------------------------------------------------------------------------------------------------------------------enter accept | esc cancel+
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+save prompt 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ save a copy as (a new file) ───────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ./Budget 2027.pdf                                                                                                │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+remove prompt 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ remove file Budget 2027.pdf? The file stays in the store. ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › [y] yes   [n/Enter] no                                                                                                                                   │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────y yes · enter/n no · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+remove prompt 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ remove file Budget 2027.pdf? The file stays in the store. ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ › [y] yes   [n/Enter] no                                                                                                                                   │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────y yes · enter/n no · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+remove prompt 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ + remove file Budget 2027.pdf? The file stays in the store. -------------------------------------------------------------------------------------------------+
+ | > [y] yes   [n/Enter] no                                                                                                                                   |
+ +-----------------------------------------------------------------------------------------------------------------------------y yes | enter/n no | esc cancel+
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+remove prompt 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭ remove file Budget 2027.pdf? The file stays in the store. ─────────────────────────────────────────────────────────╮
+ │ › [y] yes   [n/Enter] no                                                                                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────y yes · enter/n no · esc cancel╯
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+pdf message 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                         ✓ PDF, 15 bytes: O opens it, s saves a copy
+
+pdf message 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                         ✓ PDF, 15 bytes: O opens it, s saves a copy
+
+pdf message 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            | > file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach | r title | O open | s save | o show | d remove | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace                                                        ok PDF, 15 bytes: O opens it, s saves a copy
+
+pdf message 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                 ✓ PDF, 15 bytes: O opens it, s saves a copy
+
+binary message 160x45 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │   file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │ › file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
+
+binary message 160x45 plain
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │   file  Budget 2027.pdf  PDF 15 bytes                           │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │ › file  blob.bin  File 3 bytes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
+
+binary message 160x45 ascii
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
+ |   account                                                                               ||   [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            |   file  Budget 2027.pdf  PDF 15 bytes                           |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            | > file  blob.bin  File 3 bytes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach | r title | s save | o show | d remove | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace                                                                    ok File, 3 bytes: s saves a copy
+
+binary message 120x40 colour
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │   file  Budget 2027.pdf  PDF 15 bytes          │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │ › file  blob.bin  File 3 bytes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                             ✓ File, 3 bytes: s saves a copy

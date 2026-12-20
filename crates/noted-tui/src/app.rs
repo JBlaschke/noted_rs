@@ -137,6 +137,7 @@ pub struct State {
     fetches: usize,
     spinner: usize,
     pending_blob: Option<Hash>,
+    pending_file: Option<u64>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
@@ -320,6 +321,21 @@ pub struct ItemDetail {
     pub hash: Hash,
     /// The archive blobs of its resources whose bytes are in the local store.
     pub local_blobs: Vec<Hash>,
+    /// What the store holds of the file resources of the item, one entry for each.
+    pub files: Vec<FileState>,
+}
+
+/// What the local store holds of one file resource: its description and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileState {
+    /// The blob of the file.
+    pub blob: Hash,
+    /// The stored type and size, `None` while the description is missing or unreadable.
+    pub description: Option<(String, u64)>,
+    /// The name stored with the description, if it has one.
+    pub file_name: Option<String>,
+    /// Whether the bytes are in the local store.
+    pub here: bool,
 }
 
 /// The index used to present a tree action. Retain it when opening a prompt.
@@ -449,6 +465,17 @@ pub enum OpRequest {
         id: ItemId,
         /// The resource id.
         resource: String,
+        /// The hash the view last saw.
+        expect: Expect,
+    },
+    /// `ops::import_file`, then `ops::attach_file`; carried out by `Job::AttachFile`.
+    AttachFile {
+        /// The item.
+        id: ItemId,
+        /// The path as typed, untouched.
+        path: String,
+        /// The title; `None` names the resource by the file's name.
+        title: Option<String>,
         /// The hash the view last saw.
         expect: Expect,
     },
@@ -647,6 +674,9 @@ pub enum Effect {
     OpenUrl(String),
     /// Request a verified terminal preview. `update` assigns the worker request id.
     OpenBlob(Hash),
+    /// Open a file resource with the system's viewer. `update` assigns the request id and
+    /// emits `Job::OpenFile`.
+    OpenFile(Hash),
     /// Put text on the clipboard with OSC 52.
     Copy(String),
     /// Give work to the worker thread; answered with the message the [`Job`] names.
@@ -761,6 +791,14 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 Msg::ArchiveDone { .. } => state.fetches = state.fetches.saturating_sub(1),
                 Msg::BlobOpened { request, result } => {
                     state.fetches = state.fetches.saturating_sub(1);
+                    if state.pending_file == Some(*request) {
+                        state.pending_file = None;
+                        state.shared.message = Some(match result {
+                            Ok(text) => Message::info(text),
+                            Err(error) => Message::error(error),
+                        });
+                        return effects;
+                    }
                     if *request != state.open_request {
                         return effects;
                     }
@@ -789,7 +827,7 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 }
                 Msg::BlobSaved(result) => {
                     let mut outcome = match result {
-                        Ok(()) => Message::info("archive saved"),
+                        Ok(()) => Message::info("saved"),
                         Err(err) => Message::error(err),
                     };
                     if let Some(current) = &mut state.shared.message
@@ -889,6 +927,15 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 state.open_request = state.open_request.wrapping_add(1);
                 state.pending_blob = Some(hash);
                 work.push(Effect::Job(Job::OpenBlob {
+                    request: state.open_request,
+                    hash,
+                }));
+            }
+            Effect::OpenFile(hash) => {
+                state.fetches += 1;
+                state.open_request = state.open_request.wrapping_add(1);
+                state.pending_file = Some(state.open_request);
+                work.push(Effect::Job(Job::OpenFile {
                     request: state.open_request,
                     hash,
                 }));
@@ -1202,10 +1249,10 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         .filter(|r| r.auto_sync && !opts.no_auto_sync)
         .map(|r| r.interval);
     let (results_tx, results) = std::sync::mpsc::channel();
-    let worker = Worker::spawn(
-        Box::new(StoreJobs::new(store.clone(), &opts.actor)),
-        results_tx,
-    );
+    let jobs = StoreJobs::new(store.clone(), &opts.actor);
+    // The temporary copies of `O` go when the TUI exits, not when the worker thread is reaped.
+    let _copies = jobs.copies_guard();
+    let worker = Worker::spawn(Box::new(jobs), results_tx);
     let mut store_io = StoreIo::spawn({
         let store = store.clone();
         let actor = opts.actor.clone();
@@ -1672,10 +1719,25 @@ pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
                         .filter_map(|r| r.archive)
                         .filter(|h| store.has_blob(h))
                         .collect();
+                    let files = item
+                        .resources
+                        .iter()
+                        .filter_map(|r| r.file)
+                        .map(|blob| {
+                            let meta = store.blob_meta(&blob).ok().flatten();
+                            FileState {
+                                blob,
+                                description: meta.as_ref().map(|m| (m.media_type.clone(), m.size)),
+                                file_name: meta.and_then(|m| m.file_name),
+                                here: store.has_blob(&blob),
+                            }
+                        })
+                        .collect();
                     ItemDetail {
                         item,
                         hash,
                         local_blobs,
+                        files,
                     }
                 })
                 .map_err(|e| e.to_string());
@@ -1797,6 +1859,12 @@ fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpErr
         OpRequest::RenameLabel { from, to, config } => {
             ok.changes = ops::rename_label(store, from, to, config, actor)?;
             return Ok(ok);
+        }
+        // The path is read and the file hashed on the worker (`Job::AttachFile`), never here.
+        OpRequest::AttachFile { .. } => {
+            return Err(OpError::Store(noted_core::StoreError::Io(
+                io::Error::other("a file is attached by the worker"),
+            )));
         }
     };
     ok.changes.push(change);

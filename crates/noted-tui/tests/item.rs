@@ -2039,7 +2039,7 @@ fn a_stale_link_edit_says_changed_meanwhile_reloads_and_keeps_the_text() {
 }
 
 #[test]
-fn a_file_resource_offers_only_remove_and_note_and_asks_by_its_own_words() {
+fn a_file_resource_is_not_archived_and_asks_by_its_own_words() {
     use noted_tui::keymap::Action;
     let (mut state, store) = item_with_file((160, 45), "\t\tj");
     let id = id_of(&state, T1);
@@ -2047,11 +2047,13 @@ fn a_file_resource_offers_only_remove_and_note_and_asks_by_its_own_words() {
         .into_iter()
         .find(|r| r.file.is_some())
         .unwrap();
-    assert!(render_to_string(&state, 160, 45).contains("› [file] notes.txt"));
+    // WP-148: the row shows the kind, title, type and size (was `[file] notes.txt`).
+    assert!(render_to_string(&state, 160, 45).contains("› file  notes.txt  Text 11 bytes"));
     for (action, offered) in [
-        (Action::Rename, false),
+        (Action::Rename, true),
         (Action::Archive, false),
-        (Action::OpenLink, false),
+        (Action::OpenLink, true),
+        (Action::OpenFile, true),
         (Action::Delete, true),
         (Action::Edit, true),
         (Action::AddStage, true),

@@ -377,6 +377,8 @@ noted board init — Initialize the default board columns
 noted board columns — List or set the board columns
 noted board mv — Move a card to a column and position
 noted link — Add a link to an item
+noted attach — Attach a local file to an item as a resource
+noted unlink — Remove a link or a file from an item; the file's bytes stay in the store
 noted archive — Archive the links of an item into the store
 noted workflow — List, create and edit workflows
 noted workflow ls — List the workflows of the store

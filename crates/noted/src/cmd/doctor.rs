@@ -1,8 +1,11 @@
 //! `noted doctor`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{Context, cli};
 use noted_core::{
-    DocPath, Index,
+    BlobPolicy, DocPath, Hash, Index, Store, StoreError,
+    config::LocalConfig,
     graph::{self, Diagnostic},
     ops,
 };
@@ -22,6 +25,63 @@ fn describe(problem: Diagnostic) -> String {
     }
 }
 
+/// The file resources of the store as (item path, resource id, blob). Problems go to `problems`:
+/// a damaged or missing description and bytes that do not verify, none of which refuses a write
+/// (§4.7). The returned notes are missing bytes, which are expected under the lazy policy (then
+/// none) and are no failure otherwise.
+fn file_findings(
+    store: &Store,
+    files: &[(String, String, Hash)],
+    problems: &mut Vec<String>,
+) -> anyhow::Result<Vec<String>> {
+    // Every description that exists, readable or not; a damaged one is listed once here.
+    let mut described = BTreeSet::new();
+    for (path, _) in store.list()? {
+        let Some(blob) = path.blob_hash() else {
+            continue;
+        };
+        described.insert(blob);
+        match store.blob_meta(&blob) {
+            Ok(_) => {}
+            Err(StoreError::Invalid { path, reason }) => problems.push(format!(
+                "{path}: unreadable description of a file: {reason}; remove it and attach the file again"
+            )),
+            Err(error) => problems.push(format!("{path}: {error}")),
+        }
+    }
+    let lazy = LocalConfig::load(store.dir())
+        .ok()
+        .and_then(|local| local.remote)
+        .is_some_and(|remote| remote.blobs == BlobPolicy::Lazy);
+    let mut bytes = BTreeMap::new();
+    let mut notes = Vec::new();
+    for (path, rid, blob) in files {
+        if !described.contains(blob) {
+            problems.push(format!(
+                "{path}: resource {rid}: the file sha256:{blob} has no description"
+            ));
+        }
+        let state = bytes
+            .entry(*blob)
+            .or_insert_with(|| match store.open_blob(blob) {
+                Ok(Some(_)) => Ok(true),
+                Ok(None) => Ok(false),
+                Err(error) => Err(error.to_string()),
+            });
+        match state {
+            Ok(true) => {}
+            Ok(false) if lazy => {}
+            Ok(false) => notes.push(format!(
+                "{path}: resource {rid}: the bytes of file sha256:{blob} are not in this store"
+            )),
+            Err(error) => problems.push(format!(
+                "{path}: resource {rid}: file sha256:{blob}: {error}"
+            )),
+        }
+    }
+    Ok(notes)
+}
+
 /// `noted doctor [--fix]`: validates the store, rebuilds caches, reports lost items; fails when it found a problem.
 pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     let store = ctx.store()?;
@@ -37,6 +97,7 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     let index = Index::build(&store)?;
     let mut problems = Vec::new();
     let mut repairs = Vec::new();
+    let mut files = Vec::new();
     for u in index.unreadable() {
         problems.push(format!("{}: {}", u.path, u.error));
     }
@@ -75,6 +136,11 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
                 ));
             }
         }
+        for r in &item.resources {
+            if let Some(blob) = r.file {
+                files.push((path.to_string(), r.id.clone(), blob));
+            }
+        }
         if args.fix
             && problems.len() == before
             && !issues.is_empty()
@@ -93,6 +159,7 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
             problems.push(error.to_string());
         }
     }
+    let notes = file_findings(&store, &files, &mut problems)?;
     let inconsistent = store.inconsistent_docs()?;
     for (path, _) in &inconsistent {
         problems.push(format!("{path} needs schema 2 and noted.toml says 1"));
@@ -111,9 +178,15 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     }
     if args.json {
         crate::json(&problems)?;
+        for note in &notes {
+            eprintln!("note: {note}");
+        }
     } else {
         for p in &problems {
             println!("{p}");
+        }
+        for note in &notes {
+            println!("note: {note}");
         }
         if problems.is_empty() {
             println!("no problems found");
