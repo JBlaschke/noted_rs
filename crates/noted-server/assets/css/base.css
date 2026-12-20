@@ -141,7 +141,7 @@ pre { white-space: pre-wrap; }
 
 /* desktop */
 @media (min-width: 900px) {
-  :root { --gutter: 24px; }
+  :root { --gutter: 24px; --side-bleed: var(--s3); }
   h1 { font-size: 26px; margin-block-end: var(--s4); }
   h2 { font-size: 20px; }
   h3 { font-size: 17px; }
@@ -190,7 +190,7 @@ pre { white-space: pre-wrap; }
   [data-side] { position: sticky; inset-block-start: 0; align-self: start; max-height: calc(100dvh - var(--header-h) - 2 * var(--s5)); overflow: auto; }
   [data-side] .pop-panel { position: static; width: auto; min-width: 0; max-width: none; max-height: none; overflow: visible;
     margin-top: var(--s2); padding: 0; border: 0; background: none; box-shadow: none; }
-  [data-side] .pop[open] { padding: var(--s1) var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+  [data-side] .pop[open] { margin-inline: calc(-1 * var(--side-bleed)); padding: var(--s1) calc(var(--s2) - var(--side-bleed) / 3) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
   [data-side] .pop[open] > summary { background: transparent; }
   .side-value:last-child { grid-column: 1 / -1; }
   .side-edit:has(> .pop[open]) { grid-column: 1 / -1; }
@@ -207,7 +207,7 @@ pre { white-space: pre-wrap; }
   .rows :is(tr, li)[aria-selected=true] { background: var(--selected); }
 }
 @media (min-width: 1280px) {
-  :root { --gutter: 32px; --side: 340px; }
+  :root { --gutter: 32px; --side: 340px; --side-bleed: 0px; }
   @supports selector(::details-content) {
     .header-search .pop > summary, .header-search button { display: none; }
     .header-search .pop::details-content { content-visibility: visible; }
