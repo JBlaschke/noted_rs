@@ -757,11 +757,15 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   t.rect = async expression => t.js(`(() => { const el = ${expression}; if (!el) return null; const r = el.getBoundingClientRect();
     return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; })()`);
   t.reveal = async expression => {
+    // The reveal stands for the user scrolling the page's scroller; the window's own scroll is put back, as only a
+    // page that makes the document taller than the window has one (B142-5, `layout.window-does-not-scroll`).
     const ok = await t.js(`(() => { const el = ${expression}; if (!el) return false;
+      const doc = document.scrollingElement, top = doc.scrollTop, left = doc.scrollLeft;
       const r = el.getBoundingClientRect();
       if (r.top < 70 || r.bottom > innerHeight - 70) el.scrollIntoView({block: 'center', behavior: 'instant'});
       const h = el.getBoundingClientRect();
       if (h.left < 0 || h.right > innerWidth) el.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'instant'});
+      doc.scrollTo({top, left, behavior: 'instant'});
       return true; })()`);
     assert.ok(ok, `no element for ${expression.slice(0, 400)}`);
     await t.frames();
@@ -921,6 +925,8 @@ const failedNames = [];
 // (without " #i") and the one-line reason with the finding's id. A known red cell prints KNOWN-RED instead of FAIL, is
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
+  [/^sidebar\.(900|1100|1279)px\./, 'B142-4: from 900 to 1279 px the side rows\' pop-over panels open inline at the side column\'s width (235 px, 250 px with touch), under the 260 px of §10.3 "Pop-over"'],
+  [/^layout\.window-does-not-scroll\.(320|390)px\./, 'B142-5: below 900 px the .sr-only names of pop-over summaries (board column menus, item side rows) are placed against the page, so the window scrolls and the bottom bar rides up'],
   [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
   [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
 ];
@@ -1138,14 +1144,51 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       .map(el => el.tagName + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '') + ' ' + Math.round(el.getBoundingClientRect().right));
     return {page: document.documentElement.scrollWidth - innerWidth, main: main ? main.scrollWidth - main.clientWidth : 0, offenders};
   })()`;
-  async function openAllDisclosures(t) {
+  // Opens by click every closed, shown disclosure of `main` that is not a pop-over, inside `scope` (a pop-over's
+  // element, or all of `main`).
+  async function openAllDisclosures(t, scope = null) {
+    const inScope = scope === null ? 'true' : `${scope}.contains(el)`;
     for (let i = 0; i < 80; ++i) {
-      const idx = await t.js(`(() => { const s = ${qa('main details:not([open]) > summary')}.filter(el => el.checkVisibility());
+      const idx = await t.js(`(() => { const s = ${qa('main details:not([open]):not([data-pop]) > summary')}.filter(el => el.checkVisibility() && ${inScope});
         return s.length ? ${qa('main summary')}.indexOf(s[0]) : -1; })()`);
       if (idx < 0) return;
       await t.click(`((s => s.querySelector(':scope > strong') ?? s)(${qa('main summary')}[${idx}]))`, {left: true});
       await t.until(`${qa('main summary')}[${idx}].parentElement.open`, `a disclosure opened by click (${await t.page()}: ${await t.js(`${qa('main summary')}[${idx}].textContent.trim().slice(0, 40) + ' at ' + JSON.stringify(${qa('main summary')}[${idx}].getBoundingClientRect())`)})`);
     }
+  }
+  // v1.3 (§10.3 "Pop-over"): with a script one pop-over is open at a time, so each is opened by itself (with the
+  // disclosures inside it), `measure` runs, and Esc closes it again.
+  const popAt = i => `${qa('main details[data-pop]')}[${i}]`;
+  async function eachPop(t, measure) {
+    const count = await t.js(`${qa('main details[data-pop]')}.length`);
+    for (let i = 0; i < count; ++i) {
+      if (!await t.js(`${popAt(i)}.querySelector(':scope > summary').checkVisibility() && !${popAt(i)}.open`)) continue;
+      await t.click(`${popAt(i)}.querySelector(':scope > summary')`);
+      await t.until(`${popAt(i)}.open`, `pop-over ${i} opened by click (${await t.page()})`);
+      await openAllDisclosures(t, popAt(i));
+      await t.frames();
+      await measure(await t.js(`${popAt(i)}.querySelector(':scope > summary').textContent.trim().slice(0, 40)`), i);
+      await t.key('Escape');
+      await t.until(`!${popAt(i)}.open`, `pop-over ${i} closed by Esc (${await t.page()})`);
+    }
+  }
+  // §10.3 "Frame": the compact header and bottom bar are v1.2's: the body is as tall as the window and only `main`
+  // scrolls, so the window itself never scrolls and the bottom bar stays at its bottom edge.
+  for (const [width, touch] of [[320, true], [390, true], [1280, false]]) {
+    await check(`layout.window-does-not-scroll.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.layout, width, touch, label: 'window scroll'});
+      const bad = collect();
+      for (const page of [...plainPages, ...editorPages]) {
+        await t.go(page);
+        await t.frames();
+        const m = await t.js(`(() => { const d = document.scrollingElement; const tall = [...document.querySelectorAll('body *')]
+          .filter(el => el.getBoundingClientRect().bottom > innerHeight + 1 && ['absolute', 'fixed'].includes(getComputedStyle(el).position) && !document.querySelector('main')?.contains(el.offsetParent))
+          .slice(0, 3).map(el => el.tagName + ' ' + JSON.stringify(el.textContent.trim().slice(0, 30)) + ' to ' + Math.round(el.getBoundingClientRect().bottom));
+          return {range: d.scrollHeight - innerHeight, tall}; })()`);
+        bad.ok(m.range <= 0, `${page}: the window scrolls by ${m.range}px (${j(m.tall)})`);
+      }
+      bad.done();
+    });
   }
   for (const scheme of SCHEMES) for (const touch of [false, true]) for (const editor of ['off', 'on']) {
     await check(`layout.no-hscroll.320px.${scheme}.${variant(touch)}.editor-${editor}`, async () => {
@@ -1160,13 +1203,17 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
         await t.frames();
         const m = await t.js(measureOverflow);
         bad.ok(m.page <= 0 && m.main <= 0, `${page}: the page scrolls sideways (document +${m.page}px, main +${m.main}px; wide: ${j(m.offenders)})`);
+        await eachPop(t, async (name) => {
+          const o = await t.js(measureOverflow);
+          bad.ok(o.page <= 0 && o.main <= 0, `${page} with the pop-over "${name}" open: the page scrolls sideways (document +${o.page}px, main +${o.main}px; wide: ${j(o.offenders)})`);
+        });
       }
       bad.done();
     });
   }
 
   // ------------------------------------------------------------ the sidebar of the item page
-  const sidebar = `${q('main aside')}`;
+  const sidebar = `${q('main aside[data-side]')}`;
   const stackedFields = `(() => {
     const aside = ${sidebar}; const box = aside.getBoundingClientRect(), cs = getComputedStyle(aside);
     const inner = box.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth);
@@ -1174,37 +1221,64 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
     return {width: box.width, inner, fields, scroll: aside.scrollWidth - aside.clientWidth, left: box.left, right: box.right};
   })()`;
-  async function openSidebarControls(t) {
-    for (const name of ['Move', 'Add label', 'Delete']) {
-      const s = summaryOf(name);
-      await t.click(s);
-      await t.until(`${s}.parentElement.open`, `${name} opened by click`);
+  // v1.3 (§10.2 item page, §10.3 "Tokens" and "Pop-over"): the side column is `--side` wide (300 px, 340 from 1280, 360
+  // from 1920) and its values are edited in the side rows' pop-overs (State, Labels, Due, Parent), one open at a time.
+  // From 900 px a panel is 260 to 360 px wide, inside the window and at most 60 % of its height; in the compact layout
+  // it stays in the flow, inside the side column. Its fields stay inside it, one per row, and Esc closes it and gives
+  // the focus back to its summary. (v1.2's Move, Add label and Delete controls of the side column are gone.)
+  const sidePops = qa('main aside[data-side] details[data-pop]');
+  const panelFields = i => `(() => {
+    const pop = ${sidePops}[${i}]; const panel = pop.querySelector(':scope > :not(summary)'); const box = panel.getBoundingClientRect();
+    const fields = [...panel.querySelectorAll('input, select, textarea')].filter(el => el.checkVisibility() && !['hidden', 'checkbox', 'radio'].includes(el.type))
+      .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
+    const name = [...pop.querySelector(':scope > summary').childNodes].filter(n => !n.hasAttribute?.('aria-hidden')).map(n => n.textContent).join('').trim();
+    return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields};
+  })()`;
+  async function eachSidePop(t, measure) {
+    const count = await t.js(`${sidePops}.length`);
+    for (let i = 0; i < count; ++i) {
+      const summary = `${sidePops}[${i}].querySelector(':scope > summary')`;
+      await t.click(summary);
+      await t.until(`${sidePops}[${i}].open`, `side pop-over ${i} opened by click`);
+      await t.frames();
+      await measure(await t.js(panelFields(i)), i);
+      await t.key('Escape');
+      await t.until(`!${sidePops}[${i}].open`, `side pop-over ${i} closed by Esc`);
+      await t.until(`document.activeElement === ${summary}`, `the focus is back on side pop-over ${i}'s summary after Esc`);
     }
-    await t.frames();
+    return count;
   }
-  const expectedSidebar = w => (w >= 1200 ? 360 : w >= 900 ? 320 : null);
-  for (const width of [899, 900, 1100, 1199, 1200, 1280, 1600]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
-    if ((width !== 900 && width !== 1200) && (scheme === 'dark' || touch)) continue;
-    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.move-label-delete-open`, async () => {
+  const expectedSidebar = w => (w >= 1920 ? 360 : w >= 1280 ? 340 : w >= 900 ? 300 : null);
+  for (const width of [899, 900, 1100, 1279, 1280, 1600, 1920]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
+    if ((width !== 900 && width !== 1280) && (scheme === 'dark' || touch)) continue;
+    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`, async () => {
       const t = await openTab({origin: origins.layout, width, scheme, touch, label: 'sidebar'});
       await t.go(`/items/${T1}`);
-      await openSidebarControls(t);
       const m = await t.js(stackedFields);
       const bad = collect();
       const want = expectedSidebar(width);
-      if (want) bad.ok(Math.abs(m.width - want) <= 1, `the sidebar is ${m.width}px wide at ${width}px, expected ${want}px`);
-      else bad.ok(m.width > width * 0.6, `below 900px the attributes are stacked under the body; the box is ${m.width}px at ${width}px`);
-      bad.eq(m.fields.map(f => f.name), ['add', 'parent'], 'the visible fields with Move, Add label and Delete open: the label input and the parent select, in the page order');
-      for (const f of m.fields) {
-        bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px wide in a sidebar with ${Math.round(m.inner)}px of room (not stacked across the width)`);
-        bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} leaves the sidebar (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
-      }
-      const sorted = [...m.fields].sort((a, b) => a.y - b.y);
-      for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} share a row`);
-      bad.ok(m.scroll <= 0, `the sidebar scrolls sideways by ${m.scroll}px`);
-      const o = await t.js(measureOverflow);
-      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with the controls open`);
-      if (width === 1200 || width === 900) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      if (want) bad.ok(Math.abs(m.width - want) <= 1, `the side column is ${m.width}px wide at ${width}px, expected ${want}px`);
+      else bad.ok(m.width > width * 0.6, `below 900px the side column is stacked under the body; the box is ${m.width}px at ${width}px`);
+      bad.ok(m.scroll <= 0, `the side column scrolls sideways by ${m.scroll}px`);
+      const names = [];
+      const count = await eachSidePop(t, async (p) => {
+        names.push(p.name);
+        if (want) {
+          bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
+          bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
+          bad.ok(p.height <= 0.6 * t.height + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than 60 % of ${t.height}px`);
+        } else {
+          bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
+        }
+        for (const f of p.fields) bad.ok(f.x >= p.left - 1 && f.right <= p.right + 1, `field ${f.name} of "${p.name}" leaves its panel (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(p.left)}..${Math.round(p.right)})`);
+        const sorted = [...p.fields].sort((a, b) => a.y - b.y);
+        for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} of "${p.name}" share a row`);
+        const o = await t.js(measureOverflow);
+        bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with "${p.name}" open`);
+        if ((width === 1280 || width === 900) && /labels/i.test(p.name)) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      });
+      bad.eq(names, ['Change state', 'Edit labels', 'Change due date', 'Change parent'], 'the side rows that edit a value: State, Labels, Due and Parent, in the page order');
+      bad.ok(count === names.length, 'every side pop-over was measured');
       bad.done();
     });
   }
@@ -1212,16 +1286,19 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
     await check(`sidebar.shot-390px.${scheme}.touch`, async () => {
       const t = await openTab({origin: origins.layout, width: 390, scheme, touch: true, label: 'sidebar shot'});
       await t.go(`/items/${T1}`);
-      await openSidebarControls(t);
-      await t.js(`(${sidebar}).scrollIntoView({block: 'start', behavior: 'instant'})`);
-      await t.frames();
-      const bytes = await t.shot(`sidebar-390-${scheme}`);
       const m = await t.js(stackedFields);
-      const o = await t.js(measureOverflow);
       const bad = collect();
-      bad.ok(bytes > 2000, `the 390px shot of the open sidebar is empty (${bytes} bytes)`);
-      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px at 390px with the sidebar controls open`);
-      for (const f of m.fields) bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px of ${Math.round(m.inner)}px at 390px`);
+      await eachSidePop(t, async (p) => {
+        const o = await t.js(measureOverflow);
+        bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px at 390px with "${p.name}" open`);
+        for (const f of p.fields) bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} of "${p.name}" leaves the side column at 390px`);
+        if (/labels/i.test(p.name)) {
+          await t.js(`(${sidebar}).scrollIntoView({block: 'start', behavior: 'instant'})`);
+          await t.frames();
+          const bytes = await t.shot(`sidebar-390-${scheme}`);
+          bad.ok(bytes > 2000, `the 390px shot of the open Labels pop-over is empty (${bytes} bytes)`);
+        }
+      });
       bad.done();
     });
   }
