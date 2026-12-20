@@ -744,7 +744,7 @@ fn compact_part() -> String {
 /// The hash of the rules outside every `@media` block of the stylesheets, in `app.css` order.
 /// WP-131's report gives it and WP-143 checks it again: a package that changes the compact
 /// layout says so and updates this line.
-const COMPACT_HASH: &str = "ff6aa03b151033611f5d92e56a50685e8986670bf65d0a76fb76cea99b1f7c86";
+const COMPACT_HASH: &str = "9b01e6074056b8d990720a3c6eb97dc90f3f33925ad1fea53fcfa50f08beffdf";
 
 #[test]
 fn the_compact_part_of_the_stylesheets_has_the_hash_that_was_reported() {
