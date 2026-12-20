@@ -1109,3 +1109,336 @@ async fn with_every_upload_slot_held_the_next_is_503_and_the_held_ones_finish() 
     let body = standard(&shown.csrf, &shown.hash, "", "third.txt", b"third\n");
     assert_eq!(send(&b, signed(&b, THIRD), body).await.status(), 303);
 }
+
+/// What one frame of a generated body holds: the bound is checked against what the server asked for,
+/// and the server may have taken one frame more than the bound before it could count it.
+const FRAME: usize = 64 << 10;
+
+/// A body of `lead`, then frames of one letter up to `total` bytes in all, made one frame at a time
+/// from one shared buffer. `taken` counts every byte that the server asked of it.
+fn flood(lead: Vec<u8>, total: u64, taken: Arc<AtomicU64>) -> Body {
+    let frame = Bytes::from(vec![b'a'; FRAME]);
+    let mut left = total.saturating_sub(lead.len() as u64);
+    let mut lead = Some(Bytes::from(lead)).filter(|lead| !lead.is_empty());
+    let frames = std::iter::from_fn(move || {
+        if let Some(lead) = lead.take() {
+            taken.fetch_add(lead.len() as u64, Ordering::SeqCst);
+            return Some(lead);
+        }
+        if left == 0 {
+            return None;
+        }
+        let take = left.min(FRAME as u64);
+        left -= take;
+        taken.fetch_add(take, Ordering::SeqCst);
+        Some(frame.slice(..take as usize))
+    });
+    Body::from_stream(futures_util::stream::iter(frames.map(Ok::<_, Infallible>)))
+}
+
+/// Sends `lead` and then letters up to the size of the largest file: a body that never gives the
+/// server a part to read. The request must be refused as soon as more than `MAX_FORM_BYTES` have
+/// come without one, and the server must not read on, write anything or hold anything.
+async fn flooded(b: &Browser, label: &str, lead: Vec<u8>) {
+    let dir = b.store.dir().to_path_buf();
+    let before = snapshot(&dir);
+    let problems_before = problems(&b.store);
+    let taken = Arc::new(AtomicU64::new(0));
+    let body = flood(lead.clone(), limits::MAX_BLOB_BYTES, taken.clone());
+    let response = send(b, signed(b, OPERATIONS), body).await;
+    let taken = taken.load(Ordering::SeqCst);
+    let allowed = limits::MAX_FORM_BYTES + FRAME as u64 + lead.len() as u64;
+    assert!(
+        taken <= allowed,
+        "{label}: the server asked for {taken} bytes; the bound plus a frame is {allowed}"
+    );
+    assert!(
+        taken > limits::MAX_FORM_BYTES,
+        "{label}: refused after {taken} bytes, before the bound was passed"
+    );
+    assert_eq!(response.status(), 413, "{label}");
+    let text = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(&text[..], b"too much data before the next part", "{label}");
+    settled(&dir).await;
+    assert_eq!(
+        changed(&before, &snapshot(&dir)),
+        BTreeSet::new(),
+        "{label}"
+    );
+    assert!(temp_files(&dir).is_empty(), "{label}");
+    assert_eq!(problems(&b.store), problems_before, "{label}");
+}
+
+/// The head of a part that never ends its header block.
+fn open_head(name_and_more: &str) -> Vec<u8> {
+    format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name_and_more}").into_bytes()
+}
+
+async fn then_a_normal_upload_works(b: &Browser, shown: &Shown) {
+    let body = standard(
+        &shown.csrf,
+        &shown.hash,
+        "",
+        "next.txt",
+        b"the next request\n",
+    );
+    assert_eq!(send(b, signed(b, OPERATIONS), body).await.status(), 303);
+}
+
+#[tokio::test]
+async fn a_preamble_over_the_bound_is_413_when_the_bound_is_passed_not_when_the_body_ends() {
+    let b = Browser::new("store-v12", true).await;
+    let shown = form_of(&b, OPERATIONS).await;
+    flooded(&b, "a preamble with no boundary", Vec::new()).await;
+    flooded(
+        &b,
+        "a preamble that starts as text",
+        b"This is a multipart message.\r\n".to_vec(),
+    )
+    .await;
+    then_a_normal_upload_works(&b, &shown).await;
+}
+
+#[tokio::test]
+async fn a_header_block_over_the_bound_in_the_first_part_is_413_when_the_bound_is_passed() {
+    let b = Browser::new("store-v12", true).await;
+    let shown = form_of(&b, OPERATIONS).await;
+    flooded(
+        &b,
+        "a header line that does not end",
+        [open_head("csrf\"\r\nX-Pad: ")].concat(),
+    )
+    .await;
+    flooded(&b, "a name that does not end", [open_head("")].concat()).await;
+    flooded(
+        &b,
+        "a preamble and then a header line that does not end",
+        [b"preamble\r\n".to_vec(), open_head("csrf\"\r\nX-Pad: ")].concat(),
+    )
+    .await;
+    then_a_normal_upload_works(&b, &shown).await;
+}
+
+#[tokio::test]
+async fn a_header_block_over_the_bound_in_a_part_after_csrf_is_413_when_the_bound_is_passed() {
+    let b = Browser::new("store-v12", true).await;
+    let shown = form_of(&b, OPERATIONS).await;
+    let csrf = text_part("csrf", &shown.csrf);
+    let hash = text_part("hash", &shown.hash);
+    flooded(
+        &b,
+        "the hash part: a header line that does not end",
+        [csrf.clone(), open_head("hash\"\r\nX-Pad: ")].concat(),
+    )
+    .await;
+    flooded(
+        &b,
+        "the title part: a name that does not end",
+        [csrf.clone(), hash.clone(), open_head("")].concat(),
+    )
+    .await;
+    flooded(
+        &b,
+        "the file part: a file name that does not end",
+        [csrf.clone(), hash.clone(), open_head("file\"; filename=\"")].concat(),
+    )
+    .await;
+    flooded(
+        &b,
+        "a part of another name: a header line that does not end",
+        [
+            csrf.clone(),
+            hash.clone(),
+            open_head("revision-x\"\r\nX-Pad: "),
+        ]
+        .concat(),
+    )
+    .await;
+    then_a_normal_upload_works(&b, &shown).await;
+}
+
+/// A form whose preamble and header blocks are long but each under the bound.
+fn padded_form(shown: &Shown, data: &[u8]) -> Vec<u8> {
+    let pad = "a".repeat(400 << 10);
+    let part = |name: &str, extra: &str, value: &[u8]| {
+        [
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"{extra}\r\nX-Pad: {pad}\r\n\r\n"
+            )
+            .into_bytes(),
+            value.to_vec(),
+            b"\r\n".to_vec(),
+        ]
+        .concat()
+    };
+    [
+        format!("{}\r\n", "p".repeat(500 << 10)).into_bytes(),
+        text_part("csrf", &shown.csrf),
+        part("hash", "", shown.hash.as_bytes()),
+        part("title", "", b"Padded title"),
+        part("file", "; filename=\"padded.bin\"", data),
+        closing(),
+    ]
+    .concat()
+}
+
+/// The same bytes as frames of `size` bytes.
+fn in_frames(bytes: Vec<u8>, size: usize) -> Body {
+    let frames: Vec<_> = bytes
+        .chunks(size)
+        .map(|c| Ok::<_, Infallible>(Bytes::copy_from_slice(c)))
+        .collect();
+    Body::from_stream(futures_util::stream::iter(frames))
+}
+
+#[tokio::test]
+async fn a_long_preamble_and_long_header_blocks_below_the_bound_are_accepted() {
+    let b = Browser::new("store-v12", true).await;
+    let dir = b.store.dir().to_path_buf();
+    let data = vec![b'd'; 4 << 20];
+    // The bound is on what comes between parts, not on a frame or on a file: the padded form is
+    // sent as one frame and as frames of a thousand bytes, and a file longer than the bound
+    // comes in one frame.
+    for label in [
+        "one frame",
+        "frames of 1000 bytes",
+        "a frame longer than the bound",
+    ] {
+        let shown = form_of(&b, OPERATIONS).await;
+        let body = match label {
+            "one frame" => Body::from(padded_form(&shown, &data)),
+            "frames of 1000 bytes" => in_frames(padded_form(&shown, &data), 1000),
+            _ => Body::from(standard(
+                &shown.csrf,
+                &shown.hash,
+                "Plain",
+                "plain.bin",
+                &data,
+            )),
+        };
+        let response = send(&b, signed(&b, OPERATIONS), body).await;
+        assert_eq!(response.status(), 303, "{label}");
+    }
+    settled(&dir).await;
+    let (item, _) = ops::load_item(&b.store, &item_id(OPERATIONS)).unwrap();
+    let files: Vec<_> = item.resources.iter().filter_map(|r| r.file).collect();
+    assert_eq!(
+        files,
+        vec![Hash::of(&data); 3],
+        "the stored bytes are the sent ones"
+    );
+}
+
+#[tokio::test]
+async fn a_text_field_over_the_form_bound_is_a_bare_413_and_writes_nothing() {
+    let b = Browser::new("store-v12", true).await;
+    let dir = b.store.dir().to_path_buf();
+    let shown = form_of(&b, OPERATIONS).await;
+    let before = snapshot(&dir);
+    let problems_before = problems(&b.store);
+    let big = "t".repeat(limits::MAX_FORM_BYTES as usize + 1);
+    let file = file_part("small.txt", b"small\n");
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "title",
+            [
+                text_part("csrf", &shown.csrf),
+                text_part("hash", &shown.hash),
+                text_part("title", &big),
+                file.clone(),
+                closing(),
+            ]
+            .concat(),
+        ),
+        (
+            "hash",
+            [
+                text_part("csrf", &shown.csrf),
+                text_part("hash", &big),
+                file.clone(),
+                closing(),
+            ]
+            .concat(),
+        ),
+        (
+            "a part of another name",
+            [
+                text_part("csrf", &shown.csrf),
+                text_part("hash", &shown.hash),
+                text_part("note", &big),
+                file.clone(),
+                closing(),
+            ]
+            .concat(),
+        ),
+    ];
+    for (label, body) in cases {
+        let response = send(&b, signed(&b, OPERATIONS), body).await;
+        assert_eq!(response.status(), 413, "{label}");
+        let text = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            &text[..],
+            b"a field is too large",
+            "{label}: a short text, not the page"
+        );
+        settled(&dir).await;
+        assert_eq!(
+            changed(&before, &snapshot(&dir)),
+            BTreeSet::new(),
+            "{label}"
+        );
+        assert_eq!(problems(&b.store), problems_before, "{label}");
+    }
+    then_a_normal_upload_works(&b, &shown).await;
+}
+
+#[tokio::test]
+async fn every_other_post_route_keeps_its_1_mib_limit() {
+    let b = Browser::new("store-v12", true).await;
+    let shown = form_of(&b, OPERATIONS).await;
+    let pad = "a".repeat(limits::MAX_FORM_BYTES as usize);
+    let body = format!("csrf={}&pad={pad}", shown.csrf);
+    let item = format!("/items/{OPERATIONS}");
+    let routes = [
+        "/login".to_owned(),
+        "/logout".to_owned(),
+        "/items".to_owned(),
+        item.clone(),
+        format!("{item}/advance"),
+        format!("{item}/move"),
+        format!("{item}/delete"),
+        format!("{item}/resources"),
+        format!("{item}/resources/ref001"),
+        format!("{item}/resources/ref001/delete"),
+        format!("{item}/resources/ref001/archive"),
+        format!("{item}/resources/ref001/note"),
+        format!("{item}/stages"),
+        format!("{item}/stages/s20001"),
+        format!("{item}/state"),
+        format!("{item}/card"),
+        format!("{item}/labels"),
+        "/board/init".to_owned(),
+        "/board/columns".to_owned(),
+        "/labels".to_owned(),
+        "/labels/fake".to_owned(),
+        "/preview".to_owned(),
+        "/workflows/fake".to_owned(),
+        "/workflows/fake/stages".to_owned(),
+        "/workflows/fake/preview".to_owned(),
+    ];
+    for path in routes {
+        let request = Request::post(&path)
+            .header("host", "localhost")
+            .header("cookie", &b.cookie)
+            .header("origin", "http://localhost")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.clone()))
+            .unwrap();
+        let response = b.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 413, "{path}");
+    }
+}
