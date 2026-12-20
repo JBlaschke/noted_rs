@@ -172,6 +172,66 @@ async fn deleted_item_retains_the_open_edit_without_writing() {
     assert_eq!(b.store.head_seq(), seq);
 }
 
+/// The value of the read-only "Parent" line of the page of an item that is gone.
+fn gone_parent_line(doc: &dom_query::Document) -> Option<String> {
+    let labels = doc.select("main fieldset label");
+    let label = labels
+        .iter()
+        .find(|label| label.text().trim() == "Parent")?;
+    let input = label.select("input[readonly]");
+    assert!(input.exists(), "the line is read-only");
+    assert!(input.attr("name").is_none(), "the line posts nothing");
+    input.attr("value").map(|v| v.to_string())
+}
+
+#[tokio::test]
+async fn the_page_of_an_item_that_is_gone_shows_the_parent_the_draft_chose() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let away = put(&b, "Away", Kind::Note, Placement::Last(None));
+    let delete = |id: ItemId| {
+        let index = Index::build(&b.store).unwrap();
+        ops::delete_item(
+            &b.store,
+            &index,
+            &id,
+            ops::DeleteMode::Subtree,
+            "fixture-device",
+        )
+        .unwrap();
+    };
+    let rounds = [
+        (away.to_string(), format!("Away ({away})")),
+        (String::new(), "top level".to_owned()),
+    ];
+    for (chosen, shown) in rounds {
+        let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+        let mut stale = read_edit(&b, note).await;
+        stale.set("parent", &chosen);
+        delete(note);
+        let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+        let page = document(b.submit(&stale, 409).await).await;
+        assert!(
+            page.select("[role=alert]")
+                .text()
+                .contains("no longer exists")
+        );
+        assert_eq!(gone_parent_line(&page), Some(shown), "{chosen}");
+        assert_eq!((b.store.list().unwrap(), b.store.head_seq()), (docs, seq));
+    }
+    // The parent that the draft chose is gone as well: the line still gives its id.
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let mut stale = read_edit(&b, note).await;
+    stale.set("parent", &away.to_string());
+    delete(away);
+    delete(note);
+    let page = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        gone_parent_line(&page),
+        Some(format!("Unavailable parent ({away})"))
+    );
+}
+
 #[tokio::test]
 async fn fifty_redirects_and_searches_observe_every_creation() {
     let b = Browser::new("store-basic", false).await;
@@ -498,6 +558,169 @@ async fn a_stale_save_with_a_changed_parent_is_409_and_keeps_every_typed_field()
     );
 }
 
+/// The item moved by someone else, behind the open form's back.
+fn move_elsewhere(b: &Browser, id: ItemId, to: Option<ItemId>) {
+    let index = Index::build(&b.store).unwrap();
+    ops::move_item(
+        &b.store,
+        &index,
+        &id,
+        Placement::Last(to),
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+}
+
+fn patch_elsewhere(b: &Browser, id: ItemId, patch: ops::ItemPatch) {
+    ops::update_item(&b.store, &id, patch, Expect::Any, "fixture-device").unwrap();
+}
+
+/// The `dd` of the line called `label` in the "Current version" of a 409 page.
+fn current_value(doc: &dom_query::Document, label: &str) -> Option<String> {
+    let values = doc.select("section.card dl.values");
+    values
+        .select("dt")
+        .iter()
+        .zip(values.select("dd").iter())
+        .find(|(dt, _)| dt.text().as_ref() == label)
+        .map(|(_, dd)| dd.text().to_string())
+}
+
+/// The sentence beside the Parent control that says what saving does.
+fn parent_note(doc: &dom_query::Document) -> Option<String> {
+    doc.select(".editor-details p")
+        .iter()
+        .map(|p| p.text().to_string())
+        .find(|text| text.contains("Saving will move"))
+}
+
+#[tokio::test]
+async fn a_stale_save_after_a_move_elsewhere_shows_where_the_item_is_and_what_saving_does() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let away = put(&b, "Away", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let mut stale = read_edit(&b, note).await;
+    assert_eq!(stale.values["parent"], home.to_string());
+    stale.set("body", "typed only in the body");
+    move_elsewhere(&b, note, Some(away));
+    let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+    // "Current version" names the stored parent as it names the stored title.
+    let shown = current_value(&conflict, "Parent").expect("a Parent line in Current version");
+    assert!(
+        shown.contains("Away") && shown.contains(&away.to_string()),
+        "{shown}"
+    );
+    assert!(!shown.contains("Home"), "{shown}");
+    // The draft keeps the parent that its author saw, and a sentence says what a save does.
+    let retry = Form::read(&conflict, "form[data-unsaved] button");
+    assert_eq!(retry.values["parent"], home.to_string());
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now under “Away”"), "{said}");
+    assert!(said.contains("move it under “Home”"), "{said}");
+    // The sentence is true: the retry puts the item back under the parent that is shown.
+    b.submit(&retry, 303).await;
+    assert_eq!(stored(&b, note).parent, Some(home));
+
+    // The same for a move to the top level.
+    let mut stale = read_edit(&b, note).await;
+    stale.set("body", "typed again");
+    move_elsewhere(&b, note, None);
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        current_value(&conflict, "Parent").as_deref(),
+        Some("top level")
+    );
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now at the top level"), "{said}");
+    assert!(said.contains("move it under “Home”"), "{said}");
+    // A draft that asks for the top level says so as well.
+    let stale = read_edit(&b, note).await;
+    assert_eq!(stale.values["parent"], "");
+    move_elsewhere(&b, note, Some(home));
+    let conflict = document(b.submit(&stale, 409).await).await;
+    let said = parent_note(&conflict).expect("a sentence beside the Parent control");
+    assert!(said.contains("now under “Home”"), "{said}");
+    assert!(said.contains("move it to the top level"), "{said}");
+}
+
+#[tokio::test]
+async fn a_stale_save_that_met_no_move_names_the_parent_and_adds_no_sentence() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let top = put(&b, "Top", Kind::Note, Placement::Last(None));
+    for (item, expected) in [(note, "Home"), (top, "top level")] {
+        let mut stale = read_edit(&b, item).await;
+        stale.set("title", "Typed title");
+        patch_elsewhere(
+            &b,
+            item,
+            ops::ItemPatch {
+                title: Some(format!("Changed elsewhere {expected}")),
+                ..Default::default()
+            },
+        );
+        let conflict = document(b.submit(&stale, 409).await).await;
+        let shown = current_value(&conflict, "Parent").expect("a Parent line");
+        assert!(shown.contains(expected), "{shown}");
+        if item == note {
+            assert!(shown.contains(&home.to_string()), "{shown}");
+        }
+        assert_eq!(parent_note(&conflict), None, "{expected}");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_save_after_labels_or_due_were_removed_elsewhere_says_they_are_none_now() {
+    let b = Browser::new("store-basic", false).await;
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            tags: Some(vec!["alpha".into()]),
+            due: Some(Some("2027-02-03".parse().unwrap())),
+            ..Default::default()
+        },
+    );
+    let mut stale = read_edit(&b, task).await;
+    stale.set("body", "typed");
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            tags: Some(vec![]),
+            due: Some(None),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(current_value(&conflict, "Tags").as_deref(), Some("none"));
+    assert_eq!(current_value(&conflict, "Due").as_deref(), Some("none"));
+    let retry = Form::read(&conflict, "form[data-unsaved] button");
+    assert_eq!(retry.values["tags"], "alpha");
+    assert_eq!(retry.values["due"], "2027-02-03");
+    // Where the draft holds no labels and no date either, nothing is added to the list.
+    let mut stale = read_edit(&b, task).await;
+    stale.set("body", "typed");
+    patch_elsewhere(
+        &b,
+        task,
+        ops::ItemPatch {
+            title: Some("Retitled".into()),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(current_value(&conflict, "Tags"), None);
+    assert_eq!(current_value(&conflict, "Due"), None);
+}
+
 #[tokio::test]
 async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unknown_parent() {
     let b = Browser::new("store-basic", false).await;
@@ -658,6 +881,101 @@ async fn the_named_controls_are_exactly_the_ones_the_save_reads() {
             "title"
         ]
     );
+}
+
+/// The rows of a picker as (value, checked, markup of the option's text).
+fn pick_rows(doc: &dom_query::Document, field: &str) -> Vec<(String, bool, String)> {
+    doc.select(&format!("[data-pick={field}] [data-pick-list] > label"))
+        .iter()
+        .map(|label| {
+            let input = label.select("input");
+            (
+                input.attr("value").unwrap().to_string(),
+                input.attr("checked").is_some(),
+                label.select("span").first().inner_html().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries() {
+    const T1: &str = "01M8RQKSEG0000000000000002";
+    const HOPPER: &str = "01M8RQKTDR0000000000000003";
+    let b = Browser::new("store-v12", false).await;
+    let edit = b.get(&format!("/items/{T1}/edit")).await;
+    // Labels: a row is the pill of its label as the item page draws it (the colour class only
+    // where the label has a colour), ticked as the field says; the field is the one that posts.
+    let rows = pick_rows(&edit, "tags");
+    let row = |name: &str| rows.iter().find(|(value, ..)| value == name).unwrap();
+    for coloured in ["doing", "hpc"] {
+        let (_, checked, html) = row(coloured);
+        assert!(checked, "{coloured}");
+        assert_eq!(
+            html,
+            &format!("<span class=\"label l-{coloured}\">{coloured}</span>")
+        );
+    }
+    assert_eq!(row("reading").2, "<span class=\"label\">reading</span>");
+    assert!(!row("reading").1 && !row("todo").1);
+    let tags = edit.select("input[name=tags]");
+    assert_eq!(tags.attr("value").as_deref(), Some("doing, hpc"));
+    // Parent: a row is the title, and the indent of a deeper one is decoration, which the
+    // summary leaves out; the present parent is ticked.
+    let rows = pick_rows(&edit, "parent");
+    assert_eq!(rows[0], (String::new(), false, "Root".into()));
+    let (_, _, hopper) = rows.iter().find(|(value, ..)| value == HOPPER).unwrap();
+    assert_eq!(
+        hopper,
+        "<span aria-hidden=\"true\">— </span>Onboard new user: G. Hopper"
+    );
+    let ticked: Vec<_> = rows.iter().filter(|r| r.1).map(|r| r.2.as_str()).collect();
+    assert_eq!(ticked, ["Operations"]);
+    // Without a script the field and the select are the controls and are drawn as they were: the
+    // pop-overs wait in a hidden wrapper, each with its summary, its panel and a Cancel.
+    for name in ["tags", "parent"] {
+        let control = edit.select(&format!("[name={name}]"));
+        assert!(control.attr("hidden").is_none(), "{name}");
+        assert!(control.parent().select("[hidden]").is_empty(), "{name}");
+        let wrapper = edit.select(&format!("div[hidden]:has([data-pick={name}])"));
+        assert_eq!(wrapper.length(), 1, "{name}");
+        assert!(wrapper.select("[data-pop] > summary").exists(), "{name}");
+        assert!(
+            wrapper
+                .select("[data-pop] .pop-panel a[data-cancel]")
+                .exists(),
+            "{name}"
+        );
+    }
+    // A refused save draws both again from what was posted, ticks and select alike.
+    let mut stale = Form::read(&edit, ".item-editor button");
+    stale.set("tags", "hpc, reading");
+    stale.set("parent", HOPPER);
+    let id: ItemId = T1.parse().unwrap();
+    patch_elsewhere(
+        &b,
+        id,
+        ops::ItemPatch {
+            title: Some("Retitled".into()),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        conflict.select("input[name=tags]").attr("value").as_deref(),
+        Some("hpc, reading")
+    );
+    let ticked = |field: &str| -> Vec<String> {
+        pick_rows(&conflict, field)
+            .into_iter()
+            .filter(|r| r.1)
+            .map(|r| r.0)
+            .collect()
+    };
+    assert_eq!(ticked("tags"), ["hpc", "reading"]);
+    assert_eq!(ticked("parent"), [HOPPER]);
+    let chosen = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(chosen.attr("value").as_deref(), Some(HOPPER));
 }
 
 #[tokio::test]
@@ -1056,6 +1374,91 @@ try {
         check('Read shows the preview and hides the text', read.text === true && read.preview === false, JSON.stringify(read));
       }
     }
+  } else if (mode === 'summary') {
+    await view(1280, 800);
+    await go(origin + path);
+    await until(`!!document.querySelector('[data-pick=tags]') && !document.querySelector('[data-pick=tags]').closest('[data-pop]').parentElement.hidden`, 'the pickers');
+    const clickAt = async selector => {
+      const at = await js(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({block: 'center'});
+        const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return el.contains(top) ? [x, y] : [NaN, NaN, top ? top.outerHTML.slice(0, 120) : 'nothing'];
+      })()`);
+      if (!at.every(Number.isFinite)) throw Error(`${selector} is covered by ${at[2]}`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', {type, x: at[0], y: at[1], button: 'left', clickCount: 1});
+      }
+    };
+    const summaries = () => js(`(() => {
+      const of = name => document.querySelector('[data-pick=' + name + ']').closest('[data-pop]').querySelector('summary');
+      const form = document.querySelector('form[data-draft]');
+      const pills = of('tags').querySelectorAll('.label');
+      return {
+        tags: [...pills].map(p => p.textContent), classes: [...pills].map(p => p.className),
+        paint: [...pills].map(p => getComputedStyle(p).backgroundColor),
+        parent: of('parent').textContent.replace('✎', '').replace('Choose parent', '').trim(),
+        posted: {tags: new FormData(form).get('tags'), parent: new FormData(form).get('parent')},
+        shown: {tags: form.elements.tags.offsetParent !== null, parent: form.elements.parent.offsetParent !== null},
+        open: [...document.querySelectorAll('[data-pop][open]')].length,
+      };
+    })()`);
+
+    let s = await summaries();
+    check('Labels show as the pills of the page, each with its colour', s.tags.join() === 'doing,hpc' &&
+      s.classes.join() === 'label l-doing,label l-hpc' && s.paint.every(c => c !== 'rgba(0, 0, 0, 0)'), JSON.stringify(s));
+    check('Parent shows as the title of the parent', s.parent === 'Operations', JSON.stringify(s));
+    check('the field and the select are not shown, and post what they held', !s.shown.tags && !s.shown.parent &&
+      s.posted.tags === 'doing, hpc' && s.posted.parent === '01M8RQKRF80000000000000001', JSON.stringify(s));
+
+    // A pop-over remembers what it held when its toggle event arrives, which Chromium sends with a frame.
+    await js(`window.__toggles = 0; document.addEventListener('toggle', () => window.__toggles++, true)`);
+    const openPop = async name => {
+      const seen = await js('window.__toggles');
+      await clickAt(`.pop:has([data-pick=${name}]) > summary`);
+      await until(`window.__toggles > ${seen} && !!document.querySelector('.pop[open] [data-pick=${name}]')`, `the ${name} pop-over`);
+    };
+    await openPop('tags');
+    await js(`[...document.querySelectorAll('[data-pick=tags] input[type=checkbox]')].find(b => b.value === 'reading').click()`);
+    s = await summaries();
+    check('a tick adds a pill, a label without a colour shows plain', s.tags.join() === 'doing,hpc,reading' &&
+      s.classes[2] === 'label' && s.posted.tags === 'doing, hpc, reading', JSON.stringify(s));
+    await js(`[...document.querySelectorAll('[data-pick=tags] input[type=checkbox]')].find(b => b.value === 'doing').click()`);
+    s = await summaries();
+    check('an untick takes its pill away', s.tags.join() === 'hpc,reading', JSON.stringify(s));
+    await clickAt('.pop[open] a[data-cancel]');
+    await sleep(200);
+    s = await summaries();
+    check('Cancel puts the pills and the field back and closes the pop-over', s.tags.join() === 'doing,hpc' &&
+      s.posted.tags === 'doing, hpc' && s.open === 0, JSON.stringify(s));
+
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = 'hpc newword'; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+    s = await summaries();
+    check('a word that no row of the picker has shows as typed', s.tags.join() === 'hpc' &&
+      (await js(`document.querySelector('[data-pick=tags]').closest('[data-pop]').querySelector('summary').textContent`)).includes('newword'), JSON.stringify(s));
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = ''; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+    check('no labels show as "None"', (await js(`document.querySelector('[data-pick=tags]').closest('[data-pop]').querySelector('summary').textContent`)).includes('None'));
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = 'doing, hpc'; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+
+    await openPop('parent');
+    await js(`[...document.querySelectorAll('[data-pick=parent] input')].find(b => b.value === '01M8RQKTDR0000000000000003').click()`);
+    s = await summaries();
+    check('a pick of a parent shows its title, without the indent', s.parent === 'Onboard new user: G. Hopper' &&
+      s.posted.parent === '01M8RQKTDR0000000000000003', JSON.stringify(s));
+    await clickAt('.pop[open] a[data-cancel]');
+    await sleep(200);
+    s = await summaries();
+    check('Cancel puts the parent back', s.parent === 'Operations' && s.posted.parent === '01M8RQKRF80000000000000001' && s.open === 0, JSON.stringify(s));
+
+    await view(390, 800);
+    await go(origin + path);
+    await until(`!!document.querySelector('[data-pick=tags]')`, 'the page');
+    const narrow = await js(`(() => ({
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      fields: !!document.querySelector('input[name=tags]') && !!document.querySelector('select[name=parent]'),
+    }))()`);
+    check('at 390 px the page does not overflow sideways', !narrow.overflow && narrow.fields, JSON.stringify(narrow));
   } else if (mode === 'measure') {
     for (const rich of [true, false]) {
       for (const [width, height] of [[1280, 800], [1920, 1000]]) {
@@ -1188,6 +1591,15 @@ async fn run_driver(mode: &'static str, path: impl FnOnce(&ItemId) -> String) {
 #[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
 async fn the_editor_glue_saves_and_quits_by_the_whole_form_with_a_stub_editor() {
     run_driver("keys", |id| format!("/items/{id}/edit")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
+async fn the_summaries_of_labels_and_parent_follow_a_pick_and_a_cancel() {
+    run_driver("summary", |_| {
+        "/items/01M8RQKSEG0000000000000002/edit".to_owned()
+    })
+    .await;
 }
 
 #[tokio::test]
