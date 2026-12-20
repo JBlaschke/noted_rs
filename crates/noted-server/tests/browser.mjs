@@ -960,6 +960,10 @@ async function checkOnce(name, run, {timeout = 120000} = {}) {
       console.log(`FAIL ${name}\n    ${message}`);
     }
   }
+  // BROWSER_FAIL_SHOTS=1: a red cell leaves a screenshot of each tab it opened, for diagnosis.
+  if (!outcome.ok && process.env.BROWSER_FAIL_SHOTS) {
+    for (const t of [...allTabs]) if (!before.has(t)) await t.shot(`fail-${name.replace(/[^A-Za-z0-9.-]+/g, '_')}-${(t.label || 'tab').replace(/[^A-Za-z0-9.-]+/g, '_')}`).catch(() => {});
+  }
   for (const t of [...allTabs]) if (!before.has(t)) await t.close();
   outcome.ms = Date.now() - started;
   results.push(outcome);
@@ -997,8 +1001,9 @@ const WIDTHS = [320, 390, 768, 1280];
 const SCHEMES = ['light', 'dark'];
 const variant = (touch) => (touch ? 'touch' : 'mouse');
 
-const plainPages = ['/board', '/todos', '/todos?view=open', '/tree', '/labels', '/labels/hpc', '/search?q=slurm', '/workflows',
-  `/items/${T1}`, `/items/${T3}`, `/items/${N2}`, `/items/${N1}`, `/tree/${T1}`];
+// v1.3 (D40): Todos, Tree and Search are Items; their old addresses are 302s to these.
+const plainPages = ['/board', '/items?kind=todo&state=open&sort=due', '/items', '/labels', '/labels/hpc', '/items?q=slurm&sort=best', '/workflows',
+  `/items/${T1}`, `/items/${T3}`, `/items/${N2}`, `/items/${N1}`, `/items?root=${T1}`];
 const editorPages = [`/items/${T1}/edit`, `/items/${N2}/edit`, '/items/new?kind=note', '/items/new?kind=todo',
   `/items/${T1}/stages/s20001/text`, `/items/${T1}/resources/ref001/note`, '/workflows/onboarding'];
 
@@ -1030,8 +1035,19 @@ async function waitForEditor(t, i = 0) {
   await t.frames();
   return rich === 'true';
 }
+// Opens, by real clicks on their summaries, the closed disclosures around an element, the outermost first (v1.3: a
+// workflow stage's description sits in a "Description" disclosure).
+async function openAround(t, expression) {
+  for (let n = 0; n < 6; ++n) {
+    const closed = `[...(function* (el) { for (let d = el?.parentElement?.closest('details'); d; d = d.parentElement?.closest('details')) yield d; })(${expression})].filter(d => !d.open).at(-1)`;
+    if (!await t.js(`!!${closed}`)) return;
+    await t.click(`${closed}.querySelector(':scope > summary')`);
+    await t.frames();
+  }
+}
 // Real focus by click, then Insert mode when Vim starts in Normal mode.
 async function focusEditor(t, i = 0, {insert = true} = {}) {
+  await openAround(t, textareaOf(i));
   if (await t.js(mounted(i))) {
     await t.click(cmContent(i));
     if (insert && await t.js(inNormal(i))) await t.type('i');
