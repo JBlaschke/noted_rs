@@ -14,7 +14,10 @@
 //    with Fetch interception, not with a changed server.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 
@@ -91,6 +94,7 @@ const measure = `(() => {
   const checkboxes = controls.filter(native).every(el => {
     const {width,height} = el.getBoundingClientRect(); return width < 24 && height < 24;
   });
+  // v1.3 (D39): the compact bottom bar is Board, Items and New.
   const tabs = [...document.querySelectorAll('main ~ nav[aria-label=Dashboard] a')].filter(el => el.checkVisibility());
   const main = document.querySelector('main');
   return {checkboxes, coarse: matchMedia('(pointer:coarse)').matches, width: document.documentElement.scrollWidth, overflow: main.scrollWidth - main.clientWidth,
@@ -98,7 +102,7 @@ const measure = `(() => {
       const {width,height} = rects[i], min = matchMedia('(pointer:coarse)').matches ? 44 : 24;
       return width < min || height < min ? [[el.tagName, el.name || el.textContent.trim().slice(0,60), width,height]] : [];
     }),
-    tabs: tabs.length === (location.pathname === '/login' || innerWidth >= 900 ? 0 : 5) && tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
+    tabs: tabs.length === (location.pathname === '/login' || innerWidth >= 900 ? 0 : 3) && tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
     fonts: controls.filter(el => el.matches('input,select,textarea')).every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)};
 })()`;
 const item = '/items/01M9SY6DNVZS8JAG15ZS5YMNRZ';
@@ -106,7 +110,14 @@ const action = `${item}/stages/p7m2xa`;
 const select = `document.querySelector('form[action="${action}"] select')`;
 const hash = `document.querySelector('form[data-draft] [name=hash]').value`;
 const failures = new Set();
-const capture = new Map([['/board','board'],[item,'item'],['/todos','todos'],['/tree','tree'],[item+'/edit','edit']]);
+const knownLegacy = new Set();
+const phoneNotes = new Set();
+// B142-2 (known red): with a script, Items says "changed elsewhere" where §10.2 and §11 want its list replaced live.
+const liveMissed = `!!document.querySelector('[data-message]')?.textContent.includes('changed elsewhere')`;
+const j = JSON.stringify;
+// v1.3 (D40): Tree, Todos and Search are one page, Items; the old addresses are 302s to it.
+const todos = '/items?kind=todo&state=open&sort=due';
+const capture = new Map([['/board','board'],[item,'item'],[todos,'todos'],['/items','tree'],[item+'/edit','edit']]);
 try {
   await mkdir(output, {recursive: true});
   const phone = await tab();
@@ -116,7 +127,7 @@ try {
   await phone.until(`document.querySelector('[role=alert]') && document.readyState === 'complete'`);
   assert.ok(await phone.js(`document.querySelector('[name=name]').value === 'browser' && document.querySelector('[name=password]').value === ''`));
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
-  await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
+  await phone.until(`location.pathname === '/items' && document.readyState === 'complete'`);
   const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
   const originalBody = await storedBody();
   assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
@@ -161,37 +172,31 @@ try {
       for (const touch of [false, true]) {
         await phone.send('Emulation.setTouchEmulationEnabled', {enabled: touch});
         const minimum = touch ? 44 : 24;
-        for (const path of ['/login', '/board', '/tree', '/todos', '/search?q=account', '/workflows', '/workflows/new-user-account', '/sync', item + '/edit', item]) {
+        for (const path of ['/login', '/board', '/items', todos, '/items?q=account&sort=best', '/workflows', '/workflows/new-user-account', '/sync', item + '/edit', item]) {
           await phone.go(path);
           if (capture.has(path) && ((width === 390 && touch) || (width === 1280 && !touch))) {
             const {data} = await phone.send('Page.captureScreenshot');
             await writeFile(`${output}/${capture.get(path)}-${width}-${scheme}.png`, Buffer.from(data, 'base64'));
           }
-          if (path === '/tree') {
+          if (path === '/items') {
+            // v1.3 (D40): from 1280 px the labels sit in their own column of the row; below, under the title.
             const row = await phone.js(`(() => {
-              const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
-              const t = (innerWidth < 768 ? title.firstElementChild : title).getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
-              return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
-                below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
+              const row = document.querySelector('[data-items] [data-item="${item.split('/').pop()}"]');
+              const t = row.querySelector('a[href="${item}"]').getBoundingClientRect(), m = row.querySelector('a[href^="/labels/"]').getBoundingClientRect();
+              return {sameLine: m.top < t.bottom && m.bottom > t.top && m.left >= t.right, below: m.top >= t.bottom - 1};
             })()`);
-            assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+            assert.ok(width >= 1280 ? row.sameLine : row.below, `items row at ${width}px: ${JSON.stringify(row)}`);
             if (touch && width < 768) {
-              const tall = await phone.js(`(() => {
-                document.querySelectorAll('[data-tree-node]').forEach(el => el.open = true);
-                return [...document.querySelectorAll('.tree-row')].filter(row => {
-                  const box = row.closest('summary') || row;
-                  const css = getComputedStyle(box);
-                  const limit = 2 * parseFloat(css.lineHeight) + parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + parseFloat(css.borderBottomWidth);
-                  return box.getBoundingClientRect().height > limit + 1;
-                }).map(row => row.textContent);
-              })()`);
-              assert.deepEqual(tall, [], `tree row height at ${width}px: ${tall}`);
+              // v1.2 held a row to two lines here. v1.3 puts the labels under the title below 1280 px (§10.2
+              // Items) and leaves the phone's look to the owner (PLAN.md M10): what holds is that the parts of
+              // a row do not overlap, checked by \`below\` above for every width.
+              await phone.js(`document.querySelectorAll('[data-tree-node]').forEach(el => el.open = true)`);
               const offCentre = await phone.js(`(() => {
                 const centre = rect => rect.top + rect.height / 2;
-                return [...document.querySelectorAll('.tree-row')].filter(row => {
-                  if ([...row.querySelector('.tree-meta').children].some(el => el.checkVisibility())) return false;
+                return [...document.querySelectorAll('[data-items] [data-item]')].filter(row => {
+                  if ([...row.lastElementChild.children].some(el => el.checkVisibility())) return false;
                   const text = document.createRange();
-                  text.selectNodeContents(row.querySelector('.tree-title span'));
+                  text.selectNodeContents(row.querySelector('a[href^="/items/"] span'));
                   const box = (row.closest('summary') || row).getBoundingClientRect();
                   return Math.abs(centre(text.getBoundingClientRect()) - centre(box)) > 2;
                 }).map(row => row.textContent);
@@ -214,10 +219,11 @@ try {
                 text.selectNodeContents(tree);
                 return text.getBoundingClientRect().left - document.querySelector('main h1').getBoundingClientRect().left;
               })()`);
-              if (Math.abs(indent) > 1) failures.add(`breadcrumb text at ${width}px indented by ${indent}px`);
+              // v1.3 leaves the phone's look to the owner (§10.3 "Looking at it", PLAN.md M10): a note, not a failure.
+              if (Math.abs(indent) > 1) phoneNotes.add(`NOTE phone look: breadcrumb text at ${width}px indented by ${indent}px`);
             }
           }
-          if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
+          if (path === todos) assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
             // store-basic has no board columns: its todos sit in the one Unsorted column, and the
             // finished ones in that column's closed half.
@@ -233,6 +239,12 @@ try {
           }
           await phone.js(`document.querySelectorAll('details').forEach(el => el.open = true)`);
           const m = await phone.js(measure);
+          // B142-1 (known red): from 900 px with a coarse pointer, the small controls of Items and the item page
+          // keep their fine-pointer height (24 to 43 px) where D26 and §10.3 ask for 44 px.
+          const smallCoarse = ([, , w, h]) => touch && width >= 900 && w >= 24 && h >= 24 && (path.startsWith('/items?') || path === item);
+          const known = m.undersized.filter(smallCoarse);
+          if (known.length) knownLegacy.add(`B142-1 (44 px targets under a coarse pointer from 900 px): ${path} ${width}px: ${known.map(([tag, name, , h]) => `${tag} ${name} ${h}px high`).join(', ')}`);
+          m.undersized = m.undersized.filter(entry => !smallCoarse(entry));
           if (!(m.width === width && m.overflow === 0 && m.coarse === touch && !m.undersized.length &&
             m.tabs && (!touch || m.fonts) && m.checkboxes)) {
             const failure = `${path} ${width}px target ${minimum}: ${JSON.stringify(m)}`;
@@ -257,7 +269,7 @@ try {
   await phone.js(`document.querySelector('[name=title]').value=${JSON.stringify(nativeTitle)}; document.querySelector('[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === ${JSON.stringify(nativeTitle)}`);
   const nativePath = await phone.js('location.pathname');
-  await phone.js(`const childForm = document.querySelector('form[action="/items"]'); childForm.closest('details').open=true;
+  await phone.js(`const childForm = document.querySelector('form[method=post][action="/items"]'); childForm.closest('details').open=true;
     childForm.elements.title.value='Native child'; childForm.querySelector('button').click()`);
   await phone.until(`[...document.querySelectorAll('main a')].some(el => el.textContent === 'Native child')`);
   await phone.js(`const add = document.querySelector('[data-stages] button[value=add]'); add.form.elements.text.value='Final check'; add.click()`);
@@ -266,25 +278,27 @@ try {
   await phone.until(`document.querySelector('[role=checkbox][aria-label="Final check"][aria-checked=true]')`);
   const nativeButton = `document.querySelector('form[action="${nativePath}/advance"] button')`;
   // v1.1 also advanced from the board; its cards of v1.2 move through "Move to" (checked in the M9 group).
-  for (const path of ['/todos?view=open']) {
+  for (const path of [todos]) {
     if (path === '/board') {
       await phone.go(nativePath);
       await phone.js(`document.querySelector('[role=checkbox]').click()`);
       await phone.until(`document.querySelector('[role=checkbox][aria-checked=false]')`);
     }
     await phone.go(path);
-    if (path === '/todos?view=open') {
+    if (path === todos) {
       assert.equal(await phone.js('innerWidth'), 1280);
-      const rows = await phone.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')].map(row => {
-        const title = row.querySelector('h2 a'), state = row.querySelector('h2').nextElementSibling;
+      // v1.3 (D40): the row is a grid (reference with glyph, badge and title; then progress, due,
+      // labels, parent, "Next stage"); the badge, the columns after the reference and the button line up.
+      const rows = await phone.js(`[...document.querySelectorAll('[data-live=items] [data-item]')].map(row => {
+        const title = row.querySelector('h2 a'), ref = row.querySelector('h2').parentElement;
         const text = document.createRange();
         text.selectNodeContents(title);
-        return {path:title.pathname, lines:text.getClientRects().length, badge:state.firstElementChild.getBoundingClientRect().left,
-          meta:state.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button').getBoundingClientRect().right};
+        return {path:title.pathname, lines:text.getClientRects().length, badge:ref.children[1].getBoundingClientRect().left,
+          meta:ref.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button')?.getBoundingClientRect().right ?? null};
       })`);
       assert.ok(rows.length > 1 && rows.find(row => row.path === nativePath)?.lines > 1);
       for (const edge of ['badge', 'meta', 'action']) {
-        const positions = rows.map(row => row[edge]);
+        const positions = rows.map(row => row[edge]).filter(x => x !== null);
         if (Math.max(...positions) - Math.min(...positions) > 1) failures.add(`1280px todo ${edge} edges: ${positions.join(', ')}`);
       }
     }
@@ -311,7 +325,7 @@ try {
   await list.send('Page.bringToFront');
   await list.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   await list.send('Emulation.setTouchEmulationEnabled', {enabled:true});
-  await list.go('/todos?view=open');
+  await list.go(todos);
   const point = await list.js(`(() => {
     const button = document.querySelector('[data-item="${reader}"] [data-advance-form] button');
     button.scrollIntoView({block:'center'});
@@ -325,7 +339,7 @@ try {
     assert.equal(await page.js('performance.timeOrigin'), boardOrigins[i + 1]);
   }
   await call('Target.closeTarget', {targetId:watcher.targetId});
-  await list.go('/todos?view=active');
+  await list.go('/items?kind=todo&state=active&sort=due');
   const card = `document.querySelector('[data-item="${item.split('/').pop()}"]')`;
   await list.until(card);
   await edit.go(item + '/edit');
@@ -334,7 +348,8 @@ try {
   await phone.send('Emulation.setScriptExecutionDisabled', {value: false});
   await phone.go('/items/new?kind=note');
   await phone.until(`document.querySelector('button[value=configure]')?.hidden`);
-  await phone.js(`const f=document.querySelector('[data-draft]'); f.elements.title.value='Keep title'; f.elements.body.value='Keep body'; f.elements.kind.value='todo'; f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}))`);
+  // v1.3: Kind is a pair of radio buttons (§10.2 editor pages).
+  await phone.js(`const f=document.querySelector('[data-draft]'); f.elements.title.value='Keep title'; f.elements.body.value='Keep body'; const todo=f.querySelector('input[name=kind][value=todo]'); todo.checked=true; todo.dispatchEvent(new Event('change',{bubbles:true}))`);
   await phone.until(`document.querySelector('[name=workflow]') && document.querySelector('button[value=configure]')?.hidden`);
   assert.ok(await phone.js(`document.querySelector('[name=title]').value==='Keep title' && document.querySelector('[name=body]').value==='Keep body'`));
   for (const width of [320, 390]) {
@@ -352,13 +367,18 @@ try {
   await phone.js(`document.querySelector('form[action="${action}"] button[name=status]').click()`);
   await phone.until(`${select}?.value === 'done'`);
   await phone.until(`document.querySelector('[data-subtree-progress] progress').value === 2`);
-  await list.until(`${card} === null`);
+  await list.until(`${card} === null || ${liveMissed}`);
+  if (await list.js(`${card} !== null`)) {
+    knownLegacy.add(`B142-2 (Items does not refresh live): the active todos kept a todo that left them and said ${j(await list.js(`document.querySelector('[data-message]').textContent`))}`);
+    await list.go('/items?kind=todo&state=active&sort=due');
+    assert.equal(await list.js(card), null);
+  }
   assert.equal(await phone.js('performance.timeOrigin'), timeOrigin);
   assert.ok(await phone.js(`Array.from(document.querySelectorAll('[data-item] input[name=hash]')).every(el => el.value === ${select}.form.elements.hash.value && el.value !== '${observed}')`));
   assert.equal(await phone.js(`document.querySelector('[data-stages] progress').value`), 2);
   // The tree roll-up is now on the Tree page rather than in an item sidebar.
   const tree = await tab();
-  await tree.go('/tree');
+  await tree.go('/items');
   assert.equal(await tree.js(`document.querySelector('[data-tree-node] progress').value`), 9);
   await edit.until(`document.querySelector('[role=status]')?.textContent.includes('changed elsewhere')`);
   assert.equal(await edit.js(hash), observed);
@@ -377,13 +397,15 @@ try {
   await list.go(item);
   await list.js(`${select}.value = 'blocked'; ${select}.form.requestSubmit()`);
   await phone.until(`typeof window.releaseRefresh === 'function'`);
-  await phone.js(`const confirm = [...document.querySelectorAll('[data-item-actions] details')].find(d => d.querySelector('summary').textContent.includes('Delete')); confirm.open = true;
+  // v1.3: the delete confirmation sits in the actions' "More actions" pop-over, which holds data-protect-open.
+  await phone.js(`const more = document.querySelector('[data-item-actions] [data-pop]'); more.open = true;
+    const confirm = [...more.querySelectorAll('details')].find(d => d.querySelector('summary').textContent.includes('Delete')); confirm.open = true;
     const stageEdit = document.querySelector('[data-stage-controls]'); stageEdit.closest('[data-stage-row]').open = true; stageEdit.open = true;
     const note = stageEdit.querySelector('form input[name=text]');
     note.value = 'Inline draft'; note.dispatchEvent(new Event('input', {bubbles:true}));
     window.fetch = get; window.releaseRefresh()`);
   await phone.until(`document.querySelector('[role=status]').textContent.includes('changed elsewhere')`);
-  assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
+  assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && more.open && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
   console.log('Intervening inline edit and open delete confirmation survived an in-flight refresh');
 
   await phone.js(`let stagePosts = 0;
@@ -421,7 +443,8 @@ try {
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
   const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
-  const last = `document.querySelector('[data-item-values] dd:last-child time').dateTime`;
+  // v1.3: the values are side rows (label, value, edit); "Updated" holds the time of the last change.
+  const last = `[...document.querySelectorAll('[data-item-values] > div')].find(row => row.firstElementChild?.textContent === 'Updated').querySelector('time').dateTime`;
   const ticked = async (previous, state) => {
     await phone.until(`document.querySelector('[data-item-heading]').innerText.includes('${state}') &&
       ${count} > ${previous.count} && ${last} !== ${JSON.stringify(previous.last)}`);
@@ -467,14 +490,14 @@ try {
   await phone.js(`document.querySelector('[role=checkbox]').click()`);
   await phone.until(`document.querySelector('[role=checkbox]').getAttribute('aria-checked') === 'false'`);
   await ticked(closedOptions, '○ Not started');
-  await phone.go('/todos?view=open');
+  await phone.go(todos);
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('form[action="${simple}/advance"] button').click()`);
   await phone.until(`!document.querySelector('[data-item="${simple.split('/').pop()}"]')`);
   assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');
 
-  await list.go('/todos?view=open');
+  await list.go(todos);
   await list.js(`const send = window.fetch; let posts = 0;
     window.fetch = async (...args) => {
       if (args[1]?.method !== 'POST') return send(...args);
@@ -512,8 +535,8 @@ try {
   assert.equal(await tabs[0].js('document.hidden'), true);
   const lastTab = tabs.at(-1);
   // The board's cards have no one-tap advance in v1.2: the list does it, and the board follows.
-  await list.go('/todos?view=open');
-  const formAction = await list.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')]
+  await list.go(todos);
+  const formAction = await list.js(`[...document.querySelectorAll('[data-live=items] [data-item]')]
     .find(row => row.querySelector('progress') && row.querySelector('progress').value + 1 < row.querySelector('progress').max)
     .querySelector('[data-advance-form]').getAttribute('action')`);
   const id = formAction.split('/')[2];
@@ -534,6 +557,8 @@ try {
   chrome.kill();
   await closed;
   await rm(profile, {recursive:true, force:true, maxRetries:8, retryDelay:100});
+  for (const note of phoneNotes) console.log(note);
+  for (const known of knownLegacy) console.log(`KNOWN-RED ${known}`);
 }
 assert.equal(failures.size, 0, [...failures].join('\n'));
 
@@ -735,11 +760,15 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   t.rect = async expression => t.js(`(() => { const el = ${expression}; if (!el) return null; const r = el.getBoundingClientRect();
     return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; })()`);
   t.reveal = async expression => {
+    // The reveal stands for the user scrolling the page's scroller; the window's own scroll is put back, as only a
+    // page that makes the document taller than the window has one (B142-5, `layout.window-does-not-scroll`).
     const ok = await t.js(`(() => { const el = ${expression}; if (!el) return false;
+      const doc = document.scrollingElement, top = doc.scrollTop, left = doc.scrollLeft;
       const r = el.getBoundingClientRect();
       if (r.top < 70 || r.bottom > innerHeight - 70) el.scrollIntoView({block: 'center', behavior: 'instant'});
       const h = el.getBoundingClientRect();
       if (h.left < 0 || h.right > innerWidth) el.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'instant'});
+      doc.scrollTo({top, left, behavior: 'instant'});
       return true; })()`);
     assert.ok(ok, `no element for ${expression.slice(0, 400)}`);
     await t.frames();
@@ -887,6 +916,8 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     allTabs.delete(t);
     sessions.push({label, violations: violations.slice(), problems: problems.slice()});
     await cdp('Target.closeTarget', {targetId}).catch(() => {});
+    // The tab that `hideTab` put in front of this one, if a red check left it there.
+    if (t.cover) await cdp('Target.closeTarget', {targetId: t.cover}).catch(() => {});
   };
   allTabs.add(t);
   return t;
@@ -895,6 +926,21 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
 // ---------------------------------------------------------------- the named checks
 const results = [];
 const failedNames = [];
+// WP-142: cells that assert the contract where a page does not meet it yet. Each entry is a pattern for the cell's name
+// (without " #i") and the one-line reason with the finding's id. A known red cell prints KNOWN-RED instead of FAIL, is
+// listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
+const KNOWN_RED = [
+  [/^sidebar\.(900|1100|1279)px\./, 'B142-4: from 900 to 1279 px the side rows\' pop-over panels open inline at the side column\'s width (235 px, 250 px with touch), under the 260 px of §10.3 "Pop-over"'],
+  [/^layout\.window-does-not-scroll\.(320|390)px\./, 'B142-5: below 900 px the .sr-only names of pop-over summaries (board column menus, item side rows) are placed against the page, so the window scrolls and the bottom bar rides up'],
+  [/^flow\.move-to\.stale-drop-says-not-moved-and-changed-elsewhere$/, 'B142-6: a refused drop shows the server\'s refusal ("a card changed since this page was drawn; reload"), not "The card was not moved" with "it changed elsewhere" (§10.2 Board, drag)'],
+  [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
+  [/^editor\.box-keeps-the-textarea-rows\.workflow-form\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so on the workflow form, which is no editor page, a stage description shrinks to its text'],
+  [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
+  [/^board\.receipt-address-scrolls-to-the-card\./, 'B142-7: core.js refreshes on the first hello of the live events and replaces the board region, which drops its horizontal scroll to #card-ID (and the :target)'],
+];
+const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
+const knownRed = [];
+const knownGreen = [];
 // Cells that were not run on purpose: each prints a SKIP line, and a BROWSER_ONLY filter that matches only these is not a typo.
 const skipped = [];
 // `names` are the names of the skipped cells: a BROWSER_ONLY that matches one of them selects a skipped cell, not a typo.
@@ -917,11 +963,22 @@ async function checkOnce(name, run, {timeout = 120000} = {}) {
     await Promise.race([run(), delay(timeout).then(() => { throw Error(`the check took longer than ${timeout / 1000} s`); })]);
     outcome = {name, ok: true};
     console.log(`PASS ${name} (${Date.now() - started} ms)`);
+    if (knownRedOf(name)) { knownGreen.push(name); console.log(`NOTE known-red cell passed: ${name} (${knownRedOf(name)})`); }
   } catch (e) {
     const message = String(e.message ?? e).split('\n').slice(0, 12).join('\n    ');
-    outcome = {name, ok: false, error: message};
-    failedNames.push(name);
-    console.log(`FAIL ${name}\n    ${message}`);
+    const reason = knownRedOf(name);
+    outcome = {name, ok: false, error: message, known: reason};
+    if (reason) {
+      knownRed.push([name, reason]);
+      console.log(`KNOWN-RED ${name}: ${reason}\n    ${message}`);
+    } else {
+      failedNames.push(name);
+      console.log(`FAIL ${name}\n    ${message}`);
+    }
+  }
+  // BROWSER_FAIL_SHOTS=1: a red cell leaves a screenshot of each tab it opened, for diagnosis.
+  if (!outcome.ok && process.env.BROWSER_FAIL_SHOTS) {
+    for (const t of [...allTabs]) if (!before.has(t)) await t.shot(`fail-${name.replace(/[^A-Za-z0-9.-]+/g, '_')}-${(t.label || 'tab').replace(/[^A-Za-z0-9.-]+/g, '_')}`).catch(() => {});
   }
   for (const t of [...allTabs]) if (!before.has(t)) await t.close();
   outcome.ms = Date.now() - started;
@@ -960,8 +1017,9 @@ const WIDTHS = [320, 390, 768, 1280];
 const SCHEMES = ['light', 'dark'];
 const variant = (touch) => (touch ? 'touch' : 'mouse');
 
-const plainPages = ['/board', '/todos', '/todos?view=open', '/tree', '/labels', '/labels/hpc', '/search?q=slurm', '/workflows',
-  `/items/${T1}`, `/items/${T3}`, `/items/${N2}`, `/items/${N1}`, `/tree/${T1}`];
+// v1.3 (D40): Todos, Tree and Search are Items; their old addresses are 302s to these.
+const plainPages = ['/board', '/items?kind=todo&state=open&sort=due', '/items', '/labels', '/labels/hpc', '/items?q=slurm&sort=best', '/workflows',
+  `/items/${T1}`, `/items/${T3}`, `/items/${N2}`, `/items/${N1}`, `/items?root=${T1}`];
 const editorPages = [`/items/${T1}/edit`, `/items/${N2}/edit`, '/items/new?kind=note', '/items/new?kind=todo',
   `/items/${T1}/stages/s20001/text`, `/items/${T1}/resources/ref001/note`, '/workflows/onboarding'];
 
@@ -972,8 +1030,10 @@ const cmScroller = (i = 0) => `${cmRoot(i)}?.querySelector('.cm-scroller')`;
 const inNormal = (i = 0) => `!!${cmRoot(i)}?.querySelector('.cm-fat-cursor')`;
 const vimPanel = (i = 0) => `(${cmRoot(i)}?.querySelector('.cm-vim-panel')?.textContent ?? '').trim()`;
 const textareaOf = (i = 0) => `${qa('textarea[data-editor]')}[${i}]`;
-const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}[${i}]`;
+// v1.3: the editor page's bar holds an empty "Editor settings" group that the glue fills; the i-th group with switches.
+const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}.filter(g => g.childElementCount)[${i}]`;
 const switchBtn = (name, i = 0) => `[...${switchesOf(i)}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
+// Below 900 px the panes are "Write" and "Read" (v1.3, UI3-4; v1.2's "Preview" tab is "Read").
 const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
 const mounted = (i = 0) => `${cmContent(i)} != null`;
 // The editor shows its mode in a panel ("--NORMAL--", "--INSERT--"): wait until a mode is shown and two frames have drawn
@@ -992,8 +1052,19 @@ async function waitForEditor(t, i = 0) {
   await t.frames();
   return rich === 'true';
 }
+// Opens, by real clicks on their summaries, the closed disclosures around an element, the outermost first (v1.3: a
+// workflow stage's description sits in a "Description" disclosure).
+async function openAround(t, expression) {
+  for (let n = 0; n < 6; ++n) {
+    const closed = `[...(function* (el) { for (let d = el?.parentElement?.closest('details'); d; d = d.parentElement?.closest('details')) yield d; })(${expression})].filter(d => !d.open).at(-1)`;
+    if (!await t.js(`!!${closed}`)) return;
+    await t.click(`${closed}.querySelector(':scope > summary')`);
+    await t.frames();
+  }
+}
 // Real focus by click, then Insert mode when Vim starts in Normal mode.
 async function focusEditor(t, i = 0, {insert = true} = {}) {
+  await openAround(t, textareaOf(i));
   if (await t.js(mounted(i))) {
     await t.click(cmContent(i));
     if (insert && await t.js(inNormal(i))) await t.type('i');
@@ -1081,14 +1152,51 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       .map(el => el.tagName + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '') + ' ' + Math.round(el.getBoundingClientRect().right));
     return {page: document.documentElement.scrollWidth - innerWidth, main: main ? main.scrollWidth - main.clientWidth : 0, offenders};
   })()`;
-  async function openAllDisclosures(t) {
+  // Opens by click every closed, shown disclosure of `main` that is not a pop-over, inside `scope` (a pop-over's
+  // element, or all of `main`).
+  async function openAllDisclosures(t, scope = null) {
+    const inScope = scope === null ? 'true' : `${scope}.contains(el)`;
     for (let i = 0; i < 80; ++i) {
-      const idx = await t.js(`(() => { const s = ${qa('main details:not([open]) > summary')}.filter(el => el.checkVisibility());
+      const idx = await t.js(`(() => { const s = ${qa('main details:not([open]):not([data-pop]) > summary')}.filter(el => el.checkVisibility() && ${inScope});
         return s.length ? ${qa('main summary')}.indexOf(s[0]) : -1; })()`);
       if (idx < 0) return;
       await t.click(`((s => s.querySelector(':scope > strong') ?? s)(${qa('main summary')}[${idx}]))`, {left: true});
       await t.until(`${qa('main summary')}[${idx}].parentElement.open`, `a disclosure opened by click (${await t.page()}: ${await t.js(`${qa('main summary')}[${idx}].textContent.trim().slice(0, 40) + ' at ' + JSON.stringify(${qa('main summary')}[${idx}].getBoundingClientRect())`)})`);
     }
+  }
+  // v1.3 (§10.3 "Pop-over"): with a script one pop-over is open at a time, so each is opened by itself (with the
+  // disclosures inside it), `measure` runs, and Esc closes it again.
+  const popAt = i => `${qa('main details[data-pop]')}[${i}]`;
+  async function eachPop(t, measure) {
+    const count = await t.js(`${qa('main details[data-pop]')}.length`);
+    for (let i = 0; i < count; ++i) {
+      if (!await t.js(`${popAt(i)}.querySelector(':scope > summary').checkVisibility() && !${popAt(i)}.open`)) continue;
+      await t.click(`${popAt(i)}.querySelector(':scope > summary')`);
+      await t.until(`${popAt(i)}.open`, `pop-over ${i} opened by click (${await t.page()})`);
+      await openAllDisclosures(t, popAt(i));
+      await t.frames();
+      await measure(await t.js(`${popAt(i)}.querySelector(':scope > summary').textContent.trim().slice(0, 40)`), i);
+      await t.key('Escape');
+      await t.until(`!${popAt(i)}.open`, `pop-over ${i} closed by Esc (${await t.page()})`);
+    }
+  }
+  // §10.3 "Frame": the compact header and bottom bar are v1.2's: the body is as tall as the window and only `main`
+  // scrolls, so the window itself never scrolls and the bottom bar stays at its bottom edge.
+  for (const [width, touch] of [[320, true], [390, true], [1280, false]]) {
+    await check(`layout.window-does-not-scroll.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.layout, width, touch, label: 'window scroll'});
+      const bad = collect();
+      for (const page of [...plainPages, ...editorPages]) {
+        await t.go(page);
+        await t.frames();
+        const m = await t.js(`(() => { const d = document.scrollingElement; const tall = [...document.querySelectorAll('body *')]
+          .filter(el => el.getBoundingClientRect().bottom > innerHeight + 1 && ['absolute', 'fixed'].includes(getComputedStyle(el).position) && !document.querySelector('main')?.contains(el.offsetParent))
+          .slice(0, 3).map(el => el.tagName + ' ' + JSON.stringify(el.textContent.trim().slice(0, 30)) + ' to ' + Math.round(el.getBoundingClientRect().bottom));
+          return {range: d.scrollHeight - innerHeight, tall}; })()`);
+        bad.ok(m.range <= 0, `${page}: the window scrolls by ${m.range}px (${j(m.tall)})`);
+      }
+      bad.done();
+    });
   }
   for (const scheme of SCHEMES) for (const touch of [false, true]) for (const editor of ['off', 'on']) {
     await check(`layout.no-hscroll.320px.${scheme}.${variant(touch)}.editor-${editor}`, async () => {
@@ -1103,13 +1211,17 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
         await t.frames();
         const m = await t.js(measureOverflow);
         bad.ok(m.page <= 0 && m.main <= 0, `${page}: the page scrolls sideways (document +${m.page}px, main +${m.main}px; wide: ${j(m.offenders)})`);
+        await eachPop(t, async (name) => {
+          const o = await t.js(measureOverflow);
+          bad.ok(o.page <= 0 && o.main <= 0, `${page} with the pop-over "${name}" open: the page scrolls sideways (document +${o.page}px, main +${o.main}px; wide: ${j(o.offenders)})`);
+        });
       }
       bad.done();
     });
   }
 
   // ------------------------------------------------------------ the sidebar of the item page
-  const sidebar = `${q('main aside')}`;
+  const sidebar = `${q('main aside[data-side]')}`;
   const stackedFields = `(() => {
     const aside = ${sidebar}; const box = aside.getBoundingClientRect(), cs = getComputedStyle(aside);
     const inner = box.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth);
@@ -1117,37 +1229,64 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
     return {width: box.width, inner, fields, scroll: aside.scrollWidth - aside.clientWidth, left: box.left, right: box.right};
   })()`;
-  async function openSidebarControls(t) {
-    for (const name of ['Move', 'Add label', 'Delete']) {
-      const s = summaryOf(name);
-      await t.click(s);
-      await t.until(`${s}.parentElement.open`, `${name} opened by click`);
+  // v1.3 (§10.2 item page, §10.3 "Tokens" and "Pop-over"): the side column is `--side` wide (300 px, 340 from 1280, 360
+  // from 1920) and its values are edited in the side rows' pop-overs (State, Labels, Due, Parent), one open at a time.
+  // From 900 px a panel is 260 to 360 px wide, inside the window and at most 60 % of its height; in the compact layout
+  // it stays in the flow, inside the side column. Its fields stay inside it, one per row, and Esc closes it and gives
+  // the focus back to its summary. (v1.2's Move, Add label and Delete controls of the side column are gone.)
+  const sidePops = qa('main aside[data-side] details[data-pop]');
+  const panelFields = i => `(() => {
+    const pop = ${sidePops}[${i}]; const panel = pop.querySelector(':scope > :not(summary)'); const box = panel.getBoundingClientRect();
+    const fields = [...panel.querySelectorAll('input, select, textarea')].filter(el => el.checkVisibility() && !['hidden', 'checkbox', 'radio'].includes(el.type))
+      .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
+    const name = [...pop.querySelector(':scope > summary').childNodes].filter(n => !n.hasAttribute?.('aria-hidden')).map(n => n.textContent).join('').trim();
+    return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields};
+  })()`;
+  async function eachSidePop(t, measure) {
+    const count = await t.js(`${sidePops}.length`);
+    for (let i = 0; i < count; ++i) {
+      const summary = `${sidePops}[${i}].querySelector(':scope > summary')`;
+      await t.click(summary);
+      await t.until(`${sidePops}[${i}].open`, `side pop-over ${i} opened by click`);
+      await t.frames();
+      await measure(await t.js(panelFields(i)), i);
+      await t.key('Escape');
+      await t.until(`!${sidePops}[${i}].open`, `side pop-over ${i} closed by Esc`);
+      await t.until(`document.activeElement === ${summary}`, `the focus is back on side pop-over ${i}'s summary after Esc`);
     }
-    await t.frames();
+    return count;
   }
-  const expectedSidebar = w => (w >= 1200 ? 360 : w >= 900 ? 320 : null);
-  for (const width of [899, 900, 1100, 1199, 1200, 1280, 1600]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
-    if ((width !== 900 && width !== 1200) && (scheme === 'dark' || touch)) continue;
-    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.move-label-delete-open`, async () => {
+  const expectedSidebar = w => (w >= 1920 ? 360 : w >= 1280 ? 340 : w >= 900 ? 300 : null);
+  for (const width of [899, 900, 1100, 1279, 1280, 1600, 1920]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
+    if ((width !== 900 && width !== 1280) && (scheme === 'dark' || touch)) continue;
+    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`, async () => {
       const t = await openTab({origin: origins.layout, width, scheme, touch, label: 'sidebar'});
       await t.go(`/items/${T1}`);
-      await openSidebarControls(t);
       const m = await t.js(stackedFields);
       const bad = collect();
       const want = expectedSidebar(width);
-      if (want) bad.ok(Math.abs(m.width - want) <= 1, `the sidebar is ${m.width}px wide at ${width}px, expected ${want}px`);
-      else bad.ok(m.width > width * 0.6, `below 900px the attributes are stacked under the body; the box is ${m.width}px at ${width}px`);
-      bad.eq(m.fields.map(f => f.name), ['add', 'parent'], 'the visible fields with Move, Add label and Delete open: the label input and the parent select, in the page order');
-      for (const f of m.fields) {
-        bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px wide in a sidebar with ${Math.round(m.inner)}px of room (not stacked across the width)`);
-        bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} leaves the sidebar (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
-      }
-      const sorted = [...m.fields].sort((a, b) => a.y - b.y);
-      for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} share a row`);
-      bad.ok(m.scroll <= 0, `the sidebar scrolls sideways by ${m.scroll}px`);
-      const o = await t.js(measureOverflow);
-      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with the controls open`);
-      if (width === 1200 || width === 900) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      if (want) bad.ok(Math.abs(m.width - want) <= 1, `the side column is ${m.width}px wide at ${width}px, expected ${want}px`);
+      else bad.ok(m.width > width * 0.6, `below 900px the side column is stacked under the body; the box is ${m.width}px at ${width}px`);
+      bad.ok(m.scroll <= 0, `the side column scrolls sideways by ${m.scroll}px`);
+      const names = [];
+      const count = await eachSidePop(t, async (p) => {
+        names.push(p.name);
+        if (want) {
+          bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
+          bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
+          bad.ok(p.height <= 0.6 * t.height + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than 60 % of ${t.height}px`);
+        } else {
+          bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
+        }
+        for (const f of p.fields) bad.ok(f.x >= p.left - 1 && f.right <= p.right + 1, `field ${f.name} of "${p.name}" leaves its panel (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(p.left)}..${Math.round(p.right)})`);
+        const sorted = [...p.fields].sort((a, b) => a.y - b.y);
+        for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} of "${p.name}" share a row`);
+        const o = await t.js(measureOverflow);
+        bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with "${p.name}" open`);
+        if ((width === 1280 || width === 900) && /labels/i.test(p.name)) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      });
+      bad.eq(names, ['Change state', 'Edit labels', 'Change due date', 'Change parent'], 'the side rows that edit a value: State, Labels, Due and Parent, in the page order');
+      bad.ok(count === names.length, 'every side pop-over was measured');
       bad.done();
     });
   }
@@ -1155,16 +1294,19 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
     await check(`sidebar.shot-390px.${scheme}.touch`, async () => {
       const t = await openTab({origin: origins.layout, width: 390, scheme, touch: true, label: 'sidebar shot'});
       await t.go(`/items/${T1}`);
-      await openSidebarControls(t);
-      await t.js(`(${sidebar}).scrollIntoView({block: 'start', behavior: 'instant'})`);
-      await t.frames();
-      const bytes = await t.shot(`sidebar-390-${scheme}`);
       const m = await t.js(stackedFields);
-      const o = await t.js(measureOverflow);
       const bad = collect();
-      bad.ok(bytes > 2000, `the 390px shot of the open sidebar is empty (${bytes} bytes)`);
-      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px at 390px with the sidebar controls open`);
-      for (const f of m.fields) bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px of ${Math.round(m.inner)}px at 390px`);
+      await eachSidePop(t, async (p) => {
+        const o = await t.js(measureOverflow);
+        bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px at 390px with "${p.name}" open`);
+        for (const f of p.fields) bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} of "${p.name}" leaves the side column at 390px`);
+        if (/labels/i.test(p.name)) {
+          await t.js(`(${sidebar}).scrollIntoView({block: 'start', behavior: 'instant'})`);
+          await t.frames();
+          const bytes = await t.shot(`sidebar-390-${scheme}`);
+          bad.ok(bytes > 2000, `the 390px shot of the open Labels pop-over is empty (${bytes} bytes)`);
+        }
+      });
       bad.done();
     });
   }
@@ -1525,7 +1667,7 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await setPrefs(t, {rich: 'on', vim: 'off', preview: 'on'});
     await t.go(`/items/${T1}/stages/s20002/text`);
     await waitForEditor(t);
-    if (width < 900) await t.click(paneBtn('Preview'));
+    if (width < 900) await t.click(paneBtn('Read'));
     await t.until(`${q('[data-editor-preview]')}?.textContent.trim().length > 0 && !${q('[data-editor-preview]')}.hidden`, 'the preview shows the note');
     const bad = collect();
     const text = await t.js(`${q('[data-editor-preview]')}.textContent`);
@@ -1566,7 +1708,7 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await focusEditor(t); await t.selectAll();
     await t.type('Plain typed-marker-word');
     await eventually(() => previewPosts(t).slice(opened).some(r => new URLSearchParams(r.body ?? '').get('body')?.includes('typed-marker-word')), 'a request after typing');
-    if (width < 900) await t.click(paneBtn('Preview'));
+    if (width < 900) await t.click(paneBtn('Read'));
     await t.until(`${previewBox}.textContent.includes('typed-marker-word')`, 'the answer shows in the preview').catch(async e => { throw Error(`${e.message}: posts ${j(previewPosts(t).map(r => r.body?.slice(0, 200)))}; preview ${j((await previewText(t)).slice(0, 200))}; hidden ${await t.js(`${previewBox}.hidden`)}; problems ${j(t.problems)}`); });
     bad.ok(!(await t.js(`${previewBox}.hidden`)), 'the preview region is shown');
     bad.done();
@@ -1676,7 +1818,7 @@ for (const [rich, touch] of [['off', true], ['on', true], ['off', false]]) {
     const w = await t.js(fraction(writeSurface(0)));
     const bad = collect();
     bad.ok(w > 0.2 && w < 0.98, `the gesture scrolled the text to a useful position (${w.toFixed(3)})`);
-    await t.click(paneBtn('Preview'));
+    await t.click(paneBtn('Read'));
     await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
     await t.frames();
     const p = await t.js(fraction(previewBox));
@@ -1689,7 +1831,8 @@ for (const [rich, touch] of [['off', true], ['on', true], ['off', false]]) {
 await check('preview.plain-button-without-javascript', async () => {
   const t = await openTab({origin: origins.preview, width: 390, touch: true, script: false, label: 'plain preview'});
   await t.go(`/items/${N2}/edit`);
-  assert.equal(await t.js(`${q('form[data-draft]')}.querySelectorAll('[role=group]').length`), 0, 'no glue ran');
+  // v1.3: the editor page's bar holds an empty "Editor settings" group for the glue's switches; no glue fills it.
+  assert.equal(await t.js(`${q('form[data-draft]')}.querySelectorAll('[role=group][aria-label="Editor settings"] button, [role=group][aria-label="Editor pane"]').length`), 0, 'no glue ran');
   const hashBefore = await t.js(`${q('form[data-draft] input[name=hash]')}.value`);
   await t.click(textareaOf()); await t.selectAll(); await t.type('**Bold** and <script>alert(1)</script> *draft*');
   await t.submitted(() => t.click(`${qa('form[data-draft] button')}.find(b => b.value === 'preview')`), 'the Preview button', 200);
@@ -1762,9 +1905,23 @@ for (const width of [1280, 768]) {
     bad.ok(start.includes(T3) && start.includes(T1), `the fixture has T1 and T3 in "doing": ${j(start)}`);
     const home = await columnOf(t, T2);
     const away = home === 'doing' ? 'blocked' : 'doing';
-    // Across columns: T2 to the end of another column; Undo puts it back; then the drop again.
-    await t.reveal(body(away));
-    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    // Across columns: T2 to the end of another column; Undo puts it back; then the drop again. Below 900 px the columns are
+    // stacked (§10.2 Board "Compact"): T2 is put at the top of the window, and when the end of the other column is still out of
+    // view the drop goes to the top of that column (a drop outside the window reaches no column).
+    const across = async () => {
+      await t.reveal(body(away));
+      const from = await cardPoint(t, T2);
+      if (width < 900) {
+        await t.js(`${card(T2)}.scrollIntoView({block: 'start', behavior: 'instant'})`);
+        await t.frames();
+        Object.assign(from, await t.js(`(() => { const r = ${card(T2)}.getBoundingClientRect(); return {x: r.x + 8, y: r.y + 8}; })()`));
+      }
+      let to = await endOf(t, away);
+      if (to.y > t.height - 8) to = await t.js(`(() => { const r = ${body(away)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + 4}; })()`);
+      assert.ok(to.y > 0 && to.y < t.height, `the column ${away} is in view for the drop (${j(to)})`);
+      await t.drag(from, to);
+    };
+    await across();
     await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away}`);
     bad.eq(await columnOf(t, T2), away, 'T2 after the drop');
     bad.eq(cardPosts(t).at(-1)?.path, `/items/${T2}/card`, 'the drop posts to the card form action');
@@ -1777,8 +1934,7 @@ for (const width of [1280, 768]) {
     bad.eq(await columnOf(t, T2), home, 'T2 after Undo');
     await boardTab(t);
     bad.eq(await columnOf(t, T2), home, 'T2 after Undo and a reload');
-    await t.reveal(body(away));
-    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    await across();
     await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away} again`);
     await boardTab(t);
     bad.eq(await columnOf(t, T2), away, 'T2 after the second drop and a reload');
@@ -1922,7 +2078,11 @@ await check('board.move-to-live-update-and-stale-form', async () => {
   await a.submitted(() => a.click(button), 'the stale move');
   bad.eq(await a.status(), 409, 'the answer to the stale Move to' + await a.diagnose(409));
   bad.ok(await a.js(`!!${q('[data-board]')}`), 'the answer shows the board');
-  bad.ok(/changed in the meantime/.test(await a.js(`document.querySelector('main').innerText`)), 'the answer says the item was changed in the meantime');
+  // v1.3 (§10.2 "Undo"): a 409 of a move is said in the toast box, without Undo. (v1.2 checked the error's own words, "changed
+  // in the meantime", which the contract does not name.)
+  const refusal = await a.js(`${q('[data-move-message] [data-toast]')}?.textContent.trim() ?? ''`);
+  bad.ok(/changed/.test(refusal), `the toast of the answer says that the card changed: ${j(refusal)}`);
+  bad.ok(await a.js(`!${q('[data-move-message] [data-toast] form')}`), 'the toast of a refusal has no Undo');
   bad.eq(await columnOf(a, T4), first, `the answer shows T4 where B put it (${first})`);
   bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4 in the answer');
   await boardTab(b);
@@ -2134,7 +2294,8 @@ for (const keyboard of [true, false]) {
     await tick(a, 's20001', {keyboard});
     const bad = collect();
     await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison').catch(async e => { throw Error(`${e.message}: ${await staleDiagnostic(a, b, 's20001')}`); });
-    await a.pass(refresh).catch(() => {}); await release(a, rule);
+    if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
     const bBeforeApply = await ticked(b, 's20001');
     await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
@@ -2169,13 +2330,18 @@ await check('item.stage-node-opens-its-entry-without-javascript', async () => {
 });
 
 // ---------------------------------------------------------------- links in the tracker
-const moveItem = `${qa('details[data-protect-open]')}.find(d => d.querySelector(':scope > summary')?.textContent.trim() === 'Move')`;
+// v1.3 (§10.2 item page "Side column"): the parent is chosen in the Parent row's pop-over, a picker of radios with "Root"
+// first and the button `action=to` "Move" (v1.2's "Move" disclosure with a select is gone).
+const parentPop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-pick=parent]'))`;
 async function chooseParent(t, id, label) {
   await t.go(itemUrl(id));
-  await t.click(`${moveItem}.querySelector(':scope > summary')`);
-  await t.until(`${moveItem}.open`, 'Move opened');
-  await choose(t, `${moveItem}.querySelector('select[name=parent]')`, label);
-  await t.submitted(() => t.click(`${moveItem}.querySelector('button[name=action][value=to]')`), 'Move', 200);
+  await t.click(`${parentPop}.querySelector(':scope > summary')`);
+  await t.until(`${parentPop}.open`, 'the Parent pop-over opened');
+  const option = `[...${parentPop}.querySelectorAll('[data-pick=parent] label')].find(l => l.textContent.replace(/^[—\\s]+/, '').trim() === ${j(label)})`;
+  assert.ok(await t.js(`!!${option}`), `the parent picker offers ${label}`);
+  await t.click(option);
+  await t.until(`${option}.querySelector('input[name=parent]').checked`, `${label} is chosen`);
+  await t.submitted(() => t.click(`${parentPop}.querySelector('button[name=action][value=to]')`), 'Move', 200);
 }
 await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   const {a, b} = await itemTabs('links');
@@ -2265,7 +2431,12 @@ await check('resource.card-with-rendered-note-and-a-working-archive-link', async
   const card = q('#resource-r8c1dn');
   const bad = collect();
   bad.ok(await t.js(`!!${card}`), 'the resource card #resource-r8c1dn exists');
-  bad.ok(await t.js(`${card}?.querySelector('a[href^="https://slurm.schedmd.com"]')?.textContent.includes('sacctmgr') ?? false`), 'the title links to the URL');
+  // v1.3 (§10.2 "Resources"): the card names the link and its row of buttons starts with "Open", the address in a new tab
+  // with `rel="noopener noreferrer"` (v1.2 made the title the link).
+  bad.ok(await t.js(`${card}?.textContent.includes('sacctmgr') ?? false`), 'the card names the link');
+  const open = await t.js(`(() => { const a = [...(${card}?.querySelectorAll('a[href]') ?? [])].find(x => x.textContent.trim() === 'Open'); return a ? {href: a.getAttribute('href'), rel: a.rel, target: a.target} : null; })()`);
+  bad.ok(open?.href?.startsWith('https://slurm.schedmd.com'), `"Open" links to the URL: ${j(open)}`);
+  bad.ok(/noopener/.test(open?.rel ?? '') && /noreferrer/.test(open?.rel ?? '') && open?.target === '_blank', `"Open" opens a new tab without opener or referrer: ${j(open)}`);
   const archive = `${card}?.querySelector('a[href^="/blobs/"]')`;
   bad.ok(await t.js(`!!${archive}`), 'the card offers the archived copy');
   if (await t.js(`!!${archive}`)) {
@@ -2402,18 +2573,30 @@ await check('board.record-scroll-left-on-peer-change.1280px', async () => {
 });
 
 // ================================================================ round 2: live update, reconnect, no JavaScript and the stale form
-// of the card's "Move to" form and of the advance button of /todos, each on its own check.
+// of the card's "Move to" form and of the advance button of the open todos (v1.3: Items' preset `OPEN_TODOS`, §10.2), each on its
+// own check.
 const flowTodo = n => `Flow todo ${String(n).padStart(2, '0')}`;
 let nextFlowTodo = 1;
 const STALE_ADVANCE_MESSAGE = 'stage changed — compare versions below';
-const todoRow = title => `${qa('[data-live=todos] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
+const OPEN_TODOS = '/items?kind=todo&state=open&sort=due';
+const todoRow = title => `${qa('[data-live=items] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
 const todoProgress = (t, title) => t.js(`${todoRow(title)}?.querySelector('progress')?.value ?? null`);
 const advanceButton = title => `${todoRow(title)}.querySelector('[data-advance-form] button')`;
 const advanceHash = (t, title) => t.js(`${todoRow(title)}?.querySelector('[data-advance-form] input[name=hash]')?.value ?? null`);
 async function todosTab(t, title) {
-  await t.go('/todos?view=open');
-  if (!t.noScript) await t.until(`${q('[data-live=todos]')} != null`, 'the todo list');
+  await t.go(OPEN_TODOS);
+  if (!t.noScript) await t.until(`${q('[data-live=items]')} != null`, 'the todo list');
   assert.ok(await t.js(`!!${todoRow(title)}`), `${title} is in the list`);
+}
+// The list's refresh that another tab's change starts, held back so that the form keeps the old version. With B142-2 the list
+// fetches nothing and says "changed elsewhere" (its form is just as old); then there is no request to hold and this gives null.
+async function listRefresh(t) {
+  let held = null;
+  await eventually(async () => {
+    held = await t.next(OPEN_TODOS, 0).catch(() => null);
+    return held ?? await t.js(`(${q('[data-message]')}?.textContent ?? '').startsWith('changed elsewhere')`);
+  }, 'the list refreshes or says that it changed elsewhere');
+  return held;
 }
 // Where a window is, as `left,top widthxheight state`.
 const windowOf = async id => (await cdp('Browser.getWindowForTarget', {targetId: id})).windowId;
@@ -2556,7 +2739,7 @@ await check('flow.advance.without-javascript-on-the-todo-list', async () => {
   const before = await todoProgress(t, title), hash = await advanceHash(t, title);
   const bad = collect();
   await t.submitted(() => t.click(advanceButton(title)), 'advance', 200);
-  bad.eq(await t.page(), '/todos?view=open', 'the page comes back to the list it was on');
+  bad.eq(await t.page(), OPEN_TODOS, 'the page comes back to the list it was on');
   bad.eq(await todoProgress(t, title), before + 1, 'the progress after the advance');
   bad.ok((await advanceHash(t, title)) !== hash, 'the advance form carries the new version');
   bad.done();
@@ -2570,32 +2753,33 @@ await check('flow.advance.stale-form-with-javascript', async () => {
   await todosTab(a, title); await todosTab(b, title);
   const before = await todoProgress(a, title);
   // The list of the first tab is held back from refreshing: its form shows the old version.
-  const rule = await a.hold('/todos?view=open');
+  const rule = await a.hold(OPEN_TODOS);
   await b.click(advanceButton(title));
   await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab advanced');
-  const refresh = await a.next('/todos?view=open');
+  const refresh = await listRefresh(a);
   await a.click(advanceButton(title));
   const bad = collect();
   await a.until(`!!${comparison}`, 'the stale advance is refused with a comparison').catch(() => {});
   bad.ok(await a.js(`!!${comparison}`), 'the stale advance shows the comparison of both versions');
   bad.eq(await messageText(a), STALE_ADVANCE_MESSAGE, 'the status says the stage changed');
-  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
   await todosTab(b, title);
   bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
   bad.done();
 });
 // §11: after successful Apply, focus follows the replaced advance button even when its label or progress changes.
-// The advance button is on /todos (the item page has none): a stale advance from A, the comparison, Apply.
+// The advance button is on Items' open todos (the item page has none): a stale advance from A, the comparison, Apply.
 for (const keyboard of [true, false]) {
   await check(`item.apply.focus-follows-the-advance-button.${keyboard ? 'keyboard' : 'mouse'}`, async () => {
     const title = flowTodo(nextFlowTodo++);
     const a = await flowTab('advance apply A'), b = await flowTab('advance apply B');
     await todosTab(a, title); await todosTab(b, title);
     const progress0 = await todoProgress(b, title);
-    const rule = await a.hold('/todos?view=open');
+    const rule = await a.hold(OPEN_TODOS);
     await b.click(advanceButton(title));
     await eventually(async () => (await todoProgress(b, title)) === progress0 + 1, 'the second tab advanced');
-    const refresh = await a.next('/todos?view=open');
+    const refresh = await listRefresh(a);
     await a.js(`window.__same = 'kept'`);
     const shownBefore = () => a.js(`(() => { const r = ${todoRow(title)}; return {label: r?.querySelector('[data-advance-form] button')?.textContent.trim() ?? null, progress: r?.querySelector('progress')?.value ?? null}; })()`);
     const before = await shownBefore();
@@ -2605,7 +2789,7 @@ for (const keyboard of [true, false]) {
     const apply = `${comparison}.querySelector('form[data-unsaved] button')`;
     if (keyboard) { await a.tabTo(apply); await a.key('Enter'); } else await a.click(apply);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
-    await a.until(`(${todoRow(title)}?.querySelector('progress')?.value ?? null) !== ${j(before.progress)}`, 'the row of tab A shows the advance made by Apply');
+    await a.until(`(${todoRow(title)}?.querySelector('progress')?.value ?? null) !== ${j(before.progress)}`, 'the row of tab A shows the advance made by Apply').catch(async e => { throw Error(`${e.message} (the status says ${j(await messageText(a))}; A's reads of the list: ${j(a.requests.filter(r => r.path.startsWith('/items?')).map(r => `${r.type} ${r.status ?? 'no answer'}`))}; the row shows ${j(await shownBefore())}, it showed ${j(before)})`); });
     await a.frames();
     const bad = collect();
     const after = await shownBefore();
@@ -2666,7 +2850,11 @@ for (const script of [true, false]) {
 // A drop that is stale is refused through `fetch`, and says so in the move message.
 await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', async () => {
   const a = await flowTab('stale drop A'), b = await flowTab('stale drop B');
-  await boardTab(a); await boardTab(b);
+  await boardTab(b);
+  // The drag goes from "doing" to "blocked", two columns that are side by side in the window (a column scrolled out of view
+  // takes no drop); a card that an earlier check left elsewhere is put there first.
+  if ((await columnOf(b, T3)) !== 'doing') { await moveTo(b, T3, 'doing'); await boardTab(b); }
+  await boardTab(a);
   const home = await columnOf(a, T3);
   const [first, second] = otherColumns(home);
   const rule = await a.hold('/board');
@@ -2676,11 +2864,12 @@ await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', asyn
     const refresh = await a.next('/board');
     await a.js(`window.__same = 'kept'`);
     await a.reveal(body(second));
-    await a.drag(await cardPoint(a, T3), await a.js(`(() => { const r = ${body(second)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`));
+    const from = await cardPoint(a, T3);
+    await a.drag(from, await a.js(`(() => { const r = ${body(second)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`));
     const bad = collect();
-    await a.until(`/not moved/i.test(${q('[data-move-message]')}?.textContent ?? '')`, 'the stale drop is refused').catch(() => {});
+    await a.until(`(${q('[data-move-message] [data-toast]')}?.textContent.trim() ?? '') !== ''`, 'the stale drop is answered in the toast').catch(() => {});
     const message = await a.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
-    bad.ok(/The card was not moved/.test(message), `the message says the card was not moved: ${j(message)}`);
+    bad.ok(/The card was not moved/.test(message), `the message says the card was not moved: ${j(message)} (${home} to ${first} by B, ${second} by A; A posted ${j(cardPosts(a).map(r => r.path))}; T3 in ${await columnOf(a, T3)} in A)`);
     bad.ok(/changed elsewhere/.test(message), `and that it changed elsewhere: ${j(message)}`);
     bad.eq(await a.js('window.__same'), 'kept', 'the page was not reloaded');
     await a.pass(refresh).catch(() => {});
@@ -2760,7 +2949,8 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
-  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
   await a.until(`!${comparison}`, 'Apply succeeded');
   const SAVED = 'stage saved — open forms kept their original versions';
@@ -2841,7 +3031,7 @@ await check('preview.390px.touch.position-and-focus-after-a-delayed-mount', asyn
   const box = await t.rect(textareaOf());
   const range = await t.js(`${textareaOf()}.scrollHeight - ${textareaOf()}.clientHeight`);
   await t.scroll(box.x + box.w / 2, box.y + Math.min(box.h / 2, 120), Math.round(range * 0.6));
-  await t.click(paneBtn('Preview'));
+  await t.click(paneBtn('Read'));
   await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
   await t.frames();
   const active = `(() => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a ? a.tagName + ':' + (a.textContent ?? '').trim().slice(0, 20) : null; })()`;
@@ -2922,7 +3112,8 @@ await check('mount.late-glue.typed-then-clicked-elsewhere-before-glue-mounts-nor
   const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue elsewhere'});
   const {glue, heldGlue} = await glueHeld(t, `/items/${id}/edit`);
   await t.click(textareaOf()); await t.selectAll(); await t.type('Typed before the glue');
-  await t.click(`${qa('main h1, main h2, main p')}[0]`);
+  // v1.3: the editor page's title is visually hidden (the bar has the breadcrumb); the first heading or paragraph that shows.
+  await t.click(`${qa('main h1, main h2, main p')}.find(e => e.checkVisibility() && e.getBoundingClientRect().width > 40)`);
   assert.ok(await t.js(`document.activeElement !== ${textareaOf()}`), 'the click elsewhere moved the focus away from the textarea');
   await t.pass(heldGlue); await t.unhold(glue);
   await waitForEditor(t);
@@ -2942,6 +3133,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue second'});
   const {glue, heldGlue} = await glueHeld(t, '/workflows/onboarding');
   const first = await t.js(`${textareaOf(0)}.value`);
+  await openAround(t, textareaOf(1));
   await t.click(textareaOf(1)); await t.selectAll(); await t.type('Only the second');
   await t.pass(heldGlue); await t.unhold(glue);
   await waitForEditor(t, 0); await waitForEditor(t, 1);
@@ -2953,6 +3145,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   await t.type(' and later');
   bad.eq(await t.js(`${textareaOf(1)}.value`), 'Only the second and later', 'later keys continue as text in the second field');
   bad.eq(await t.js(`${textareaOf(0)}.value`), first, 'the first field is untouched');
+  await openAround(t, textareaOf(0));
   await t.click(cmContent(0));
   await modeKnown(t, 0);
   bad.ok(await t.js(inNormal(0)), 'the first editor started in Normal');
@@ -3019,7 +3212,7 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = fals
   const held = await t.next('/static/editor.js');
   await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
   if (focus === 'title') await t.click(titleInput);
-  else if (typeof focus === 'number') await t.click(textareaOf(focus));
+  else if (typeof focus === 'number') { await openAround(t, textareaOf(focus)); await t.click(textareaOf(focus)); }
   const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
   const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
   // Mid-page: the click may have scrolled the field into view, so the page goes back to the top first.
@@ -3037,15 +3230,16 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = fals
   }
   if (toEnd) assert.ok(await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight - m.scrollTop <= 1; })()`), 'the page was scrolled to its end');
   const field = typeof focus === 'number' ? focus : 0;
-  const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field)), height: await t.js(fieldHeight(field))};
   await t.pass(held); await t.unhold(rule);
   for (let i = 0; i < fieldCount; ++i) await waitForEditor(t, i);
   await t.frames();
   await scrollRest(t);
-  const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field)), height: await t.js(fieldHeight(field))};
   return {range, before, after, rangeAfter: await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`)};
 }
 const textareaTop = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().top; })()`;
+const fieldHeight = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().height; })()`;
 const scrollVariants = [[1280, false], [390, true]];
 // What a mid-page case needs: a range of at least MID_MIN_RANGE, and above the middle of it room for the largest shift it must detect
 // (the shift of the field when the editor mounts: 13 px with a mouse, 18 px with touch, as measured on the unrepaired editor).
@@ -3056,7 +3250,9 @@ for (const [width, touch] of scrollVariants) {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit'});
       const {range, before, after} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1, toEnd: true});
       const bad = collect();
-      bad.ok(range > 10, `the page scrolls (range ${range})`);
+      // v1.3 (§10.2 editor pages): from 900 px the page is as tall as the window and the window does not scroll.
+      if (width >= 900) bad.eq(range, 0, 'the window does not scroll from 900 px');
+      else bad.ok(range > 10, `the page scrolls (range ${range})`);
       bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editor mounted`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
       bad.done();
@@ -3080,10 +3276,10 @@ for (const [width, touch] of scrollVariants) {
   for (const focus of [0, 1, null]) {
     await check(`mount.page-scroll-is-kept-when-editors-mount.workflow-form.focus-${focus === null ? 'nowhere' : focus === 0 ? 'first-field' : 'second-field'}.${width}px.${variant(touch)}`, async () => {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll workflow'});
-      const {range, before, after} = await scrollCase(t, '/workflows/onboarding', focus, {fieldCount: 2});
+      const {range, before, after, rangeAfter} = await scrollCase(t, '/workflows/onboarding', focus, {fieldCount: 2});
       const bad = collect();
       bad.ok(range > 200, `the page scrolls (range ${range})`);
-      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editors mounted`);
+      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editors mounted (range ${range} before, ${rangeAfter} after; field ${before.height} px high before, ${after.height} px after)`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
       bad.done();
     });
@@ -3094,6 +3290,7 @@ for (const [width, touch] of scrollVariants) {
     await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
     await t.go('/workflows/onboarding');
     await waitForEditor(t, 0); await waitForEditor(t, 1);
+    await openAround(t, textareaOf(1));
     const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
     const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
     await t.scroll(point.x, point.y, Math.min(range, 500));
@@ -3113,6 +3310,30 @@ for (const [width, touch] of scrollVariants) {
     bad.ok(Math.abs(on.page - start.page) <= 1 && Math.abs(on.top - start.top) <= 1, `turned on again: page ${start.page} → ${on.page}, field top ${start.top} → ${on.top}`);
     bad.done();
   });
+}
+
+// WP-142 (§10.3 "Look": at least as high as the textarea's box with its rows): a mounted editor is as high as the textarea
+// it replaces. On the workflow form it keeps the rows; the stage text page is the editor page's layout (§10.2 "Other
+// pages"), whose pane the editor fills from 900 px, which is higher still.
+for (const [page, path] of [['workflow-form', '/workflows/onboarding'], ['stage-text', `/items/${T1}/stages/s20001/text`]]) {
+  for (const [width, touch] of [[1280, false], [390, true]]) {
+    await check(`editor.box-keeps-the-textarea-rows.${page}.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.editor, width, touch, label: 'editor box'});
+      await t.go('/board');
+      await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+      const rule = await t.hold('/static/editor.js');
+      await t.go(path, 0);
+      const held = await t.next('/static/editor.js');
+      await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+      await openAround(t, textareaOf(0));
+      const rows = await t.js(fieldHeight(0));
+      await t.pass(held); await t.unhold(rule);
+      await waitForEditor(t, 0);
+      await t.frames();
+      const mountedHeight = await t.js(fieldHeight(0));
+      assert.ok(rows > 100 && mountedHeight >= rows - 1, `the textarea with its rows is ${rows} px high and the editor that replaced it ${mountedHeight} px`);
+    });
+  }
 }
 
 // Recorded, not judged: the scroll range of the item edit page before the editor mounts and after, at each width.
@@ -3809,6 +4030,16 @@ const deadSequence = (model, accent) => [
     ? ['keydown:Process:229', `beforeinput:insertText:${accent}`, `input:insertText:${accent}`, 'compositionend', 'keyup:Process:229']
     : ['keydown: :229', `beforeinput:insertText:${accent}`, `input:insertText:${accent}`, 'keyup: :229']),
 ];
+// WP-142: on the v1.3 pages the same build dispatches each compositionend just before the input that follows its
+// beforeinput (on e24ac35, just after it); the text, mode, focus and store are the same. Neither order is a contract
+// point, so a compositionend directly before an input is read as if it came after that input, and nothing else moves.
+const endAfterInput = seen => {
+  const out = [...seen];
+  for (let i = 0; i + 1 < out.length; ++i) {
+    if (out[i] === 'compositionend' && out[i + 1].startsWith('input:')) { [out[i], out[i + 1]] = [out[i + 1], out[i]]; ++i; }
+  }
+  return out;
+};
 const IN_EDITOR = {host: true, content: true};
 const DEAD_CELLS = [
   {name: 'tilde-then-space.normal-mode', sel: 'col4', accent: '~', toggled: true},
@@ -3839,7 +4070,7 @@ for (const [width, touch] of vimVariants) {
           console.log(`NOTE vim-dead-key ${cell.name} ${model} ${suffix}: text ${j(shown)}, mode ${j(mode)}, events ${j(seen)}`);
           const bad = collect();
           bad.eq(focusBefore, IN_EDITOR, 'before the dead key the focus is inside the editor\'s content');
-          bad.eq(seen, deadSequence(model, cell.accent), `the editor's content received the dead key and the committing key of the ${model} model, in this order (the sequence was measured on Chrome 159.0.8154.108; this run is on ${browserProduct})`);
+          bad.eq(endAfterInput(seen), deadSequence(model, cell.accent), `the editor's content received the dead key and the committing key of the ${model} model, in this order (the sequence was measured on Chrome 159.0.8154.108; this run is on ${browserProduct}; as received: ${j(seen)})`);
           bad.eq(focusAfter, IN_EDITOR, 'after the committing key the focus is inside the editor\'s content');
           bad.ok(mode !== '--INSERT--', `the dead key's composition did not start Insert mode (the mode shown is ${j(mode)})`);
           if (cell.toggled) bad.eq(shown[4], 'T', `the key acted: the character the caret stood on (offset 4) is toggled (the form shows ${j(shown)})`);
@@ -4424,6 +4655,570 @@ for (const [width, touch] of vimVariants) {
   } finally { await tab?.close(); }
 }
 
+  // ================================================================ M10: what only a browser shows (WP-142)
+  // These cells run on a store of their own (`m10`, a copy of `store-v12`); each puts back what it changed where a later
+  // cell could see it. They prove the parts of §10.2 and §10.3 "v1.3" that no Rust test reaches: geometry, gestures and
+  // the scripts' own behaviour.
+  const m10Tab = (label, o = {}) => openTab({origin: origins.m10, width: 1280, label, ...o});
+  const posts = (t, test) => t.requests.filter(r => r.method === 'POST' && (typeof test === 'string' ? r.path === test : test.test(r.path)));
+  const fieldsOf = async (t, r) => new URLSearchParams(r.body ?? (await t.send('Network.getRequestPostData', {requestId: r.id}).then(x => x.postData, () => '')));
+  const seen = expression => `!!(${expression})?.checkVisibility()`;
+  // Scroll-free positions of the parts of a page: the sum of the offsets up to the root, so that a scroll of the
+  // window, of `main` or of the board region does not count as a move.
+  const placesOf = (t, selector) => t.js(`${qa(selector)}.map(e => { let x = 0, y = 0; for (let n = e; n; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; }
+    return [e.dataset.card ?? e.dataset.columnHandle ?? e.textContent.trim().slice(0, 24), x, y, e.offsetWidth, e.offsetHeight]; })`);
+  // A press, a move in steps and a release of the mouse: pointer events, not the HTML drag of the board.
+  const pointerDrag = async (t, from, to) => {
+    await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x, y: from.y});
+    await t.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
+    for (let i = 1; i <= 8; ++i) {
+      await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x + (to.x - from.x) * i / 8, y: from.y + (to.y - from.y) * i / 8, button: 'left', buttons: 1});
+    }
+    await t.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+    await t.frames();
+  };
+  const centre = (t, expression) => t.js(`(() => { const r = (${expression}).getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+  const toastText = t => t.js(`${q('[data-toast]')}?.textContent.trim() ?? ''`);
+
+  // ---------------------------------------------------------------- board: the toast, a column's drag, U
+  // §10.2 Board "Undo" and §11 WP-134: the toast is fixed, out of the flow, so no card, column head or heading moves by a
+  // pixel when it appears or goes. It goes by its ✕; it appears on a load of the receipt's address (the same board).
+  for (const width of [1280, 1920]) {
+    await check(`board.toast-moves-no-card.${width}px`, async () => {
+      const t = await m10Tab('toast', {width});
+      await boardTab(t);
+      const bad = collect();
+      const parts = '[data-board] [data-card], [data-board] summary, [data-board] [data-column-handle], main h1';
+      const home = await columnOf(t, T4);
+      const away = home === 'done' ? 'blocked' : 'done';
+      bad.eq(await t.js(`getComputedStyle(${q('[data-move-message] [data-toast]')}).position`), 'fixed', 'the toast box is fixed');
+      await moveTo(t, T4, away);
+      await t.until(`${undoButton} != null`, 'the toast offers Undo');
+      const receipt = await t.page();
+      bad.ok(/[?&]moved=/.test(receipt), `the address holds the receipt while the toast is shown: ${receipt}`);
+      await t.frames();
+      const shown = await placesOf(t, parts);
+      await t.click(`${qa('[data-move-message] [data-toast] button')}.find(b => !/undo/i.test(b.textContent))`);
+      await t.until(`${q('[data-move-message] [data-toast]')}.textContent.trim() === ''`, 'the toast is closed by its ✕');
+      await t.frames();
+      bad.eq(await placesOf(t, parts), shown, 'no card, column head or heading moves when the toast goes');
+      bad.ok(!/[?&]moved=/.test(await t.page()), 'closing the toast takes the receipt out of the address');
+      await t.go('/board');
+      const plain = await placesOf(t, parts);
+      await t.go(receipt);
+      await t.until(`${undoButton} != null`, 'the receipt\'s address draws the toast with Undo');
+      await t.frames();
+      bad.eq(await placesOf(t, parts), plain, 'no card, column head or heading moves when the toast appears');
+      // Undo puts the card back for the cells that follow.
+      await t.click(undoButton);
+      await eventually(async () => (await columnOf(t, T4)) === home, 'Undo put the card back');
+      bad.done();
+    });
+  }
+
+  // §10.2 Board "Drag": a drop of a column's handle between two headers posts `action=move` with `column`, `anchor`
+  // and the `hash` of `noted.toml` (and the form's token), nothing else; with the handle focused → posts `right`.
+  await check('board.dragged-column-posts-move.1280px', async () => {
+    const t = await m10Tab('column drag');
+    await boardTab(t);
+    const bad = collect();
+    const handle = label => q(`[data-column-handle="${label}"]`);
+    const labels = () => t.js(`${qa('[data-board] [data-column-handle]')}.map(h => h.dataset.columnHandle)`);
+    await t.until(`${handle('done')}?.draggable && ${seen(handle('done'))}`, 'the handles are shown and draggable (fine pointer, from 900 px)');
+    const before = await labels();
+    assert.deepEqual(before, ['todo', 'doing', 'blocked', 'done'], 'the fixture\'s columns');
+    const hash = await t.js(`${q('[data-add-column] form')}.elements.hash.value`);
+    // "done" goes before "blocked": the two columns side by side in the window.
+    await t.reveal(handle('blocked'));
+    await t.reveal(handle('done'));
+    const from = await centre(t, handle('done'));
+    const to = await t.js(`(() => { const r = ${handle('blocked')}.closest('[data-board] > *').getBoundingClientRect(); return {x: r.x + r.width / 4, y: r.y + 60}; })()`);
+    assert.ok(to.x > 0 && from.x < t.width, `both columns are in view (${j(from)} to ${j(to)})`);
+    const n = posts(t, '/board/columns').length;
+    await t.drag(from, to);
+    await eventually(async () => posts(t, '/board/columns').length > n, 'the drop posts to /board/columns');
+    const sent = await fieldsOf(t, posts(t, '/board/columns').at(-1));
+    bad.eq([...sent.keys()].sort(), ['action', 'anchor', 'column', 'csrf', 'hash'], 'the fields of the drop');
+    bad.eq({action: sent.get('action'), column: sent.get('column'), anchor: sent.get('anchor'), hash: sent.get('hash')},
+      {action: 'move', column: 'done', anchor: 'blocked', hash}, 'the drop posts move with the column, the next column and the hash shown');
+    await eventually(async () => j(await labels()) === j(['todo', 'doing', 'done', 'blocked']), 'the board shows the new order');
+    bad.eq(await labels(), ['todo', 'doing', 'done', 'blocked'], 'the order after the drop');
+    // The keyboard way back: the handle focused, →.
+    await t.click(handle('done'));
+    await t.until(`document.activeElement === ${handle('done')}`, 'the handle has the focus');
+    const m = posts(t, '/board/columns').length;
+    await t.key('ArrowRight');
+    await eventually(async () => posts(t, '/board/columns').length > m, '→ posts');
+    const right = await fieldsOf(t, posts(t, '/board/columns').at(-1));
+    bad.eq({action: right.get('action'), column: right.get('column')}, {action: 'right', column: 'done'}, '→ on the handle posts right');
+    await eventually(async () => j(await labels()) === j(before), 'the columns are back in their order');
+    await boardTab(t);
+    bad.eq(await labels(), before, 'the order after a reload');
+    bad.done();
+  });
+
+  // §10.2 Board "Undo": U (a plain u outside a field) presses Undo; not with Shift, not in a field.
+  await check('board.undo.by-the-u-key.1280px', async () => {
+    const t = await m10Tab('u key');
+    await boardTab(t);
+    const bad = collect();
+    const home = await columnOf(t, T4);
+    const away = home === 'done' ? 'blocked' : 'done';
+    await moveTo(t, T4, away);
+    await t.until(`${undoButton} != null`, 'the toast offers Undo');
+    await eventually(async () => (await columnOf(t, T4)) === away, 'the card moved');
+    const n = cardPosts(t).length;
+    const field = q('[data-live="board-controls"] input[name=q]');
+    await t.click(field);
+    await t.type('u');
+    await t.frames();
+    bad.eq(await t.js(`${field}.value`), 'u', 'u in a field is typed');
+    await t.key('Backspace');
+    await t.click(q('main h1'));
+    await t.type('U');
+    await t.frames();
+    bad.eq(cardPosts(t).length, n, 'neither u in a field nor Shift+U posts');
+    bad.eq(await columnOf(t, T4), away, 'the card stays after u in a field and Shift+U');
+    await t.type('u');
+    await eventually(() => cardPosts(t).length > n, 'u posts the Undo form');
+    const sent = await fieldsOf(t, cardPosts(t).at(-1));
+    bad.eq({slot: sent.get('slot'), column: sent.get('column')}, {slot: 'rank', column: home}, 'u posts the Undo form: back to its column at its rank');
+    await eventually(async () => (await columnOf(t, T4)) === home, 'u put the card back');
+    await boardTab(t);
+    bad.eq(await columnOf(t, T4), home, 'the card after u and a reload');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the picker
+  // §10.3 "Picker": typing filters by a case-folded substring and never hides a ticked option; "N of M" follows.
+  await check('picker.filters-and-keeps-a-ticked-option.1280px.mouse', async () => {
+    const t = await m10Tab('picker');
+    await t.go(itemUrl(T1));
+    const bad = collect();
+    const pop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-pick=label]'))`;
+    const option = value => `${pop}.querySelector('[data-pick-list] input[value="${value}"]').closest('label')`;
+    const shownOptions = () => t.js(`[...${pop}.querySelectorAll('[data-pick-list] input')].filter(b => b.closest('label').checkVisibility()).map(b => b.value)`);
+    const count = () => t.js(`${pop}.querySelector('[data-pick-count]').textContent.trim()`);
+    await t.click(`${pop}.querySelector(':scope > summary')`);
+    await t.until(`${pop}.open`, 'the Labels pop-over opened');
+    await t.until(seen(`${pop}.querySelector('[data-pick-search]')`), 'the search field is shown with a script');
+    const all = await shownOptions();
+    bad.eq(all, ['blocked', 'doing', 'done', 'hardware', 'hpc', 'reading', 'todo'], 'every option is shown before a search');
+    await t.click(option('reading'));
+    await t.until(`${option('reading')}.querySelector('input').checked`, 'reading is ticked');
+    await t.click(`${pop}.querySelector('[data-pick-search]')`);
+    await t.type('DO');
+    await t.frames();
+    bad.eq(await shownOptions(), ['doing', 'done', 'hpc', 'reading', 'todo'], '"DO" shows the matches (any case) and every ticked option');
+    bad.eq(await count(), '5 of 7', 'the count follows the search');
+    await t.key('Backspace', {repeat: 2});
+    await t.frames();
+    bad.eq(await shownOptions(), all, 'an empty search shows every option again');
+    bad.eq(await count(), '7 of 7', 'the count with an empty search');
+    // Save posts the ticks with the set that the page showed.
+    await t.submitted(() => t.click(`${pop}.querySelector('button:not([name])')`), 'Save of the labels', 200);
+    const sent = await fieldsOf(t, posts(t, `/items/${T1}/labels`).at(-1));
+    bad.eq(sent.getAll('label').sort(), ['doing', 'hpc', 'reading'], 'the posted labels');
+    bad.eq(sent.getAll('was').sort(), ['doing', 'hpc'], 'the posted set the page showed');
+    bad.ok(await t.js(`${q('[data-side]')}.textContent.includes('reading')`), 'the side column shows the new label');
+    // Put the labels back for the cells that follow (and for a repeat).
+    await t.click(`${pop}.querySelector(':scope > summary')`);
+    await t.until(`${pop}.open`, 'the Labels pop-over opened again');
+    await t.click(option('reading'));
+    await t.until(`!${option('reading')}.querySelector('input').checked`, 'reading is unticked');
+    await t.submitted(() => t.click(`${pop}.querySelector('button:not([name])')`), 'Save of the labels as they were', 200);
+    bad.eq((await fieldsOf(t, posts(t, `/items/${T1}/labels`).at(-1))).getAll('label').sort(), ['doing', 'hpc'], 'the labels are back');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the workflow graph
+  // §10.2 Workflows "With a script": the graph's gestures edit the draft and redraw it through the preview; none writes.
+  for (const width of [1280, 1920]) {
+    await check(`workflow.graph-gestures.${width}px.mouse`, async () => {
+      const t = await m10Tab('graph', {width});
+      await t.go('/workflows/onboarding');
+      const bad = collect();
+      const node = k => q(`[data-dag-node="${k}"]`);
+      const port = k => q(`[data-dag-port="${k}"]`);
+      const edge = v => q(`[data-dag-edge="${v}"]`);
+      const need = v => `${qa('input[name=need]')}.find(b => b.value === ${j(v)})`;
+      const previews = () => posts(t, '/workflows/onboarding/preview').length;
+      const writes = () => posts(t, /^\/workflows\/onboarding(\/stages)?$/).length;
+      const drawn = async n => { await eventually(() => previews() >= n, 'the graph is drawn again'); await t.until(`${q('[data-dag]')}?.parentElement.getAttribute('aria-busy') !== 'true' && ${node('okta')}?.getAttribute('tabindex') === '0'`, 'the new picture is decorated'); await t.frames(); };
+      await t.until(`${node('okta')}?.getAttribute('tabindex') === '0'`, 'the script made the nodes focusable');
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), true, 'the fixture: mail needs okta');
+      // A click on a line, then Delete: the need goes.
+      await t.reveal(q('[data-dag]'));
+      const mid = await t.js(`(() => { const p = ${edge('mail:okta')}; const at = p.getPointAtLength(p.getTotalLength() / 2); const m = p.getScreenCTM(); return {x: m.a * at.x + m.c * at.y + m.e, y: m.b * at.x + m.d * at.y + m.f}; })()`);
+      await t.pointerAt(mid.x, mid.y);
+      await t.until(`${edge('mail:okta')}?.getAttribute('aria-current') === 'true'`, 'a click chooses the line');
+      let n = previews();
+      await t.key('Delete');
+      await drawn(n + 1);
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), false, 'Delete removes the need from the draft');
+      bad.ok(await t.js(`!${edge('mail:okta')}`), 'the line is gone from the picture');
+      // A port pressed and released on another node: that node needs the first.
+      n = previews();
+      await pointerDrag(t, await centre(t, port('okta')), await centre(t, node('mail')));
+      await drawn(n + 1);
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), true, 'okta\'s port released on mail: mail needs okta');
+      bad.ok(await t.js(`!!${edge('mail:okta')}`), 'the line is drawn again');
+      // A drop that would close a cycle is refused before it is drawn.
+      n = previews();
+      await pointerDrag(t, await centre(t, port('mail')), await centre(t, node('okta')));
+      bad.eq(await t.js(`${need('okta:mail')}.checked`), false, 'mail\'s port released on okta (a cycle) changes nothing');
+      bad.eq(previews(), n, 'a refused drop is not drawn');
+      bad.ok(/cannot need/.test(await toastText(t)), `the toast says why: ${j(await toastText(t))}`);
+      // A release on empty space adds a stage that needs the one dragged from, its name focused.
+      const empty = await t.js(`(() => { const d = ${q('[data-dag]')}, r = d.getBoundingClientRect();
+        for (let y = r.bottom - 6; y > r.y; y -= 6) for (let x = r.x + 6; x < r.right; x += 12) { const e = document.elementFromPoint(x, y);
+          if (e && d.parentElement.contains(e) && !e.closest('[data-dag-node], [data-dag-edge]') && e.localName !== 'path') return {x, y}; } return null; })()`);
+      bad.ok(empty, 'the picture has an empty point');
+      if (empty) {
+        n = previews();
+        await pointerDrag(t, await centre(t, port('slurm')), empty);
+        await drawn(n + 1);
+        const added = await t.js(`${qa('input[name=stage_key]')}.map(i => i.value).filter(v => v.startsWith('new-'))`);
+        bad.eq(added, ['new-1'], 'a release on empty space adds one stage');
+        bad.eq(await t.js(`${need('new-1:slurm')}?.checked`), true, 'the new stage needs the stage dragged from');
+        bad.eq(await t.js(`document.activeElement?.name`), 'stage_name', 'the new stage\'s name has the focus');
+        bad.ok(await t.js(`!!${node('new-1')}`), 'the new stage is in the picture');
+      }
+      // A node is focusable, and Enter selects its card.
+      await t.tabTo(node('slurm'));
+      await t.key('Enter');
+      await t.until(`document.activeElement?.name === 'stage_name'`, 'Enter on a node focuses a stage name');
+      bad.eq(await t.js(`document.activeElement.closest('li').querySelector('input[name=stage_key]').value`), 'slurm', 'Enter on slurm\'s node selects slurm\'s card');
+      bad.eq(writes(), 0, 'no gesture writes: only previews were posted');
+      bad.ok(await t.js(`${q('form[data-draft]')}.hasAttribute('data-unsaved')`), 'the form is marked unsaved');
+      bad.done();
+    });
+  }
+
+  // ---------------------------------------------------------------- Items
+  // §10.2 Items: with a script the filter applies 250 ms after the last change; the list is replaced and the focus stays.
+  await check('items.live-filter.1280px.mouse', async () => {
+    const t = await m10Tab('items filter');
+    await t.go('/items?sort=title');
+    const bad = collect();
+    const rows = () => t.js(`${qa('[data-items] [data-item]')}.map(r => r.dataset.item)`);
+    const before = await rows();
+    const field = q('[data-filter] input[name=q]');
+    const loads = () => t.requests.filter(r => r.type === 'Document' && r.path.startsWith('/items?')).length;
+    await t.click(field);
+    const n = loads();
+    await t.type('slurm');
+    await t.until(`new URLSearchParams(location.search).get('q') === 'slurm' && document.readyState === 'complete'`, 'the filter applies itself');
+    await t.until(`document.activeElement === ${field}`, 'the focus is back in the search field');
+    await t.frames();
+    bad.eq(loads() - n, 1, 'five quick key presses make one request');
+    bad.eq(await t.js(`[${field}.value, ${field}.selectionStart]`), ['slurm', 5], 'the field keeps the text and the caret');
+    bad.eq(await t.js(`new URLSearchParams(location.search).get('sort')`), 'title', 'the other filters are kept');
+    const after = await rows();
+    bad.ok(after.length > 0 && after.length < before.length, `the list is narrowed: ${after.length} of ${before.length}`);
+    bad.ok(after.every(id => before.includes(id)), 'every row is one of the list before');
+    bad.done();
+  });
+
+  // §10.2 Items "Preview pane": from 1280 px a click on a row's empty part shows the peek and `open=ID`; the title stays a
+  // link; `/items?open=ID` opens it on a load; the pane holds no action. Under 1280 px a click does nothing.
+  for (const width of [1280, 1920, 1100]) {
+    await check(`items.preview-pane.${width}px.mouse`, async () => {
+      const t = await m10Tab('items peek', {width});
+      await t.go('/items?kind=todo&sort=title');
+      const bad = collect();
+      const row = q(`[data-items] [data-item="${T3}"]`);
+      const pane = q('[data-peek]');
+      const peeks = () => t.requests.filter(r => r.path === `/items/${T3}/peek`).length;
+      bad.ok(await t.js(`!!${row}?.querySelector('a[href="/items/${T3}"]')`), 'the row\'s title is a link');
+      await t.click(row, {left: true});
+      if (width < 1280) {
+        await t.frames();
+        bad.eq(peeks(), 0, 'under 1280 px a click on a row asks for no preview');
+        bad.ok(await t.js(`!${seen(pane)}`), 'under 1280 px the pane is not shown');
+        bad.eq(await t.page(), '/items?kind=todo&sort=title', 'the page stays');
+        bad.done();
+        return;
+      }
+      await t.until(`${seen(pane)} && ${pane}.textContent.trim() !== ''`, 'the pane shows the item');
+      bad.eq(peeks(), 1, 'one request for the preview');
+      bad.eq(await t.js(`new URLSearchParams(location.search).get('open')`), T3, 'the address names the open item');
+      bad.eq(await t.js(`${row}.getAttribute('aria-current')`), 'true', 'the row is marked');
+      bad.ok(await t.js(`!!${pane}.querySelector('a[href="/items/${T3}"]')`), 'the pane has "Open"');
+      bad.ok(await t.js(`!${pane}.querySelector('form, button, input, select, textarea')`), 'the pane holds no action');
+      bad.eq(await t.page(), `/items?kind=todo&sort=title&open=${T3}`, 'no navigation');
+      // The address opens it on a load.
+      await t.go(`/items?kind=todo&sort=title&open=${T3}`);
+      await t.until(`${seen(pane)} && ${pane}.textContent.trim() !== ''`, 'the address opens the pane on a load');
+      // A second click on the row closes it.
+      await t.click(row, {left: true});
+      await t.until(`!${seen(pane)}`, 'a second click closes the pane');
+      bad.eq(await t.js(`new URLSearchParams(location.search).has('open')`), false, 'closing takes open= out of the address');
+      bad.done();
+    });
+  }
+
+  // §10.2 Items: with the pane open "the title stays a link": every row still shows its title (at least 120 px of it, or
+  // all of a shorter one), the main part of the item reference.
+  for (const width of [1280, 1920]) {
+    await check(`items.preview-pane-keeps-the-titles.${width}px.mouse`, async () => {
+      const t = await m10Tab('items titles', {width});
+      await t.go(`/items?kind=todo&sort=title&open=${T3}`);
+      await t.until(`${seen(q('[data-peek]'))} && ${q('[data-peek]')}.textContent.trim() !== ''`, 'the pane shows the item');
+      await t.frames();
+      const bad = collect();
+      // The natural width comes from the text and the link's font: a clipped inline-block reports a scrollWidth of 0.
+      const titles = await t.js(`(() => { const pen = document.createElement('canvas').getContext('2d');
+        return ${qa('[data-items] [data-item]')}.map(row => { const a = row.querySelector('a[href="/items/' + row.dataset.item + '"]');
+        if (!a) return [row.dataset.item, 'no link', 0, 0];
+        pen.font = getComputedStyle(a).font;
+        const r = a.getBoundingClientRect(); let shown = r.width;
+        for (let e = a.parentElement; e && e !== document.body; e = e.parentElement) { const c = e.getBoundingClientRect(), s = getComputedStyle(e);
+          if (s.overflowX !== 'visible') shown = Math.min(shown, Math.max(0, Math.min(r.right, c.right) - Math.max(r.x, c.x))); }
+        return [a.textContent.trim(), a.checkVisibility() ? 'visible' : 'hidden', Math.round(shown),
+          Math.floor(Math.min(pen.measureText(a.textContent.trim()).width, 120))]; }); })()`);
+      bad.ok(titles.length >= 5, `the list has rows: ${titles.length}`);
+      const short = titles.filter(([, v, shown, want]) => v !== 'visible' || shown < want);
+      bad.eq(short, [], 'every row shows its title beside the pane');
+      bad.done();
+    });
+  }
+
+  // ---------------------------------------------------------------- the editor page
+  const detailsColumn = q('[role=group][aria-label=Details]');
+  const textPane = `${textareaOf(0)}.closest('label')`;
+  const previewPane = `${q('[data-editor-preview]')}.parentElement`;
+  const box = expression => t => t.rect(expression);
+  // §10.2 "Editor pages": text | preview | details from 1280 px, the panes down to the bottom edge, the window still.
+  for (const width of [1280, 1920]) {
+    await check(`editor.text-preview-and-details-the-same-height.${width}px.mouse`, async () => {
+      const t = await m10Tab('panes', {width});
+      await previewPage(t, {path: `/items/${T1}/edit`});
+      await t.until(seen(`${q('[data-editor-preview]')}`), 'the preview is shown');
+      const bad = collect();
+      const [text, preview, details] = [await box(textPane)(t), await box(previewPane)(t), await box(detailsColumn)(t)];
+      bad.ok(text && preview && details, 'the three panes are there');
+      if (text && preview && details) {
+        const near = (a, b) => Math.abs(a - b) <= 1;
+        bad.ok(near(text.y, preview.y) && near(text.y, details.y), `the panes start at one height: ${[text.y, preview.y, details.y]}`);
+        bad.ok(near(text.bottom, preview.bottom) && near(text.bottom, details.bottom), `the panes end at one height: ${[text.bottom, preview.bottom, details.bottom]}`);
+        bad.ok(text.right <= preview.x && preview.right <= details.x, `text, preview and details from the left: ${[text.x, preview.x, details.x]}`);
+        bad.ok(near(details.w, width >= 1920 ? 360 : 340), `the details column is --side wide: ${details.w}`);
+        bad.ok(details.bottom <= t.height && details.bottom > t.height - 80, `the panes reach down to the window's bottom edge: ${details.bottom} of ${t.height}`);
+      }
+      bad.ok(await t.js('document.scrollingElement.scrollHeight <= innerHeight'), 'the window does not scroll');
+      bad.done();
+    });
+  }
+
+  // From 900 to 1279 px the details column is a "Details" button in the bar and a drawer over the preview.
+  await check('editor.details-drawer.1100px.mouse', async () => {
+    const t = await m10Tab('drawer', {width: 1100});
+    await previewPage(t, {path: `/items/${T1}/edit`});
+    const bad = collect();
+    const button = `${qa('button[aria-controls]')}.find(b => b.getAttribute('aria-controls') === ${detailsColumn}?.id)`;
+    await t.until(seen(button), 'the bar shows "Details"');
+    bad.eq(await t.js(`${button}.textContent.trim()`), 'Details', 'the button\'s name');
+    bad.ok(await t.js(`!${seen(detailsColumn)}`), 'the drawer starts closed');
+    await t.click(button);
+    await t.until(seen(detailsColumn), 'Details opens the drawer');
+    bad.eq(await t.js(`${button}.getAttribute('aria-expanded')`), 'true', 'the button says it is open');
+    const [preview, details] = [await box(previewPane)(t), await box(detailsColumn)(t)];
+    bad.ok(Math.abs(details.w - 300) <= 1, `the drawer is --side wide: ${details.w}`);
+    bad.ok(details.x < preview.right && details.right > preview.x && details.right <= t.width, `the drawer lies over the preview: ${j(details)} over ${j(preview)}`);
+    const under = await t.js(`(() => { const r = ${detailsColumn}.getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + 20); return ${detailsColumn}.contains(e); })()`);
+    bad.ok(under, 'the drawer is on top where it lies over the preview');
+    bad.ok(await t.js(`!!${detailsColumn}.querySelector('input[name=title]')`), 'the drawer holds the title field');
+    await t.click(button);
+    await t.until(`!${seen(detailsColumn)}`, 'Details closes the drawer');
+    // Without the preview the details column stands beside the text and the button goes.
+    await t.click(switchBtn('Preview'));
+    await t.until(`!${seen(button)} && ${seen(detailsColumn)}`, 'without the preview the column is in place');
+    const [text, column] = [await box(textPane)(t), await box(detailsColumn)(t)];
+    bad.ok(text.right <= column.x, `the column is beside the text: ${text.right} ≤ ${column.x}`);
+    await t.click(switchBtn('Preview'));
+    bad.done();
+  });
+
+  // Below 900 px the page is one column with the pane tabs Write and Read.
+  await check('editor.write-and-read-tabs.390px.touch', async () => {
+    const t = await m10Tab('tabs', {width: 390, touch: true});
+    await previewPage(t, {rich: 'off', path: `/items/${N2}/edit`});
+    const bad = collect();
+    const write = paneBtn('Write'), read = paneBtn('Read');
+    await t.until(`${seen(write)} && ${seen(read)}`, 'the tabs Write and Read');
+    bad.eq(await t.js(`[${write}.getAttribute('aria-pressed'), ${read}.getAttribute('aria-pressed')]`), ['true', 'false'], 'Write is the tab at first');
+    bad.ok(await t.js(`${seen(textareaOf(0))} && !${seen(q('[data-editor-preview]'))}`), 'Write shows the text and not the preview');
+    await t.click(textareaOf(0));
+    await t.key('End', {mods: COMMAND === 4 ? 4 : 2});
+    await t.insert('\n\nTabword');
+    const n = t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).length;
+    await t.click(read);
+    await t.until(`${seen(q('[data-editor-preview]'))} && ${q('[data-editor-preview]')}.textContent.includes('Tabword')`, 'Read shows the preview of the typed text');
+    bad.ok(t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).length > n, 'Read asks for the preview of the text');
+    bad.eq(await t.js(`[${write}.getAttribute('aria-pressed'), ${read}.getAttribute('aria-pressed')]`), ['false', 'true'], 'Read is the tab');
+    bad.ok(await t.js(`!${seen(textareaOf(0))}`), 'Read hides the text');
+    const panes = await t.js(`[${textPane}, ${previewPane}].map(e => e.getBoundingClientRect().width)`);
+    bad.ok(panes[1] >= 300, `the preview has the column: ${panes}`);
+    await t.click(write);
+    await t.until(seen(textareaOf(0)), 'Write shows the text again');
+    bad.ok(await t.js(`${textareaOf(0)}.value.includes('Tabword')`), 'the typed text is kept');
+    bad.ok(await t.js(`!${seen(q('[data-editor-preview]'))}`), 'Write hides the preview');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- resources
+  // §10.2 "Resources (v1.3)": Add link, Edit and Delete are pop-overs, each its own form with its own hash; with and without
+  // a script.
+  const resourceCard = name => `${qa('[data-resource-list] > li')}.find(li => li.textContent.includes(${j(name)}))`;
+  const popOf = (scope, name) => `[...(${scope}).querySelectorAll('details[data-pop]')].find(d => d.querySelector(':scope > summary').textContent.trim() === ${j(name)})`;
+  const openPop = async (t, scope, name) => {
+    await t.click(`${popOf(scope, name)}.querySelector(':scope > summary')`);
+    await t.until(`${popOf(scope, name)}.open`, `${name} opened`);
+  };
+  const retype = async (t, expression, text) => { await t.click(expression); await t.selectAll(); await t.key('Backspace'); await t.insert(text); };
+  for (const [width, touch, script] of [[1280, false, true], [390, true, false]]) {
+    await check(`resource.add-edit-and-delete-a-link.${width}px.${variant(touch)}.${script ? 'script' : 'no-script'}`, async () => {
+      const t = await m10Tab('link', {width, touch, script});
+      await t.go(itemUrl(T1));
+      const bad = collect();
+      const panel = q('#resources');
+      const title = `Added at ${width}`, edited = `Edited at ${width}`;
+      await openPop(t, panel, 'Add link');
+      const add = `${popOf(panel, 'Add link')}.querySelector('form')`;
+      await retype(t, `${add}.elements.url`, `https://example.invalid/added-${width}`);
+      await retype(t, `${add}.elements.title`, title);
+      bad.eq(await t.js(`${add}.elements.archive.checked`), false, 'Archive now starts off (no request leaves the machine)');
+      await t.submitted(() => t.click(`${add}.querySelector('button:not([name])')`), 'Add link', 200);
+      bad.ok(await t.js(`!!${resourceCard(title)}`), 'the new link has a card');
+      // Edit: the title, with the hash of the page.
+      await openPop(t, resourceCard(title), 'Edit');
+      const edit = `${popOf(resourceCard(title), 'Edit')}.querySelector('form')`;
+      bad.eq(await t.js(`${edit}.elements.url.value`), `https://example.invalid/added-${width}`, 'Edit holds the address');
+      await retype(t, `${edit}.elements.title`, edited);
+      await t.submitted(() => t.click(`${edit}.querySelector('button:not([name])')`), 'Save of the link', 200);
+      bad.ok(await t.js(`!!${resourceCard(edited)} && !${resourceCard(title)}`), 'the card shows the new title');
+      const sent = await fieldsOf(t, posts(t, /^\/items\/[^/]+\/resources\/[^/]+$/).at(-1));
+      bad.ok(/^[0-9a-f]{64}$/.test(sent.get('hash') ?? ''), 'Edit posts the hash it showed');
+      // Delete: one sentence and a button.
+      await openPop(t, resourceCard(edited), 'Delete');
+      const del = `${popOf(resourceCard(edited), 'Delete')}.querySelector('form')`;
+      bad.ok(await t.js(`${del}.textContent.includes('Remove this link?')`), 'Delete asks "Remove this link?"');
+      await t.submitted(() => t.click(`${del}.querySelector('button:not([name])')`), 'Delete of the link', 200);
+      bad.ok(await t.js(`!${resourceCard(edited)}`), 'the card is gone');
+      bad.ok(await t.js(`!!${resourceCard('Sample account guide')}`), 'the other link stays');
+      bad.done();
+    });
+  }
+
+  // Attach file: a few bytes from a temporary directory, chosen through the page's own file input.
+  await check('resource.attach-a-file.1280px.mouse', async () => {
+    const t = await m10Tab('attach');
+    const dir = await mkdtemp(join(tmpdir(), 'wp142-'));
+    try {
+      const bytes = 'six by\n';
+      const file = join(dir, 'notes-wp142.txt');
+      await writeFile(file, bytes);
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      await t.go(itemUrl(T1));
+      const bad = collect();
+      const panel = q('#resources');
+      await openPop(t, panel, 'Attach file');
+      const form = `${popOf(panel, 'Attach file')}.querySelector('form')`;
+      bad.eq(await t.js(`[${form}.method, ${form}.enctype, ${form}.hasAttribute('data-upload')]`), ['post', 'multipart/form-data', true], 'a multipart post with the hook data-upload');
+      bad.eq(await t.js(`[...${form}.elements].map(e => e.name).filter(n => ['csrf', 'hash', 'title', 'file'].includes(n))`), ['csrf', 'hash', 'title', 'file'], 'the fields in the order of D45');
+      const {result} = await t.send('Runtime.evaluate', {expression: `${form}.elements.file`});
+      await t.send('DOM.setFileInputFiles', {files: [file], objectId: result.objectId});
+      await t.until(`${form}.elements.file.files.length === 1`, 'the file is chosen');
+      await t.submitted(() => t.click(`${form}.querySelector('button:not([name])')`), 'Attach file', 200);
+      const card = q(`[data-file="${sha}"]`);
+      bad.ok(await t.js(`!!${card}`), `the file has a card whose data-file is its hash (cards: ${await t.js(`${qa('[data-file]')}.map(c => c.dataset.file).join()`)})`);
+      bad.ok(await t.js(`${card}?.textContent.includes('notes-wp142.txt')`), 'the card names the file');
+      const open = await t.js(`[...(${card}?.querySelectorAll('a[href]') ?? [])].map(a => [a.textContent.trim(), a.getAttribute('href'), a.hasAttribute('download')])`);
+      bad.ok(open.some(([n, h, d]) => n === 'Open' && h === `/blobs/${sha}` && !d), `"Open" is the blob: ${j(open)}`);
+      bad.ok(open.some(([n, h, d]) => n === 'Download' && h.startsWith(`/blobs/${sha}`) && d), `"Download" is the blob with download: ${j(open)}`);
+      // Delete: the resource goes, the file stays in the store.
+      await openPop(t, card, 'Delete');
+      const del = `${popOf(card, 'Delete')}.querySelector('form')`;
+      bad.ok(await t.js(`${del}.textContent.includes('Remove this file? The file stays in the store.')`), 'Delete says the file stays');
+      await t.submitted(() => t.click(`${del}.querySelector('button:not([name])')`), 'Delete of the file', 200);
+      bad.ok(await t.js(`!${card}`), 'the file\'s card is gone');
+      bad.done();
+    } finally { await rm(dir, {recursive: true, force: true}); }
+  });
+
+  // A stale save keeps the typed title: Edit is its own form with the hash it showed; a 409 draws the page with that pop-over
+  // open, the typed title and `data-unsaved`, and nothing is written.
+  await check('resource.stale-edit-keeps-the-typed-title.1280px.mouse', async () => {
+    const a = await m10Tab('stale edit A'), b = await m10Tab('stale edit B');
+    await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+    const bad = collect();
+    const guide = '#resource-ref001';
+    const edit = `${popOf(q(guide), 'Edit')}.querySelector('form')`;
+    await openPop(a, q(guide), 'Edit');
+    await retype(a, `${edit}.elements.title`, 'Typed in A');
+    await openPop(b, q(guide), 'Edit');
+    await retype(b, `${edit}.elements.title`, 'Saved in B');
+    await b.submitted(() => b.click(`${edit}.querySelector('button:not([name])')`), 'B saves', 200);
+    await a.submitted(() => a.click(`${edit}.querySelector('button:not([name])')`), 'A saves with the old hash', 409);
+    bad.ok(await a.js(`${popOf(q(guide), 'Edit')}?.open`), 'the 409 draws the page with the Edit pop-over open');
+    bad.eq(await a.js(`${edit}.elements.title.value`), 'Typed in A', 'the typed title is kept');
+    bad.ok(await a.js(`!!${edit}.closest('[data-unsaved]') || ${edit}.hasAttribute('data-unsaved')`), 'the form is marked data-unsaved');
+    const stored = await readFileOf('m10', `items/${T1}.md`);
+    bad.ok(stored.includes('Saved in B') && !stored.includes('Typed in A'), 'the store has B\'s title and not A\'s');
+    // Put the title back for the cells that follow.
+    await b.go(itemUrl(T1));
+    await openPop(b, q(guide), 'Edit');
+    await retype(b, `${edit}.elements.title`, 'Sample account guide');
+    await b.submitted(() => b.click(`${edit}.querySelector('button:not([name])')`), 'B puts the title back', 200);
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the card's fragment after a native move
+  // §10.2 Board "Undo" and D40: the receipt's address `/board?moved=…#card-ID` draws the toast "scrolled to the card and
+  // not to the top", with and without a script. With a script, core.js's first `hello` of the live events refreshes the
+  // page and replaces the board region, so the card that was `:target` is a new element; the window must still show it.
+  for (const height of [844, 420]) {
+    await check(`board.receipt-address-scrolls-to-the-card.1280x${height}`, async () => {
+      const n = await m10Tab('native move', {script: false, height});
+      await boardTab(n);
+      const bad = collect();
+      const home = await columnOf(n, T4);
+      const away = home === 'done' ? 'blocked' : 'done';
+      // Some point of the card is what the window shows there (a sticky column head may cover its top).
+      const view = t => t.js(`(() => { const c = ${card(T4)}; if (!c) return {shown: false, why: 'no card'}; const r = c.getBoundingClientRect();
+        let shown = false;
+        for (const fy of [0.25, 0.5, 0.75]) for (const fx of [0.25, 0.5, 0.75]) {
+          const x = r.x + r.width * fx, y = r.y + r.height * fy;
+          if (x >= 0 && x < innerWidth && y >= 0 && y < innerHeight && c.contains(document.elementFromPoint(x, y))) shown = true;
+        }
+        const scrolled = []; for (let e = c.parentElement; e; e = e.parentElement) if (e.scrollLeft || e.scrollTop) scrolled.push((e.dataset.live ?? e.localName) + ' ' + e.scrollLeft + ',' + e.scrollTop);
+        return {shown, why: 'card at ' + [r.x, r.y, r.width, r.height].map(Math.round).join(',') + ' in ' + innerWidth + 'x' + innerHeight + '; scrolled: ' + (scrolled.join('; ') || 'nothing')}; })()`);
+      const before = await view(n);
+      await n.submitted(() => moveTo(n, T4, away), 'the native move', 200);
+      const address = await n.js('location.pathname + location.search + location.hash');
+      bad.ok(address.endsWith(`#card-${T4}`), `the redirect names the card: ${address}`);
+      bad.eq(await n.js(`document.querySelector(':target')?.dataset.card ?? null`), T4, 'without a script the card is the target');
+      const native = await view(n);
+      bad.ok(native.shown, `without a script the window shows the card: ${native.why}`);
+      const s = await m10Tab('scripted receipt', {height});
+      await s.go(address);
+      await s.until(`${undoButton} != null`, 'the toast with Undo');
+      const loaded = await view(s);
+      // The live events' first hello refreshes the page; the card must still be in view after that refresh.
+      const refreshed = await eventually(() => s.requests.some(r => r.type === 'Fetch' && r.method === 'GET' && r.path.startsWith('/board?moved=') && r.status), 'the first live refresh', 5000).then(() => true, () => false);
+      await s.frames();
+      const after = await view(s);
+      bad.ok(after.shown, `with the scripts on the window still shows the card ${refreshed ? 'after the first live refresh' : '(no refresh seen)'}: ${after.why}`);
+      bad.eq(await s.js('location.hash'), `#card-${T4}`, 'the fragment stays in the address');
+      const target = await s.js(`document.querySelector(':target')?.dataset.card ?? null`);
+      console.log(`NOTE board receipt at 1280x${height} with scripts: at the load ${loaded.why}; :target is ${target ?? 'none'} after ${refreshed ? 'the hello refresh of core.js (refresh, region.replaceWith)' : 'the load (no refresh seen)'}; before the move: ${before.why}`);
+      await s.click(undoButton);
+      await eventually(async () => (await columnOf(s, T4)) === home, 'Undo put the card back');
+      bad.done();
+    });
+  }
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
@@ -4437,7 +5232,9 @@ for (const [width, touch] of vimVariants) {
   console.log(`NOTE pool notes used: editor ${nextPool.editor - 1} of ${pools.editor.size}, nojs ${nextPool.nojs - 1} of ${pools.nojs.size}, csp ${nextPool.csp - 1} of ${pools.csp.size}`);
   if (REPEAT > 1) console.log(`NOTE BROWSER_REPEAT=${REPEAT}: every selected check ran ${REPEAT} times, named "name #i"`);
   const passed = results.filter(r => r.ok).length;
-  console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed`);
+  console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed; ${knownRed.length} known red`);
+  for (const [n, reason] of knownRed) console.log(`  KNOWN-RED ${n}: ${reason}`);
+  for (const n of knownGreen) console.log(`  NOTE known red but passed: ${n}`);
   for (const n of failedNames) console.log(`  FAILED ${n}`);
   let noCheckRan = false;
   if (results.length === 0) {

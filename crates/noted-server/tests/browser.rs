@@ -156,7 +156,7 @@ async fn browser_m9() {
     let mut servers = Vec::new();
     // One server per group of checks: each has its own store, cookies and `localStorage`.
     for name in [
-        "layout", "editor", "preview", "board", "item", "nojs", "flow", "csp",
+        "layout", "editor", "preview", "board", "item", "nojs", "flow", "csp", "m10",
     ] {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&fixtures.join("store-v12"), dir.path());
