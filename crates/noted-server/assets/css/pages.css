@@ -49,3 +49,9 @@
 .label-editor button { justify-self: start; }
 .workflow-editor fieldset { min-width: 0; }
 .workflow-editor textarea { width: 100%; }
+
+/* desktop */
+@media (min-width: 900px) {
+  .editor-bar .editor-title { display: flex; flex: 1 1 auto; align-items: center; gap: var(--s3); min-width: 0; overflow: hidden; white-space: nowrap; }
+  .editor-title .breadcrumb { flex: 0 1 auto; min-width: 0; }
+}
