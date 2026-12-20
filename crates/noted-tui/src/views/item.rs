@@ -321,49 +321,58 @@ fn previews_as_text(media: &str) -> bool {
     media.starts_with("text/") || media == "application/json" || media == "application/xml"
 }
 
-/// The short name of a stored type, as the browser's card says it.
+/// The short word for a stored type, as the browser's file card says it; a type without one
+/// is shown as stored.
 fn type_label(media: &str) -> String {
-    let media = media.to_ascii_lowercase();
-    match media.as_str() {
-        "application/pdf" => "PDF".into(),
-        "image/png" => "PNG".into(),
-        "image/jpeg" => "JPEG".into(),
-        "image/gif" => "GIF".into(),
-        "image/webp" => "WebP".into(),
-        "image/svg+xml" => "SVG".into(),
-        "text/plain" => "text".into(),
-        "text/markdown" => "Markdown".into(),
-        "text/csv" => "CSV".into(),
-        "text/html" => "HTML".into(),
-        "application/json" => "JSON".into(),
-        "application/xml" => "XML".into(),
-        "application/zip" => "ZIP".into(),
-        "application/gzip" => "gzip".into(),
-        "application/octet-stream" => "binary".into(),
+    match media.to_ascii_lowercase().as_str() {
+        "application/pdf" => "PDF",
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/gif" => "GIF",
+        "image/webp" => "WebP",
+        "image/svg+xml" => "SVG",
+        "text/plain" => "Text",
+        "text/markdown" => "Markdown",
+        "text/csv" => "CSV",
+        "text/html" => "HTML",
+        "application/json" => "JSON",
+        "application/xml" => "XML",
+        "application/zip" => "ZIP",
+        "application/gzip" => "gzip",
         "application/msword"
-        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
-            "Word".into()
-        }
-        "application/vnd.ms-excel"
-        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "Excel".into(),
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        | "application/vnd.oasis.opendocument.text" => "Document",
         "application/vnd.ms-powerpoint"
-        | "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
-            "PowerPoint".into()
-        }
-        "application/vnd.apple.keynote" => "Keynote".into(),
-        "application/vnd.oasis.opendocument.text" => "OpenDocument text".into(),
-        "application/vnd.oasis.opendocument.spreadsheet" => "OpenDocument sheet".into(),
-        "application/vnd.oasis.opendocument.presentation" => "OpenDocument slides".into(),
-        other => other.to_owned(),
+        | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        | "application/vnd.oasis.opendocument.presentation"
+        | "application/vnd.apple.keynote" => "Presentation",
+        "application/vnd.ms-excel"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.oasis.opendocument.spreadsheet" => "Spreadsheet",
+        "application/octet-stream" => "File",
+        _ => return media.to_owned(),
     }
+    .to_owned()
 }
 
-/// A size in bytes, kB or MB (powers of 1000), as `noted attach` prints it.
+/// A size for people: `812 bytes`, `2.4 MB` (powers of 1000, one decimal below 10).
 fn size_label(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1000.0),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    if bytes < 1000 {
+        return format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" });
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = "kB";
+    for next in ["MB", "GB"] {
+        if value.round() < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
     }
 }
 

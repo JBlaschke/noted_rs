@@ -16,8 +16,8 @@ resources 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -63,8 +63,8 @@ resources 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -110,8 +110,8 @@ resources 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -157,8 +157,8 @@ resources 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -199,8 +199,8 @@ text row 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │   file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │ › file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │ › file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -246,8 +246,8 @@ text row 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │   file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │ › file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │ › file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -293,8 +293,8 @@ text row 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             |   file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            | > file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            | > file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -340,8 +340,8 @@ text row 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │   file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │ › file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │ › file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -382,8 +382,8 @@ path prompt 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -429,8 +429,8 @@ path prompt 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -476,8 +476,8 @@ path prompt 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -523,8 +523,8 @@ path prompt 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -565,8 +565,8 @@ title prompt 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -612,8 +612,8 @@ title prompt 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -659,8 +659,8 @@ title prompt 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -706,8 +706,8 @@ title prompt 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -748,8 +748,8 @@ save prompt 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -795,8 +795,8 @@ save prompt 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -842,8 +842,8 @@ save prompt 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -889,8 +889,8 @@ save prompt 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -931,8 +931,8 @@ remove prompt 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -978,8 +978,8 @@ remove prompt 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -1025,8 +1025,8 @@ remove prompt 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -1072,8 +1072,8 @@ remove prompt 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -1114,8 +1114,8 @@ pdf message 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -1161,8 +1161,8 @@ pdf message 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │ › file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │   file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │   file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -1208,8 +1208,8 @@ pdf message 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             | > file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            |   file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            |   file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -1255,8 +1255,8 @@ pdf message 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │ › file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │   file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │   file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -1297,8 +1297,8 @@ binary message 160x45 colour
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │   file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │ › file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │ › file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -1328,7 +1328,7 @@ binary message 160x45 colour
 
 
  f attach · r title · s save · o show · d remove · : commands · ? help
- noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                   ✓ binary, 3 bytes: s saves a copy
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
 
 binary message 160x45 plain
  Onboard new user: A. Lovelace
@@ -1344,8 +1344,8 @@ binary message 160x45 plain
  │   account                                                                               ││   [not archived] Sample account guide                           │
  ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
                                                                                             │   file  Budget 2027.pdf  PDF 15 bytes                           │
-                                                                                            │   file  notes.txt  text 11 bytes                                │
-                                                                                            │ › file  blob.bin  binary 3 bytes                                │
+                                                                                            │   file  notes.txt  Text 11 bytes                                │
+                                                                                            │ › file  blob.bin  File 3 bytes                                  │
                                                                                             ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -1375,7 +1375,7 @@ binary message 160x45 plain
 
 
  f attach · r title · s save · o show · d remove · : commands · ? help
- noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                   ✓ binary, 3 bytes: s saves a copy
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                                                                     ✓ File, 3 bytes: s saves a copy
 
 binary message 160x45 ascii
  Onboard new user: A. Lovelace
@@ -1391,8 +1391,8 @@ binary message 160x45 ascii
  |   account                                                                               ||   [not archived] Sample account guide                           |
  +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
                                                                                             |   file  Budget 2027.pdf  PDF 15 bytes                           |
-                                                                                            |   file  notes.txt  text 11 bytes                                |
-                                                                                            | > file  blob.bin  binary 3 bytes                                |
+                                                                                            |   file  notes.txt  Text 11 bytes                                |
+                                                                                            | > file  blob.bin  File 3 bytes                                  |
                                                                                             +-----------------------------------------------------------------+
 
 
@@ -1422,7 +1422,7 @@ binary message 160x45 ascii
 
 
  f attach | r title | s save | o show | d remove | : commands | ? help
- noted  Cluster board  Item | Onboard new user: A. Lovelace                                                                  ok binary, 3 bytes: s saves a copy
+ noted  Cluster board  Item | Onboard new user: A. Lovelace                                                                    ok File, 3 bytes: s saves a copy
 
 binary message 120x40 colour
  Onboard new user: A. Lovelace
@@ -1438,8 +1438,8 @@ binary message 120x40 colour
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
  ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
                                                                      │   file  Budget 2027.pdf  PDF 15 bytes          │
-                                                                     │   file  notes.txt  text 11 bytes               │
-                                                                     │ › file  blob.bin  binary 3 bytes               │
+                                                                     │   file  notes.txt  Text 11 bytes               │
+                                                                     │ › file  blob.bin  File 3 bytes                 │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -1464,4 +1464,4 @@ binary message 120x40 colour
 
 
  f attach · r title · s save · o show · d remove · : commands · ? help
- noted  Cluster board  Item · Onboard new user: A. Lovelace                           ✓ binary, 3 bytes: s saves a copy
+ noted  Cluster board  Item · Onboard new user: A. Lovelace                             ✓ File, 3 bytes: s saves a copy

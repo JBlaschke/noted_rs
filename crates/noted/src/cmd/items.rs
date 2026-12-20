@@ -234,12 +234,25 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A size as the files' lines print it: `812 bytes`, `1.2 kB` or `2.4 MB` (powers of 1000).
+/// A size as the files' lines print it: `812 bytes`, `2.4 MB`, `12 kB` (powers of 1000, one
+/// decimal below 10), the way the browser's file card says it.
 fn size_label(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} bytes"),
-        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    if bytes < 1000 {
+        return format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" });
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = "kB";
+    for next in ["MB", "GB"] {
+        if value.round() < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
     }
 }
 

@@ -2048,7 +2048,7 @@ fn a_file_resource_is_not_archived_and_asks_by_its_own_words() {
         .find(|r| r.file.is_some())
         .unwrap();
     // WP-148: the row shows the kind, title, type and size (was `[file] notes.txt`).
-    assert!(render_to_string(&state, 160, 45).contains("› file  notes.txt  text 11 bytes"));
+    assert!(render_to_string(&state, 160, 45).contains("› file  notes.txt  Text 11 bytes"));
     for (action, offered) in [
         (Action::Rename, true),
         (Action::Archive, false),

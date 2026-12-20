@@ -396,7 +396,7 @@ fn the_row_of_a_new_file_shows_kind_title_type_and_size() {
         "{frame}"
     );
     assert!(
-        frame.contains(&format!("file  notes.txt  text {} bytes", TEXT.len())),
+        frame.contains(&format!("file  notes.txt  Text {} bytes", TEXT.len())),
         "{frame}"
     );
 }
@@ -571,7 +571,7 @@ fn a_type_outside_the_safe_list_is_not_offered_for_o_and_the_worker_refuses_it_t
             "blob.bin",
             b"\x00\x01\x02",
             "application/octet-stream",
-            "binary",
+            "File",
         ),
     ];
     for (name, bytes, media, _) in unsafe_types {
