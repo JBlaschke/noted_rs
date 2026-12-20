@@ -343,7 +343,7 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
         "fixture",
     )
     .unwrap();
-    let effects = keys(&mut scene, "\n");
+    let effects = keys(&mut scene, "The plan\n");
     let [Effect::Job(job @ Job::AttachFile { .. })] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -367,12 +367,26 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
     assert!(!text(&scene).contains("path of the file"));
 
     let hash = hash_of(&scene);
-    let effects = keys(&mut scene, "f~/plan.txt\n\n");
+    // The next `f` starts from what was typed: the path, then the title.
+    assert!(keys(&mut scene, "f").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(frame.contains("› ~/plan.txt"), "{frame}");
+    assert!(keys(&mut scene, "\n").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("file title"), "{frame}");
+    assert!(frame.contains("› The plan"), "{frame}");
+    let effects = keys(&mut scene, "\n");
     let [Effect::Job(retry @ Job::AttachFile { .. })] = effects.as_slice() else {
         panic!("{effects:?}")
     };
-    assert!(matches!(retry, Job::AttachFile { expect: Expect::Hash(h), .. } if *h == hash));
-    let ok = attached(run(&mut worker, retry.clone())).unwrap();
+    assert!(matches!(
+        retry,
+        Job::AttachFile { expect: Expect::Hash(h), path, title, .. }
+            if *h == hash && path == "~/plan.txt" && title.as_deref() == Some("The plan")
+    ));
+    let answer = run(&mut worker, retry.clone());
+    let ok = attached(answer.clone()).unwrap();
     assert!(ok.resource.is_some());
     assert_eq!(blobs(&scene.store), stored, "the retry finds the same blob");
     let files: Vec<_> = resources_of(&scene)
@@ -381,6 +395,61 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
         .collect();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0], Hash::of(b"the plan\n"));
+    // After an attach that worked the text is forgotten.
+    drive(&mut scene.state, &scene.store, [answer]);
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    keys(&mut scene, "\t\tf");
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(!frame.contains("plan.txt"), "{frame}");
+}
+
+#[test]
+fn the_kept_text_of_a_stale_f_is_forgotten_when_the_view_opens_another_item() {
+    let mut scene = scene(&[], (160, 45), "\t\t");
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("plan.txt"), b"the plan\n").unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(home.path()), None);
+    keys(&mut scene, "f~/plan.txt\n");
+    let drawn = hash_of(&scene);
+    ops::add_resource(
+        &scene.store,
+        &scene.id,
+        ops::NewResource {
+            url: "https://example.org/meanwhile".into(),
+            ..Default::default()
+        },
+        Expect::Hash(drawn),
+        "fixture",
+    )
+    .unwrap();
+    let effects = keys(&mut scene, "The plan\n");
+    let [Effect::Job(job @ Job::AttachFile { .. })] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let answer = run(&mut worker, job.clone());
+    drive(&mut scene.state, &scene.store, [answer]);
+    // The view goes to another item and comes back: nothing is kept for the first one.
+    let other = scene.state.shared.index.resolve("01M8RQKXBG").unwrap();
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(other)]);
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(scene.id)]);
+    keys(&mut scene, "\t\tf");
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(!frame.contains("plan.txt"), "{frame}");
 }
 
 #[test]

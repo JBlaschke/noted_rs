@@ -152,6 +152,10 @@ pub struct ItemState {
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
     rejected: Vec<Draft>,
+    /// The path and title of the last `f` that was answered "changed meanwhile", with its item;
+    /// the next `f` on that item starts from them. Forgotten after an attach that worked and
+    /// when the view opens another item.
+    kept_file: Option<(ItemId, String, String)>,
     loading: bool,
 }
 
@@ -309,6 +313,7 @@ impl ItemState {
             pending: self.pending.take(),
             submitted: std::mem::take(&mut self.submitted),
             rejected: std::mem::take(&mut self.rejected),
+            kept_file: self.kept_file.take().filter(|(id, ..)| *id == location.id),
             ..Self::default()
         };
         Effect::LoadItem(location.id)
@@ -416,6 +421,7 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 pending: state.item.pending.take(),
                 submitted: std::mem::take(&mut state.item.submitted),
                 rejected: std::mem::take(&mut state.item.rejected),
+                kept_file: state.item.kept_file.take().filter(|(kept, ..)| kept == id),
                 ..Default::default()
             }
         }
@@ -671,9 +677,17 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 return resource_op.then(|| resource_done(state, done)).flatten();
             };
             let (_, draft) = state.item.submitted.remove(i);
-            // A stale attach has stored the file: `f` again starts from the reloaded item.
+            // A stale attach has stored the file: `f` again starts from the reloaded item, with
+            // the path and the title that were typed.
             let stale_file = matches!(done.request, OpRequest::AttachFile { .. })
                 && done.result.as_ref().is_err_and(|e| e.stale);
+            if let Pending::File(file) = &draft.pending {
+                if stale_file {
+                    state.item.kept_file = Some((file.item, file.path.clone(), file.title.clone()));
+                } else if done.result.is_ok() {
+                    state.item.kept_file = None;
+                }
+            }
             if done.result.is_err() && !stale_file {
                 state.item.rejected.push(draft);
             }
@@ -940,11 +954,15 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             item.pending = Some(Pending::Link(link));
         }
         Action::AttachFile if item.on_resources() => {
+            let (path, title) = match item.kept_file.take() {
+                Some((kept, path, title)) if kept == id => (path, title),
+                _ => Default::default(),
+            };
             let file = FilePrompt {
                 item: id,
                 hash: detail.hash,
-                path: String::new(),
-                title: String::new(),
+                path,
+                title,
             };
             state.prompt = Some(file_path_prompt(&file));
             item.pending = Some(Pending::File(file));
