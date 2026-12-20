@@ -7146,7 +7146,8 @@ form post without JavaScript.
   details column ends at the header's right edge. The editor (CodeMirror) and the textarea fill
   their pane's height and scroll inside it, so on this page the textarea, the editor and the
   preview have the same height to the pixel and "grows with the text" of "Look" above does not
-  apply (it still does on the stage text, resource note and workflow pages). The scroll of the
+  apply (it still does on the workflow page; the stage text and resource note pages have this
+  page's layout, §10.2 "Other pages", and fill their pane too). The scroll of the
   preview follows the text's in proportion; a package may follow by source line if the renderer
   gives lines, and must keep the proportion where it does not (Q15). Below 900 px the page is
   v1.2's: one column, "Write" and "Read" (UI3-4).
