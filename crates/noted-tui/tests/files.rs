@@ -471,6 +471,60 @@ fn the_row_of_a_new_file_shows_kind_title_type_and_size() {
 }
 
 #[test]
+fn a_long_file_row_and_a_long_link_row_are_cut_with_a_mark_inside_their_room() {
+    let long = "A very long title that goes on past any panel of the terminal ZZEND";
+    for (width, height) in [(160, 45), (120, 40)] {
+        let mut scene = scene(&[(&format!("{long}.pdf"), PDF)], (width, height), "");
+        let hash = hash_of(&scene);
+        ops::add_resource(
+            &scene.store,
+            &scene.id,
+            ops::NewResource {
+                url: "https://example.org/long".into(),
+                title: Some(long.into()),
+                note: None,
+            },
+            Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+        drive(
+            &mut scene.state,
+            &scene.store,
+            [Msg::Reloaded(Box::new(
+                noted_tui::app::snapshot(&scene.store).unwrap(),
+            ))],
+        );
+        keys(&mut scene, "\t\t");
+        let frame = render_to_string(&scene.state, width, height);
+        assert!(!frame.contains("ZZEND"), "{frame}");
+        let tail = format!("PDF {} bytes", PDF.len());
+        let mut seen = (false, false);
+        for line in frame.lines() {
+            // The right column; the left one has its own panels.
+            let Some(right) = line.rfind('│').map(|end| &line[..end]) else {
+                continue;
+            };
+            if right.contains("file  A very long") {
+                seen.0 = true;
+                // The title ends with the mark, the type and size are still there, and the
+                // text ends one space before the border.
+                assert!(
+                    right.trim_end().ends_with(&format!("…  {tail}")),
+                    "{width}: {line}"
+                );
+                assert!(right.ends_with(&format!("{tail} ")), "{width}: {line}");
+            }
+            if right.contains("[not archived] A very long") {
+                seen.1 = true;
+                assert!(right.ends_with("… "), "{width}: {line}");
+            }
+        }
+        assert_eq!(seen, (true, true), "{width}\n{frame}");
+    }
+}
+
+#[test]
 fn o_opens_a_verified_safe_type_through_a_private_copy_and_the_copy_goes_with_the_worker() {
     let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
     let blob = blob_of(&scene, "report.pdf");

@@ -1649,7 +1649,9 @@ fn rows(
     for id in index.backlinks(&item.id) {
         push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
+    // `theme.row` puts the two-cell mark before every line, so a row has two cells less.
     let side_width = usize::from(side);
+    let row_width = side_width.saturating_sub(2);
     if item.resources.is_empty() {
         let mut first = Some(Target::EmptyResources);
         for line in crate::theme::wrap(
@@ -1669,10 +1671,10 @@ fn rows(
             Some(_) => "archive unavailable locally",
         };
         let line = if let Some(blob) = resource.file {
-            file_row(state, detail, resource, blob, side_width)
+            file_row(state, detail, resource, blob, row_width)
         } else {
             let label = resource.title.as_deref().unwrap_or(&resource.url);
-            Line::from(theme.truncate(&format!("[{archive}] {label}"), side_width))
+            Line::from(theme.truncate(&format!("[{archive}] {label}"), row_width))
         };
         push(
             "Resources",
@@ -1712,7 +1714,9 @@ fn rows(
 }
 
 /// The row of a file resource: `file  TITLE  PDF 1.2 MB`, the type and size when the
-/// description is there and "not here yet" when the bytes are not.
+/// description is there and "not here yet" when the bytes are not. `width` is what is left
+/// after the mark. The title is cut first, with a mark; the type and size stay while the
+/// title keeps four cells, and below that the whole row is cut.
 fn file_row(
     state: &State,
     detail: &ItemDetail,
