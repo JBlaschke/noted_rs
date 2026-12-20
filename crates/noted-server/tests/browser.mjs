@@ -921,6 +921,8 @@ const failedNames = [];
 // (without " #i") and the one-line reason with the finding's id. A known red cell prints KNOWN-RED instead of FAIL, is
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
+  [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
+  [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -1014,7 +1016,8 @@ const cmScroller = (i = 0) => `${cmRoot(i)}?.querySelector('.cm-scroller')`;
 const inNormal = (i = 0) => `!!${cmRoot(i)}?.querySelector('.cm-fat-cursor')`;
 const vimPanel = (i = 0) => `(${cmRoot(i)}?.querySelector('.cm-vim-panel')?.textContent ?? '').trim()`;
 const textareaOf = (i = 0) => `${qa('textarea[data-editor]')}[${i}]`;
-const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}[${i}]`;
+// v1.3: the editor page's bar holds an empty "Editor settings" group that the glue fills; the i-th group with switches.
+const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}.filter(g => g.childElementCount)[${i}]`;
 const switchBtn = (name, i = 0) => `[...${switchesOf(i)}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
 // Below 900 px the panes are "Write" and "Read" (v1.3, UI3-4; v1.2's "Preview" tab is "Read").
 const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
@@ -2977,7 +2980,8 @@ await check('mount.late-glue.typed-then-clicked-elsewhere-before-glue-mounts-nor
   const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue elsewhere'});
   const {glue, heldGlue} = await glueHeld(t, `/items/${id}/edit`);
   await t.click(textareaOf()); await t.selectAll(); await t.type('Typed before the glue');
-  await t.click(`${qa('main h1, main h2, main p')}[0]`);
+  // v1.3: the editor page's title is visually hidden (the bar has the breadcrumb); the first heading or paragraph that shows.
+  await t.click(`${qa('main h1, main h2, main p')}.find(e => e.checkVisibility() && e.getBoundingClientRect().width > 40)`);
   assert.ok(await t.js(`document.activeElement !== ${textareaOf()}`), 'the click elsewhere moved the focus away from the textarea');
   await t.pass(heldGlue); await t.unhold(glue);
   await waitForEditor(t);
@@ -2997,6 +3001,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue second'});
   const {glue, heldGlue} = await glueHeld(t, '/workflows/onboarding');
   const first = await t.js(`${textareaOf(0)}.value`);
+  await openAround(t, textareaOf(1));
   await t.click(textareaOf(1)); await t.selectAll(); await t.type('Only the second');
   await t.pass(heldGlue); await t.unhold(glue);
   await waitForEditor(t, 0); await waitForEditor(t, 1);
@@ -3008,6 +3013,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   await t.type(' and later');
   bad.eq(await t.js(`${textareaOf(1)}.value`), 'Only the second and later', 'later keys continue as text in the second field');
   bad.eq(await t.js(`${textareaOf(0)}.value`), first, 'the first field is untouched');
+  await openAround(t, textareaOf(0));
   await t.click(cmContent(0));
   await modeKnown(t, 0);
   bad.ok(await t.js(inNormal(0)), 'the first editor started in Normal');
@@ -3074,7 +3080,7 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = fals
   const held = await t.next('/static/editor.js');
   await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
   if (focus === 'title') await t.click(titleInput);
-  else if (typeof focus === 'number') await t.click(textareaOf(focus));
+  else if (typeof focus === 'number') { await openAround(t, textareaOf(focus)); await t.click(textareaOf(focus)); }
   const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
   const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
   // Mid-page: the click may have scrolled the field into view, so the page goes back to the top first.
@@ -3092,15 +3098,16 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = fals
   }
   if (toEnd) assert.ok(await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight - m.scrollTop <= 1; })()`), 'the page was scrolled to its end');
   const field = typeof focus === 'number' ? focus : 0;
-  const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field)), height: await t.js(fieldHeight(field))};
   await t.pass(held); await t.unhold(rule);
   for (let i = 0; i < fieldCount; ++i) await waitForEditor(t, i);
   await t.frames();
   await scrollRest(t);
-  const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field)), height: await t.js(fieldHeight(field))};
   return {range, before, after, rangeAfter: await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`)};
 }
 const textareaTop = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().top; })()`;
+const fieldHeight = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().height; })()`;
 const scrollVariants = [[1280, false], [390, true]];
 // What a mid-page case needs: a range of at least MID_MIN_RANGE, and above the middle of it room for the largest shift it must detect
 // (the shift of the field when the editor mounts: 13 px with a mouse, 18 px with touch, as measured on the unrepaired editor).
@@ -3111,7 +3118,9 @@ for (const [width, touch] of scrollVariants) {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit'});
       const {range, before, after} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1, toEnd: true});
       const bad = collect();
-      bad.ok(range > 10, `the page scrolls (range ${range})`);
+      // v1.3 (§10.2 editor pages): from 900 px the page is as tall as the window and the window does not scroll.
+      if (width >= 900) bad.eq(range, 0, 'the window does not scroll from 900 px');
+      else bad.ok(range > 10, `the page scrolls (range ${range})`);
       bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editor mounted`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
       bad.done();
@@ -3135,10 +3144,10 @@ for (const [width, touch] of scrollVariants) {
   for (const focus of [0, 1, null]) {
     await check(`mount.page-scroll-is-kept-when-editors-mount.workflow-form.focus-${focus === null ? 'nowhere' : focus === 0 ? 'first-field' : 'second-field'}.${width}px.${variant(touch)}`, async () => {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll workflow'});
-      const {range, before, after} = await scrollCase(t, '/workflows/onboarding', focus, {fieldCount: 2});
+      const {range, before, after, rangeAfter} = await scrollCase(t, '/workflows/onboarding', focus, {fieldCount: 2});
       const bad = collect();
       bad.ok(range > 200, `the page scrolls (range ${range})`);
-      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editors mounted`);
+      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editors mounted (range ${range} before, ${rangeAfter} after; field ${before.height} px high before, ${after.height} px after)`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
       bad.done();
     });
@@ -3149,6 +3158,7 @@ for (const [width, touch] of scrollVariants) {
     await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
     await t.go('/workflows/onboarding');
     await waitForEditor(t, 0); await waitForEditor(t, 1);
+    await openAround(t, textareaOf(1));
     const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
     const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
     await t.scroll(point.x, point.y, Math.min(range, 500));
@@ -3168,6 +3178,29 @@ for (const [width, touch] of scrollVariants) {
     bad.ok(Math.abs(on.page - start.page) <= 1 && Math.abs(on.top - start.top) <= 1, `turned on again: page ${start.page} → ${on.page}, field top ${start.top} → ${on.top}`);
     bad.done();
   });
+}
+
+// WP-142 (§10.3 "Look": at least as high as the textarea's box with its rows): outside the editor page, whose panes the
+// editor fills from 900 px, a mounted editor is as high as the textarea it replaces.
+for (const [page, path] of [['workflow-form', '/workflows/onboarding'], ['stage-text', `/items/${T1}/stages/s20001/text`]]) {
+  for (const [width, touch] of [[1280, false], [390, true]]) {
+    await check(`editor.box-keeps-the-textarea-rows.${page}.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.editor, width, touch, label: 'editor box'});
+      await t.go('/board');
+      await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+      const rule = await t.hold('/static/editor.js');
+      await t.go(path, 0);
+      const held = await t.next('/static/editor.js');
+      await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+      await openAround(t, textareaOf(0));
+      const rows = await t.js(fieldHeight(0));
+      await t.pass(held); await t.unhold(rule);
+      await waitForEditor(t, 0);
+      await t.frames();
+      const mountedHeight = await t.js(fieldHeight(0));
+      assert.ok(rows > 100 && mountedHeight >= rows - 1, `the textarea with its rows is ${rows} px high and the editor that replaced it ${mountedHeight} px`);
+    });
+  }
 }
 
 // Recorded, not judged: the scroll range of the item edit page before the editor mounts and after, at each width.
