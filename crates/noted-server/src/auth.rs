@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -157,10 +158,59 @@ pub struct UploadFields {
 /// (each at most `MAX_FORM_BYTES`, once) may come first and `file` comes last.
 ///
 /// The body limit is that of the route (`DefaultBodyLimit`), which the multipart reader obeys.
+/// What the reader holds before and between parts is bounded by `MAX_FORM_BYTES` (see
+/// `Metered`, the body that the reader is given). The whole request is under one deadline,
+/// `BLOB_UPLOAD_TIMEOUT` from the moment the extractor starts reading: the extractor answers 408
+/// itself when the token has not arrived by then, and the handler takes the same instant from
+/// `deadline`.
 #[derive(Debug)]
 pub struct CsrfMultipart {
     multipart: axum::extract::Multipart,
     fields: UploadFields,
+    tally: Arc<Tally>,
+    deadline: tokio::time::Instant,
+}
+
+/// The answer to an upload that did not arrive in time.
+pub(crate) fn upload_timed_out() -> Response {
+    plain(StatusCode::REQUEST_TIMEOUT, "the upload took too long")
+}
+
+/// Reads the `csrf` part, the first of the body, and gives its bytes (at most `CSRF_PART_MAX`).
+///
+/// Whatever goes wrong before the token is checked is a 403, unless the tally says why it
+/// stopped the body.
+async fn read_token(
+    multipart: &mut axum::extract::Multipart,
+    tally: &Tally,
+) -> Result<Vec<u8>, Response> {
+    let forbidden = || StatusCode::FORBIDDEN.into_response();
+    let refused = |error| match tally.stopped() {
+        Some(_) => tally.answer(error),
+        None => forbidden(),
+    };
+    let mut token = Vec::new();
+    let mut field = match multipart.next_field().await {
+        Ok(Some(field)) => field,
+        Ok(None) => return Err(forbidden()),
+        Err(error) => return Err(refused(error)),
+    };
+    if field.name() != Some(CSRF_FIELD) {
+        return Err(forbidden());
+    }
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                tally.delivered(chunk.len());
+                token.extend_from_slice(&chunk);
+                if token.len() > CSRF_PART_MAX {
+                    return Err(forbidden());
+                }
+            }
+            Ok(None) => return Ok(token),
+            Err(error) => return Err(refused(error)),
+        }
+    }
 }
 
 /// What [`CsrfMultipart::next_part`] found.
@@ -182,14 +232,34 @@ pub struct FilePart<'a> {
     /// The file name the client sent, as it sent it.
     pub file_name: Option<String>,
     field: axum::extract::multipart::Field<'a>,
+    tally: Arc<Tally>,
+}
+
+/// Why a piece of the file could not be read.
+#[derive(Debug)]
+pub enum ReadError {
+    /// The body is longer than the route allows: the file is too large.
+    TooLarge,
+    /// Any other refusal, to be sent as it is.
+    Reply(Response),
 }
 
 impl FilePart<'_> {
     /// The next piece of the file; `None` at its end.
-    pub async fn chunk(
-        &mut self,
-    ) -> Result<Option<axum::body::Bytes>, axum::extract::multipart::MultipartError> {
-        self.field.chunk().await
+    pub async fn chunk(&mut self) -> Result<Option<axum::body::Bytes>, ReadError> {
+        match self.field.chunk().await {
+            Ok(chunk) => {
+                self.tally.delivered(chunk.as_ref().map_or(0, |c| c.len()));
+                Ok(chunk)
+            }
+            Err(error)
+                if self.tally.stopped().is_none()
+                    && error.status() == StatusCode::PAYLOAD_TOO_LARGE =>
+            {
+                Err(ReadError::TooLarge)
+            }
+            Err(error) => Err(ReadError::Reply(self.tally.answer(error))),
+        }
     }
 }
 
@@ -212,38 +282,133 @@ fn multipart_boundary(headers: &HeaderMap) -> Option<()> {
 }
 
 /// Reads one text field in full, at most `MAX_FORM_BYTES`.
-async fn text_field(mut field: axum::extract::multipart::Field<'_>) -> Result<String, Response> {
+async fn text_field(
+    mut field: axum::extract::multipart::Field<'_>,
+    tally: &Tally,
+) -> Result<String, Response> {
     let mut bytes = Vec::new();
     loop {
         match field.chunk().await {
             Ok(Some(chunk)) => {
+                tally.delivered(chunk.len());
                 if (bytes.len() + chunk.len()) as u64 > limits::MAX_FORM_BYTES {
-                    return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+                    return Err(plain(StatusCode::PAYLOAD_TOO_LARGE, "a field is too large"));
                 }
                 bytes.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(error) => return Err(error.into_response()),
+            Err(error) => return Err(tally.answer(error)),
         }
     }
     String::from_utf8(bytes).map_err(|_| plain(StatusCode::BAD_REQUEST, "a field is not UTF-8"))
 }
 
-/// The most that the multipart reader takes from the body before it must give way.
+/// The most that the multipart reader takes from the body in one call (see [`Metered`]).
 ///
-/// `multer` polls its body until that is pending, so a body that is always ready (a fast peer
-/// on a socket, a stream in a test) would be read into memory up to the route's limit before
-/// the handler sees the first byte of the file. Pacing the body keeps what is held at this size
-/// and a frame, whatever the transport does.
-const PACE_BYTES: usize = 256 * 1024;
+/// It takes that much on every call, needed or not, so what it has read ahead when a part starts
+/// is a few pieces of this size. It is small so that the read-ahead stays well under
+/// `MAX_FORM_BYTES`, the bound on what the reader holds that it has not handed on.
+const PACE_BYTES: usize = 32 * 1024;
 
-/// A body stream that reports pending (and asks to be polled again) after `PACE_BYTES` in a row.
-struct Paced<S> {
-    inner: S,
-    run: usize,
+/// Why an upload was stopped by its [`Tally`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// More than `MAX_FORM_BYTES` are held that are neither field values nor file data.
+    TooMuch,
 }
 
-impl<S> futures_util::Stream for Paced<S>
+/// What the multipart reader can hold of an upload, counted at the body.
+///
+/// `pulled` is every byte that the body has handed to the reader and `delivered` every byte that
+/// the reader has handed on as a piece of a part's data (the token, a text field, the file). The
+/// difference is what is not data: the preamble, the header blocks and the boundaries, and the
+/// part of what the reader has read ahead that it has not handed on yet. The reader never holds
+/// more than that. It is counted over the whole request and not again for each part, so many
+/// parts that each give out little cannot add up to more than the bound.
+#[derive(Debug, Default)]
+struct Tally {
+    pulled: AtomicU64,
+    delivered: AtomicU64,
+    too_much: AtomicBool,
+}
+
+impl Tally {
+    /// The reader handed on a piece of a part's data.
+    fn delivered(&self, bytes: usize) {
+        self.delivered.fetch_add(bytes as u64, Ordering::SeqCst);
+    }
+
+    /// The body handed `bytes` to the reader; true while that is within the bound.
+    fn pulled(&self, bytes: usize) -> bool {
+        let pulled = self.pulled.fetch_add(bytes as u64, Ordering::SeqCst) + bytes as u64;
+        let held = pulled.saturating_sub(self.delivered.load(Ordering::SeqCst));
+        if held > limits::MAX_FORM_BYTES {
+            self.too_much.store(true, Ordering::SeqCst);
+        }
+        held <= limits::MAX_FORM_BYTES
+    }
+
+    fn stopped(&self) -> Option<Stop> {
+        self.too_much
+            .load(Ordering::SeqCst)
+            .then_some(Stop::TooMuch)
+    }
+
+    /// The answer to an error of the reader: why the body was stopped when it was, else its own.
+    fn answer(&self, error: axum::extract::multipart::MultipartError) -> Response {
+        match self.stopped() {
+            Some(Stop::TooMuch) => plain(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too much data before the next part",
+            ),
+            // axum answers a body that broke (a reset connection) with a 500; it is the
+            // client's, so it is a 400.
+            None if error.status() == StatusCode::INTERNAL_SERVER_ERROR => plain(
+                StatusCode::BAD_REQUEST,
+                "the request body could not be read",
+            ),
+            None => error.into_response(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the upload was stopped")]
+struct Stopped;
+
+/// The body of an upload as the multipart reader sees it.
+///
+/// `multer` keeps everything before the first boundary (the preamble) and every part's header
+/// block in memory until the end of it turns up, and it polls its body until that is pending
+/// whatever it needs, with no bound of its own. So the body hands it nothing it cannot count
+/// and stops when it must:
+///
+/// * a frame is cut into pieces of at most `PACE_BYTES`, and the body is pending (and asks to be
+///   polled again) after that many in a row, so that one call of the reader takes no more than
+///   that, whatever the transport does;
+/// * every piece is counted in the [`Tally`], and when more than `MAX_FORM_BYTES` are held that
+///   the reader has not handed on as data, the body fails: what the reader holds is then at most
+///   that and one piece, however long a preamble or a header is, and the rest of the request is
+///   not read.
+struct Metered<S> {
+    inner: S,
+    rest: axum::body::Bytes,
+    run: usize,
+    tally: Arc<Tally>,
+}
+
+impl<S> Metered<S> {
+    fn new(inner: S, tally: Arc<Tally>) -> Self {
+        Self {
+            inner,
+            rest: axum::body::Bytes::new(),
+            run: 0,
+            tally,
+        }
+    }
+}
+
+impl<S> futures_util::Stream for Metered<S>
 where
     S: futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin,
 {
@@ -254,18 +419,29 @@ where
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         use std::task::Poll;
-        if self.run >= PACE_BYTES {
-            self.run = 0;
+        let this = &mut *self;
+        if this.tally.stopped().is_some() {
+            return Poll::Ready(Some(Err(axum::Error::new(Stopped))));
+        }
+        if this.run >= PACE_BYTES {
+            this.run = 0;
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
-        match std::pin::Pin::new(&mut self.inner).poll_next(cx) {
-            Poll::Ready(Some(Ok(chunk))) => {
-                self.run += chunk.len();
-                Poll::Ready(Some(Ok(chunk)))
+        if this.rest.is_empty() {
+            match std::pin::Pin::new(&mut this.inner).poll_next(cx) {
+                Poll::Ready(Some(Ok(frame))) => this.rest = frame,
+                other => return other,
             }
-            other => other,
         }
+        let piece = this
+            .rest
+            .split_to(this.rest.len().min(PACE_BYTES - this.run));
+        if !this.tally.pulled(piece.len()) {
+            return Poll::Ready(Some(Err(axum::Error::new(Stopped))));
+        }
+        this.run += piece.len();
+        Poll::Ready(Some(Ok(piece)))
     }
 }
 
@@ -273,6 +449,19 @@ impl FromRequest<AppState> for CsrfMultipart {
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        Self::open(req, state, limits::BLOB_UPLOAD_TIMEOUT).await
+    }
+}
+
+impl CsrfMultipart {
+    /// Checks the request as the type's documentation says, with `within` as the time that the
+    /// whole request has from now: the extractor's reads and the handler's.
+    pub(crate) async fn open(
+        req: Request,
+        state: &AppState,
+        within: std::time::Duration,
+    ) -> Result<Self, Response> {
+        let deadline = tokio::time::Instant::now() + within;
         let (mut parts, body) = req.into_parts();
         let user = SignedIn::from_request_parts(&mut parts, state).await?;
         let forbidden = || StatusCode::FORBIDDEN.into_response();
@@ -282,46 +471,32 @@ impl FromRequest<AppState> for CsrfMultipart {
         if multipart_boundary(&parts.headers).is_none() {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
         }
-        let body = axum::body::Body::from_stream(Paced {
-            inner: body.into_data_stream(),
-            run: 0,
-        });
+        let tally = Arc::new(Tally::default());
+        let body =
+            axum::body::Body::from_stream(Metered::new(body.into_data_stream(), tally.clone()));
         let mut multipart =
             axum::extract::Multipart::from_request(Request::from_parts(parts, body), state)
                 .await
                 .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response())?;
-        let mut token = Vec::new();
-        {
-            let Ok(Some(mut field)) = multipart.next_field().await else {
-                return Err(forbidden());
-            };
-            if field.name() != Some(CSRF_FIELD) {
-                return Err(forbidden());
-            }
-            loop {
-                match field.chunk().await {
-                    Ok(Some(chunk)) => {
-                        token.extend_from_slice(&chunk);
-                        if token.len() > CSRF_PART_MAX {
-                            return Err(forbidden());
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => return Err(forbidden()),
-                }
-            }
-        }
+        let token = tokio::time::timeout_at(deadline, read_token(&mut multipart, &tally))
+            .await
+            .map_err(|_| upload_timed_out())??;
         if !bool::from(token.ct_eq(user.csrf.as_bytes())) {
             return Err(forbidden());
         }
         Ok(Self {
             multipart,
             fields: UploadFields::default(),
+            tally,
+            deadline,
         })
     }
-}
 
-impl CsrfMultipart {
+    /// The instant by which the whole request must have arrived.
+    pub(crate) fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
     /// The text fields read so far.
     pub fn fields(&self) -> &UploadFields {
         &self.fields
@@ -334,7 +509,7 @@ impl CsrfMultipart {
         let field = match self.multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => return Ok(Part::End),
-            Err(error) => return Err(error.into_response()),
+            Err(error) => return Err(self.tally.answer(error)),
         };
         match field.name() {
             Some("file") => {
@@ -346,6 +521,7 @@ impl CsrfMultipart {
                     fields: self.fields.clone(),
                     file_name,
                     field,
+                    tally: self.tally.clone(),
                 })))
             }
             Some(name @ ("hash" | "title")) => {
@@ -357,13 +533,13 @@ impl CsrfMultipart {
                 if slot.is_some() {
                     return Err(plain(StatusCode::BAD_REQUEST, "a field is repeated"));
                 }
-                *slot = Some(text_field(field).await?);
+                *slot = Some(text_field(field, &self.tally).await?);
                 Ok(Part::Field)
             }
             // As `serde` ignores a key that a form does not name (the page's `revision-…` control
             // posts one), a text part of another name is read within the bound and dropped.
             _ if field.file_name().is_none() => {
-                text_field(field).await?;
+                text_field(field, &self.tally).await?;
                 Ok(Part::Field)
             }
             _ => Err(plain(StatusCode::BAD_REQUEST, "unknown field")),
@@ -376,7 +552,7 @@ impl CsrfMultipart {
         match self.multipart.next_field().await {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(plain(StatusCode::BAD_REQUEST, "the file comes last")),
-            Err(error) => Err(error.into_response()),
+            Err(error) => Err(self.tally.answer(error)),
         }
     }
 }
@@ -834,32 +1010,48 @@ pub(crate) async fn page_session(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_body_that_is_always_ready_is_paced_and_loses_nothing() {
-        use futures_util::{Stream, task::noop_waker};
-        use std::{pin::Pin, task::Context, task::Poll};
-        let chunk = axum::body::Bytes::from(vec![b'x'; 64 * 1024]);
-        let total = 20 * 1024 * 1024usize;
+    /// A body that is always ready: `total` bytes in frames of 64 kB, each byte the low byte of
+    /// its position.
+    fn always_ready(
+        total: usize,
+    ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin {
         let mut sent = 0usize;
-        let inner = futures_util::stream::iter(std::iter::from_fn(|| {
+        futures_util::stream::iter(std::iter::from_fn(move || {
             (sent < total).then(|| {
-                sent += chunk.len();
-                Ok::<_, axum::Error>(chunk.clone())
+                let end = (sent + 64 * 1024).min(total);
+                let frame: Vec<u8> = (sent..end).map(|i| i as u8).collect();
+                sent = end;
+                Ok::<_, axum::Error>(axum::body::Bytes::from(frame))
             })
-        }));
-        let mut paced = Paced {
-            inner: Box::pin(inner),
-            run: 0,
-        };
+        }))
+    }
+
+    #[test]
+    fn a_body_that_is_always_ready_is_paced_counted_and_loses_nothing() {
+        use futures_util::Stream;
+        use futures_util::task::noop_waker;
+        use std::{pin::Pin, task::Context, task::Poll};
+        let total = 20 * 1024 * 1024usize;
+        let tally = Arc::new(Tally::default());
+        let mut body = Metered::new(always_ready(total), tally.clone());
         let waker = noop_waker();
         let mut cx = Context::from_waker(&waker);
         let (mut taken, mut longest, mut run, mut pauses) = (0usize, 0usize, 0usize, 0usize);
         loop {
-            match Pin::new(&mut paced).poll_next(&mut cx) {
+            match Pin::new(&mut body).poll_next(&mut cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
+                    assert!(
+                        bytes
+                            .iter()
+                            .enumerate()
+                            .all(|(i, b)| *b == (taken + i) as u8),
+                        "the bytes are the sent ones, in order"
+                    );
                     taken += bytes.len();
                     run += bytes.len();
                     longest = longest.max(run);
+                    // The reader hands every byte on as data.
+                    tally.delivered(bytes.len());
                 }
                 Poll::Ready(Some(Err(error))) => panic!("{error}"),
                 Poll::Ready(None) => break,
@@ -870,14 +1062,41 @@ mod tests {
             }
         }
         assert_eq!(taken, total);
+        assert!(longest <= PACE_BYTES, "{longest} bytes in a row");
+        assert!(pauses >= total / PACE_BYTES - 1, "{pauses} pauses");
+        assert_eq!(tally.stopped(), None);
+    }
+
+    #[test]
+    fn a_body_whose_bytes_are_never_handed_on_is_stopped_when_the_bound_is_passed() {
+        use futures_util::Stream;
+        use futures_util::task::noop_waker;
+        use std::{pin::Pin, task::Context, task::Poll};
+        let tally = Arc::new(Tally::default());
+        let mut body = Metered::new(always_ready(64 * 1024 * 1024), tally.clone());
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut taken = 0u64;
+        let error = loop {
+            match Pin::new(&mut body).poll_next(&mut cx) {
+                Poll::Ready(Some(Ok(bytes))) => taken += bytes.len() as u64,
+                Poll::Ready(Some(Err(error))) => break error,
+                Poll::Ready(None) => panic!("the body ended, it was not stopped"),
+                Poll::Pending => {}
+            }
+        };
+        assert_eq!(error.to_string(), "the upload was stopped");
+        assert_eq!(tally.stopped(), Some(Stop::TooMuch));
         assert!(
-            longest <= PACE_BYTES + 64 * 1024,
-            "{longest} bytes in a row"
+            taken <= limits::MAX_FORM_BYTES,
+            "the reader was given {taken} bytes that it did not hand on"
         );
-        assert!(
-            pauses >= total / (PACE_BYTES + 64 * 1024),
-            "{pauses} pauses"
-        );
+        assert!(taken + PACE_BYTES as u64 > limits::MAX_FORM_BYTES);
+        // Once stopped it stays stopped.
+        assert!(matches!(
+            Pin::new(&mut body).poll_next(&mut cx),
+            Poll::Ready(Some(Err(_)))
+        ));
     }
 
     #[test]

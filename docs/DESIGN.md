@@ -3127,22 +3127,35 @@ Rules of the server:
   `DefaultBodyLimit::max(MAX_BLOB_BYTES + MAX_FORM_BYTES)` (the router's layer is
   `MAX_FORM_BYTES`); the handler counts the bytes of `file` itself and stops at
   `MAX_BLOB_BYTES` (413). It takes one of `MAX_BLOB_UPLOADS` permits without waiting (503 "busy,
-  try again" otherwise), runs under `BLOB_UPLOAD_TIMEOUT`, and writes each chunk to
-  `Store::blob_writer` through `AppState::blocking` (as `api::put_blob` does); a body that
-  ends early or a timeout drops the writer and so removes the bytes, and nothing else was
-  written. An empty file name or zero bytes is 422 "choose a file". The handler then calls
-  `ops::seal_file` (name from the part's file name, `head` from the first chunks) and
+  try again" otherwise) and writes each chunk to `Store::blob_writer` through
+  `AppState::blocking` (as `api::put_blob` does). The whole request is under one deadline of
+  `BLOB_UPLOAD_TIMEOUT`, which starts when the extractor starts to read the body: wherever the
+  body stalls (in the preamble, a header block, the `csrf` part, between parts or in the file) the
+  answer is 408 "the upload took too long". A refusal, a body that ends early and a timeout
+  remove the temporary file and free the permit before the answer is sent, and nothing else was
+  written; a request that is cancelled because the client went away has them removed and freed
+  on a thread of its own. An empty file name or zero bytes is 422 "choose a file". The handler
+  then calls `ops::seal_file` (name from the part's file name, `head` from the first chunks) and
   `ops::attach_file` with the `hash`. Answers: 303 on success; 409 (stale), 422, 413 and 503
   draw the item page again with the Attach pop-over open, the typed `title`, `data-unsaved`
-  and the words "choose the file again" (§10.2); a forged request is a bare 403. Three
+  and the words "choose the file again" (§10.2); a forged request is a bare 403. Four
   details that the list above leaves out: the page's hidden `revision-…` control posts an
   empty text part, so a text part of another name is read within `MAX_FORM_BYTES` and dropped
   (a part of another name that carries a file name is a 400); the handler reads to the closing
   boundary before it calls `ops::seal_file`, so a body that is cut after the file names nothing
-  in the store; and the extractor hands the multipart reader a body that reports pending after
-  256 KiB in a row, because `multer` reads its source until the source is pending and a body
-  that is always ready (a fast peer, a test stream) would otherwise be read into memory up to
-  the route's limit before the handler saw the first byte of the file.
+  in the store; a `hash`, `title` or other text part of more than `MAX_FORM_BYTES` is a bare 413
+  "a field is too large", not a page drawn again (the oversized value is the typed text, and
+  the page's own controls do not send one); and the extractor bounds what the multipart reader
+  holds. `multer` keeps the preamble and every header block in memory until it sees their end,
+  and reads its source until the source is pending, with no limit of its own, so the body that
+  the extractor hands it (`auth::Metered`) is cut into pieces of at most 32 KiB, is pending
+  after 32 KiB in a row, and is counted: every byte that the reader has taken and has not
+  handed on as a piece of a field or of the file (the preamble, the header blocks, the
+  boundaries, and what it has read ahead) counts, and when that is more than `MAX_FORM_BYTES`
+  the body fails and the rest of the request is not read. The answer is a bare 413 "too much
+  data before the next part", also while the token is read (not a 403). What the reader holds
+  is therefore at most `MAX_FORM_BYTES` and one piece, however a body is shaped, and a body
+  that is always ready (a fast peer, a test stream) is not read ahead into memory.
 * **`GET /blobs/{sha256}` (v1.3)** changes today's answer in two ways, for every blob and so
   for archived copies too, and in nothing else (the session, the sandbox policy, `nosniff`, the
   stored type as `Content-Type`, ranges, `HEAD` and the error answers are as before):
