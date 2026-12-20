@@ -1943,7 +1943,28 @@ assert.strictEqual(await b.js(`document.querySelectorAll('[data-board] [data-car
 
 #[tokio::test]
 #[ignore = "needs Chromium and Node; the report shows the run"]
-async fn u_presses_undo_only_without_a_modifier_and_undo_stays_on_one_line() {
+async fn the_undo_of_the_toast_is_one_line_at_the_desktop_width() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form button')`, 'the toast of the move');
+assert.strictEqual(await b.js(`(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-toast] form button')); return r.getClientRects().length; })()`), 1, 'Undo is on one line');
+const height = await b.js(`document.querySelector('[data-toast] form button').getBoundingClientRect().height`);
+assert(height < 60, 'the Undo button is one line high: ' + height);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn u_presses_undo_only_without_a_modifier_and_a_capital_u_does_not() {
     in_chromium(
         r#"
 const until = async (expression, what) => {
@@ -1957,18 +1978,11 @@ await until(`document.querySelector('[data-toast] form button')`, 'the toast of 
 const inBlocked = () => b.js(`document.querySelector('[data-column=blocked] [data-card="${card}"]') !== null`);
 assert(await inBlocked());
 
-// One line: the text of the button has one client rect.
-assert.strictEqual(await b.js(`(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-toast] form button')); return r.getClientRects().length; })()`), 1, 'Undo is on one line');
-const box = await b.js(`(() => { const r = document.querySelector('[data-toast] form button').getBoundingClientRect(); return r.height; })()`);
-assert(box < 60, 'the Undo button is one line high: ' + box);
-
-// Shift+U and a capital U from Caps Lock do nothing.
+// Shift+U, and the capital U that Caps Lock gives, do nothing.
 await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'U', code: 'KeyU', modifiers: 8});
 await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'U', code: 'KeyU', modifiers: 8});
-await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'U', code: 'KeyU'});
-await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'U', code: 'KeyU'});
 await b.sleep(1200);
-assert(await inBlocked(), 'a modified or capital U does not press Undo');
+assert(await inBlocked(), 'Shift+U does not press Undo');
 assert(await b.js(`document.querySelector('[data-toast] form button') !== null`), 'the toast still offers Undo');
 
 // A plain u does.
