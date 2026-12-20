@@ -543,6 +543,121 @@ async fn resource_edit_and_delete_posts_need_a_session_csrf_and_the_same_site() 
     }
 }
 
+const FILE_POST: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/files";
+const BOUNDARY: &str = "fake-boundary-security";
+
+fn blobs_entries(root: &Path) -> usize {
+    std::fs::read_dir(root.join("blobs")).map_or(0, Iterator::count)
+}
+
+fn upload(path: &str) -> Builder {
+    Request::post(path)
+        .header(header::HOST, "localhost:7890")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+}
+
+fn field(name: &str, value: &str) -> String {
+    format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+}
+
+fn file_part(data: &str) -> String {
+    format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fake.txt\"\r\n\r\n{data}\r\n--{BOUNDARY}--\r\n"
+    )
+}
+
+#[tokio::test]
+async fn file_upload_post_needs_a_session_the_same_site_a_multipart_body_and_the_csrf_part_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(AppState::new(&config(dir.path())).unwrap());
+    let session = cookie(&accessible(&app, get("/items")).await);
+    let token = csrf(accessible(&app, get("/items").header(header::COOKIE, &session)).await).await;
+    let same_site = |request: Builder| {
+        request
+            .header(header::COOKIE, &session)
+            .header("sec-fetch-site", "same-origin")
+    };
+    let hash = field("hash", &Hash::of(b"fake version").to_string());
+    let file = file_part("fake file bytes");
+    let bodies = [
+        // an empty body, no csrf part, a wrong one, a longer one, and csrf after the hash
+        String::new(),
+        format!("{hash}{file}"),
+        format!("{}{hash}{file}", field("csrf", "fake-wrong")),
+        format!("{}{hash}{file}", field("csrf", &format!("{token}x"))),
+        format!("{hash}{}{file}", field("csrf", &token)),
+    ];
+    for body in bodies {
+        send(
+            &app,
+            same_site(upload(FILE_POST)),
+            body,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let valid = format!("{}{hash}{file}", field("csrf", &token));
+    send(
+        &app,
+        upload(FILE_POST).header(header::COOKIE, &session),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    send(
+        &app,
+        same_site(upload(FILE_POST)).header("sec-fetch-site", "cross-site"),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    send(
+        &app,
+        same_site(upload(FILE_POST)).header("origin", "http://elsewhere.test:7890"),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    // A URL-encoded body is the wrong type for this route even with a good token.
+    send(
+        &app,
+        same_site(post(FILE_POST)),
+        format!("csrf={token}&hash={}", Hash::of(b"fake version")),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    )
+    .await;
+    // Past the guards the store decides: this one has no such item.
+    send(
+        &app,
+        same_site(upload(FILE_POST)),
+        valid,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        blobs_entries(dir.path()),
+        0,
+        "no guard made a temporary file"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    let app = router(AppState::new(&cfg).unwrap());
+    send(&app, upload(FILE_POST), "", StatusCode::UNAUTHORIZED).await;
+    send(
+        &app,
+        upload(FILE_POST),
+        format!("{hash}{file}"),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(blobs_entries(dir.path()), 0);
+}
+
 #[tokio::test]
 async fn safe_session_survives_restart_and_logout_revokes_it() {
     let dir = tempfile::tempdir().unwrap();

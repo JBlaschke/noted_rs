@@ -63,5 +63,6 @@
   :is(.resource-actions, .resource-add) .pop-panel label:has(input[type=checkbox]) { display: flex; align-items: center; gap: var(--s2); }
   .resource-hint { color: var(--muted); font-size: 13px; margin: 0; }
   .resource-empty { color: var(--muted); }
-  .resource-add { margin-top: var(--s3); }
+  .resource-add { margin-top: var(--s3); display: flex; flex-wrap: wrap; gap: var(--s2); }
+  [data-upload] input[type=file] { max-width: 100%; }
 }

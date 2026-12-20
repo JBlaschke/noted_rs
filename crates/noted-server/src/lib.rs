@@ -19,6 +19,7 @@ pub mod pages {
     pub mod blobs;
     pub mod board;
     pub mod dag;
+    pub mod files;
     pub mod graph;
     pub mod item;
     pub mod item_edit;

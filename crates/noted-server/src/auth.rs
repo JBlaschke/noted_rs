@@ -135,6 +135,252 @@ where
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NoFields {}
 
+/// The longest `csrf` part that is read: a token is 64 hex digits.
+const CSRF_PART_MAX: usize = 256;
+
+/// The text fields of an upload form that came before its `file` part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadFields {
+    /// The `hash` of the item the form was made from.
+    pub hash: Option<String>,
+    /// The `title` that was typed; `None` when the field was not sent.
+    pub title: Option<String>,
+}
+
+/// Extractor for the body of `POST /items/{id}/files` (§5.6 "Upload"): a `multipart/form-data`
+/// request that is checked like [`CsrfForm`] before any of its file is read.
+///
+/// The checks run in this order: the session (401), `request_same_site` (403), the content type
+/// `multipart/form-data` with a boundary (415), then the first part, which must be `csrf` and
+/// equal to the session's token in constant time (403, and nothing else was read). The handler
+/// then calls [`CsrfMultipart::next_part`] until it gets the `file` part: `hash` and `title`
+/// (each at most `MAX_FORM_BYTES`, once) may come first and `file` comes last.
+///
+/// The body limit is that of the route (`DefaultBodyLimit`), which the multipart reader obeys.
+#[derive(Debug)]
+pub struct CsrfMultipart {
+    multipart: axum::extract::Multipart,
+    fields: UploadFields,
+}
+
+/// What [`CsrfMultipart::next_part`] found.
+#[derive(Debug)]
+pub enum Part<'a> {
+    /// A text field (`hash` or `title`) was read; its value is in [`CsrfMultipart::fields`].
+    Field,
+    /// The `file` part, with its bytes still to be read.
+    File(Box<FilePart<'a>>),
+    /// There is no other part.
+    End,
+}
+
+/// The `file` part of an upload: read it with [`FilePart::chunk`].
+#[derive(Debug)]
+pub struct FilePart<'a> {
+    /// The text fields that came before it.
+    pub fields: UploadFields,
+    /// The file name the client sent, as it sent it.
+    pub file_name: Option<String>,
+    field: axum::extract::multipart::Field<'a>,
+}
+
+impl FilePart<'_> {
+    /// The next piece of the file; `None` at its end.
+    pub async fn chunk(
+        &mut self,
+    ) -> Result<Option<axum::body::Bytes>, axum::extract::multipart::MultipartError> {
+        self.field.chunk().await
+    }
+}
+
+fn plain(status: StatusCode, text: &'static str) -> Response {
+    (status, text).into_response()
+}
+
+fn multipart_boundary(headers: &HeaderMap) -> Option<()> {
+    let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    let mut params = value.split(';');
+    params
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+        .then_some(())?;
+    params
+        .filter_map(|p| p.split_once('='))
+        .any(|(key, v)| key.trim().eq_ignore_ascii_case("boundary") && !v.trim().is_empty())
+        .then_some(())
+}
+
+/// Reads one text field in full, at most `MAX_FORM_BYTES`.
+async fn text_field(mut field: axum::extract::multipart::Field<'_>) -> Result<String, Response> {
+    let mut bytes = Vec::new();
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                if (bytes.len() + chunk.len()) as u64 > limits::MAX_FORM_BYTES {
+                    return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(error) => return Err(error.into_response()),
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| plain(StatusCode::BAD_REQUEST, "a field is not UTF-8"))
+}
+
+/// The most that the multipart reader takes from the body before it must give way.
+///
+/// `multer` polls its body until that is pending, so a body that is always ready (a fast peer
+/// on a socket, a stream in a test) would be read into memory up to the route's limit before
+/// the handler sees the first byte of the file. Pacing the body keeps what is held at this size
+/// and a frame, whatever the transport does.
+const PACE_BYTES: usize = 256 * 1024;
+
+/// A body stream that reports pending (and asks to be polled again) after `PACE_BYTES` in a row.
+struct Paced<S> {
+    inner: S,
+    run: usize,
+}
+
+impl<S> futures_util::Stream for Paced<S>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin,
+{
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        if self.run >= PACE_BYTES {
+            self.run = 0;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        match std::pin::Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                self.run += chunk.len();
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            other => other,
+        }
+    }
+}
+
+impl FromRequest<AppState> for CsrfMultipart {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        let (mut parts, body) = req.into_parts();
+        let user = SignedIn::from_request_parts(&mut parts, state).await?;
+        let forbidden = || StatusCode::FORBIDDEN.into_response();
+        if !crate::guard::request_same_site(state, &parts.headers) {
+            return Err(forbidden());
+        }
+        if multipart_boundary(&parts.headers).is_none() {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+        }
+        let body = axum::body::Body::from_stream(Paced {
+            inner: body.into_data_stream(),
+            run: 0,
+        });
+        let mut multipart =
+            axum::extract::Multipart::from_request(Request::from_parts(parts, body), state)
+                .await
+                .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response())?;
+        let mut token = Vec::new();
+        {
+            let Ok(Some(mut field)) = multipart.next_field().await else {
+                return Err(forbidden());
+            };
+            if field.name() != Some(CSRF_FIELD) {
+                return Err(forbidden());
+            }
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        token.extend_from_slice(&chunk);
+                        if token.len() > CSRF_PART_MAX {
+                            return Err(forbidden());
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => return Err(forbidden()),
+                }
+            }
+        }
+        if !bool::from(token.ct_eq(user.csrf.as_bytes())) {
+            return Err(forbidden());
+        }
+        Ok(Self {
+            multipart,
+            fields: UploadFields::default(),
+        })
+    }
+}
+
+impl CsrfMultipart {
+    /// The text fields read so far.
+    pub fn fields(&self) -> &UploadFields {
+        &self.fields
+    }
+
+    /// Reads the next part. A `hash` or `title` is read in full and stored (a repeat, a field
+    /// of another name, or a `file` before `hash` is a 400: "fields come first"); the `file`
+    /// part is handed out with its bytes unread.
+    pub async fn next_part(&mut self) -> Result<Part<'_>, Response> {
+        let field = match self.multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => return Ok(Part::End),
+            Err(error) => return Err(error.into_response()),
+        };
+        match field.name() {
+            Some("file") => {
+                if self.fields.hash.is_none() {
+                    return Err(plain(StatusCode::BAD_REQUEST, "fields come first"));
+                }
+                let file_name = field.file_name().map(str::to_owned);
+                Ok(Part::File(Box::new(FilePart {
+                    fields: self.fields.clone(),
+                    file_name,
+                    field,
+                })))
+            }
+            Some(name @ ("hash" | "title")) => {
+                let slot = if name == "hash" {
+                    &mut self.fields.hash
+                } else {
+                    &mut self.fields.title
+                };
+                if slot.is_some() {
+                    return Err(plain(StatusCode::BAD_REQUEST, "a field is repeated"));
+                }
+                *slot = Some(text_field(field).await?);
+                Ok(Part::Field)
+            }
+            // As `serde` ignores a key that a form does not name (the page's `revision-…` control
+            // posts one), a text part of another name is read within the bound and dropped.
+            _ if field.file_name().is_none() => {
+                text_field(field).await?;
+                Ok(Part::Field)
+            }
+            _ => Err(plain(StatusCode::BAD_REQUEST, "unknown field")),
+        }
+    }
+
+    /// Checks that the body ends after the `file` part: nothing follows it, and its closing
+    /// boundary is there. Call it after the [`FilePart`] has been read to its end and dropped.
+    pub async fn finish(&mut self) -> Result<(), Response> {
+        match self.multipart.next_field().await {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(plain(StatusCode::BAD_REQUEST, "the file comes last")),
+            Err(error) => Err(error.into_response()),
+        }
+    }
+}
+
 /// A password that cannot be hashed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("cannot hash the password: {0}")]
@@ -587,6 +833,52 @@ pub(crate) async fn page_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_that_is_always_ready_is_paced_and_loses_nothing() {
+        use futures_util::{Stream, task::noop_waker};
+        use std::{pin::Pin, task::Context, task::Poll};
+        let chunk = axum::body::Bytes::from(vec![b'x'; 64 * 1024]);
+        let total = 20 * 1024 * 1024usize;
+        let mut sent = 0usize;
+        let inner = futures_util::stream::iter(std::iter::from_fn(|| {
+            (sent < total).then(|| {
+                sent += chunk.len();
+                Ok::<_, axum::Error>(chunk.clone())
+            })
+        }));
+        let mut paced = Paced {
+            inner: Box::pin(inner),
+            run: 0,
+        };
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let (mut taken, mut longest, mut run, mut pauses) = (0usize, 0usize, 0usize, 0usize);
+        loop {
+            match Pin::new(&mut paced).poll_next(&mut cx) {
+                Poll::Ready(Some(Ok(bytes))) => {
+                    taken += bytes.len();
+                    run += bytes.len();
+                    longest = longest.max(run);
+                }
+                Poll::Ready(Some(Err(error))) => panic!("{error}"),
+                Poll::Ready(None) => break,
+                Poll::Pending => {
+                    run = 0;
+                    pauses += 1;
+                }
+            }
+        }
+        assert_eq!(taken, total);
+        assert!(
+            longest <= PACE_BYTES + 64 * 1024,
+            "{longest} bytes in a row"
+        );
+        assert!(
+            pauses >= total / (PACE_BYTES + 64 * 1024),
+            "{pauses} pauses"
+        );
+    }
 
     #[test]
     fn old_session_writer_cannot_publish_after_handoff() {
