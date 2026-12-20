@@ -17,7 +17,7 @@ use std::pin::Pin;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::app::AppState;
-use crate::auth::{CsrfMultipart, FilePart, Part, ReadError, SignedIn};
+use crate::auth::{CsrfMultipart, FilePart, Part, ReadError, SignedIn, upload_timed_out};
 use crate::pages::item::{self, Draft, ShowQuery, Typed};
 use crate::pages::layout::PageError;
 
@@ -205,9 +205,7 @@ async fn read_file<D: Future<Output = ()>>(
         let chunk = tokio::select! {
             biased;
             () = deadline.as_mut() => {
-                return Ok(Err(Received::Reply(
-                    (StatusCode::REQUEST_TIMEOUT, "the upload took too long").into_response(),
-                )));
+                return Ok(Err(Received::Reply(upload_timed_out())));
             }
             chunk = file.chunk() => chunk,
         };
@@ -262,9 +260,7 @@ async fn receive<D: Future<Output = ()>>(
         let part = tokio::select! {
             biased;
             () = deadline.as_mut() => {
-                return Ok(Received::Reply(
-                    (StatusCode::REQUEST_TIMEOUT, "the upload took too long").into_response(),
-                ));
+                return Ok(Received::Reply(upload_timed_out()));
             }
             part = form.next_part() => part,
         };
@@ -282,9 +278,7 @@ async fn receive<D: Future<Output = ()>>(
     let complete = tokio::select! {
         biased;
         () = deadline.as_mut() => {
-            return Ok(Received::Reply(
-                (StatusCode::REQUEST_TIMEOUT, "the upload took too long").into_response(),
-            ));
+            return Ok(Received::Reply(upload_timed_out()));
         }
         complete = form.finish() => complete,
     };
@@ -308,25 +302,18 @@ pub async fn attach_file(
     Path(raw): Path<String>,
     form: CsrfMultipart,
 ) -> Result<Response, PageError> {
-    attach_with(
-        state,
-        user,
-        raw,
-        form,
-        tokio::time::sleep(limits::BLOB_UPLOAD_TIMEOUT),
-    )
-    .await
+    attach_with(state, user, raw, form).await
 }
 
+/// The handler, under the deadline that the extractor started.
 async fn attach_with(
     state: AppState,
     user: SignedIn,
     raw: String,
     mut form: CsrfMultipart,
-    deadline: impl Future<Output = ()>,
 ) -> Result<Response, PageError> {
     let id = item::id(&raw)?;
-    let mut deadline = std::pin::pin!(deadline);
+    let mut deadline = std::pin::pin!(tokio::time::sleep_until(form.deadline()));
     state
         .blocking(move |store, _| item::load(store, id).map(|_| ()))
         .await?;
@@ -497,20 +484,25 @@ mod tests {
         State(state): State<AppState>,
         user: SignedIn,
         Path(raw): Path<String>,
-        form: CsrfMultipart,
-    ) -> Result<Response, PageError> {
-        attach_with(
-            state,
-            user,
-            raw,
-            form,
-            tokio::time::sleep(Duration::from_millis(400)),
-        )
-        .await
+        request: Request<Body>,
+    ) -> Response {
+        match CsrfMultipart::open(request, &state, Duration::from_millis(400)).await {
+            Ok(form) => attach_with(state, user, raw, form).await.into_response(),
+            Err(reply) => reply,
+        }
     }
 
-    #[tokio::test]
-    async fn a_body_that_stops_arriving_times_out_and_leaves_nothing() {
+    /// A store copy, the state over it, and a session that has seen the item's page.
+    struct Setup {
+        dir: tempfile::TempDir,
+        state: AppState,
+        cookie: String,
+        csrf: String,
+        hash: String,
+        before: BTreeSet<String>,
+    }
+
+    async fn setup() -> Setup {
         let dir = tempfile::tempdir().unwrap();
         copy(
             &FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
@@ -558,11 +550,93 @@ mod tests {
         };
         let (csrf, hash) = (value("csrf"), value("hash"));
         let before = paths(dir.path());
+        Setup {
+            dir,
+            state,
+            cookie,
+            csrf,
+            hash,
+            before,
+        }
+    }
 
+    /// Posts `chunks` and then a body that never ends, to the handler with the 400 ms deadline.
+    async fn stalled(setup: &Setup, chunks: Vec<Bytes>) -> Response {
+        let body = Body::from_stream(
+            futures_util::stream::iter(chunks.into_iter().map(Ok::<_, Infallible>))
+                .chain(futures_util::stream::pending()),
+        );
+        let route = Router::new()
+            .route("/up/{id}", post(short))
+            .layer(DefaultBodyLimit::max(
+                (limits::MAX_BLOB_BYTES + limits::MAX_FORM_BYTES) as usize,
+            ))
+            .with_state(setup.state.clone());
+        let request = Request::post(format!("/up/{ITEM}"))
+            .header("host", "localhost")
+            .header(header::COOKIE, &setup.cookie)
+            .header("origin", "http://localhost")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(body)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let response = tokio::time::timeout(Duration::from_secs(20), route.oneshot(request))
+            .await
+            .expect("the deadline ended the request")
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the deadline is 400 ms, the answer took {:?}",
+            started.elapsed()
+        );
+        response
+    }
+
+    async fn is_a_timeout(response: Response) {
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let text = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(&text[..], b"the upload took too long");
+    }
+
+    /// Waits until the upload has given back what it held: its temporary file and its slots.
+    ///
+    /// An upload that was dropped is cleaned up on a thread of its own, which removes the file and
+    /// only then frees the slot, so the answer can come before either. The wait is in real time and
+    /// ends the moment both are gone; it fails after 10 s.
+    async fn nothing_is_held(setup: &Setup) {
+        let end = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = paths(setup.dir.path());
+            if found == setup.before {
+                let slots: Vec<_> = (0..limits::MAX_BLOB_UPLOADS)
+                    .map_while(|_| setup.state.upload_slot().ok())
+                    .collect();
+                if slots.len() == limits::MAX_BLOB_UPLOADS {
+                    assert!(setup.state.upload_slot().is_err());
+                    return;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < end,
+                "still held after 10 s: files {:?}",
+                found
+                    .symmetric_difference(&setup.before)
+                    .collect::<Vec<_>>()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn the_head(setup: &Setup) -> Vec<Bytes> {
         let mut head = Vec::new();
         for (name, value) in [
-            ("csrf", &csrf),
-            ("hash", &hash),
+            ("csrf", &setup.csrf),
+            ("hash", &setup.hash),
             ("title", &"Stalled".to_owned()),
         ] {
             head.extend_from_slice(&part(name, value));
@@ -574,55 +648,56 @@ mod tests {
             .as_bytes(),
         );
         head.extend_from_slice(&[b's'; 64 * 1024]);
-        let body = Body::from_stream(
-            futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from(head))])
-                .chain(futures_util::stream::pending()),
-        );
-        let route = Router::new()
-            .route("/up/{id}", post(short))
-            .layer(DefaultBodyLimit::max(
-                (limits::MAX_BLOB_BYTES + limits::MAX_FORM_BYTES) as usize,
-            ))
-            .with_state(state.clone());
-        let request = Request::post(format!("/up/{ITEM}"))
-            .header("host", "localhost")
-            .header(header::COOKIE, &cookie)
-            .header("origin", "http://localhost")
-            .header(
-                header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={BOUNDARY}"),
-            )
-            .body(body)
-            .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(20), route.oneshot(request))
-            .await
-            .expect("the deadline ended the request")
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-        let text = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        assert_eq!(&text[..], b"the upload took too long");
+        vec![Bytes::from(head)]
+    }
 
-        for _ in 0..100 {
-            if paths(dir.path()) == before {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!(
-            paths(dir.path()),
-            before,
-            "nothing was left, not even a temporary file"
+    #[tokio::test]
+    async fn a_body_that_stops_arriving_times_out_and_leaves_nothing() {
+        let setup = setup().await;
+        let response = stalled(&setup, the_head(&setup)).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_in_the_preamble_times_out_and_holds_nothing() {
+        let setup = setup().await;
+        let response = stalled(&setup, vec![Bytes::from_static(b"a preamble that goes on")]).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_in_the_first_header_block_times_out_and_holds_nothing() {
+        let setup = setup().await;
+        let head = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; na");
+        let response = stalled(&setup, vec![Bytes::from(head)]).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_inside_the_csrf_part_times_out_and_holds_nothing() {
+        let setup = setup().await;
+        let half = &setup.csrf[..setup.csrf.len() / 2];
+        let head =
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{half}");
+        let response = stalled(&setup, vec![Bytes::from(head)]).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup).await;
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_between_parts_after_the_token_times_out_and_holds_nothing() {
+        let setup = setup().await;
+        // The token part is complete once the next boundary has begun: the extractor is done
+        // and the handler waits for the header block of the second part.
+        let head = format!(
+            "{}--{BOUNDARY}\r\nContent-Disposition: form-data; na",
+            std::str::from_utf8(&part("csrf", &setup.csrf)).unwrap()
         );
-        let slots: Vec<_> = (0..limits::MAX_BLOB_UPLOADS)
-            .map(|_| {
-                state
-                    .upload_slot()
-                    .expect("the slot of the timed out upload is free")
-            })
-            .collect();
-        assert_eq!(slots.len(), limits::MAX_BLOB_UPLOADS);
-        assert!(state.upload_slot().is_err());
+        let response = stalled(&setup, vec![Bytes::from(head)]).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup).await;
     }
 }

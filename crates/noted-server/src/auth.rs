@@ -159,12 +159,57 @@ pub struct UploadFields {
 ///
 /// The body limit is that of the route (`DefaultBodyLimit`), which the multipart reader obeys.
 /// What the reader holds before and between parts is bounded by `MAX_FORM_BYTES` (see
-/// [`Metered`]), and the whole request is under `BLOB_UPLOAD_TIMEOUT`.
+/// [`Metered`]). The whole request is under one deadline, `BLOB_UPLOAD_TIMEOUT` from the moment
+/// the extractor starts reading: the extractor answers 408 itself when the token has not arrived
+/// by then, and the handler takes the same instant from [`CsrfMultipart::deadline`].
 #[derive(Debug)]
 pub struct CsrfMultipart {
     multipart: axum::extract::Multipart,
     fields: UploadFields,
     tally: Arc<Tally>,
+    deadline: tokio::time::Instant,
+}
+
+/// The answer to an upload that did not arrive in time.
+pub(crate) fn upload_timed_out() -> Response {
+    plain(StatusCode::REQUEST_TIMEOUT, "the upload took too long")
+}
+
+/// Reads the `csrf` part, the first of the body, and gives its bytes (at most `CSRF_PART_MAX`).
+///
+/// Whatever goes wrong before the token is checked is a 403, unless the tally says why it
+/// stopped the body.
+async fn read_token(
+    multipart: &mut axum::extract::Multipart,
+    tally: &Tally,
+) -> Result<Vec<u8>, Response> {
+    let forbidden = || StatusCode::FORBIDDEN.into_response();
+    let refused = |error| match tally.stopped() {
+        Some(_) => tally.answer(error),
+        None => forbidden(),
+    };
+    let mut token = Vec::new();
+    let mut field = match multipart.next_field().await {
+        Ok(Some(field)) => field,
+        Ok(None) => return Err(forbidden()),
+        Err(error) => return Err(refused(error)),
+    };
+    if field.name() != Some(CSRF_FIELD) {
+        return Err(forbidden());
+    }
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                tally.delivered(chunk.len());
+                token.extend_from_slice(&chunk);
+                if token.len() > CSRF_PART_MAX {
+                    return Err(forbidden());
+                }
+            }
+            Ok(None) => return Ok(token),
+            Err(error) => return Err(refused(error)),
+        }
+    }
 }
 
 /// What [`CsrfMultipart::next_part`] found.
@@ -403,6 +448,19 @@ impl FromRequest<AppState> for CsrfMultipart {
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        Self::open(req, state, limits::BLOB_UPLOAD_TIMEOUT).await
+    }
+}
+
+impl CsrfMultipart {
+    /// Checks the request as the type's documentation says, with `within` as the time that the
+    /// whole request has from now: the extractor's reads and the handler's.
+    pub(crate) async fn open(
+        req: Request,
+        state: &AppState,
+        within: std::time::Duration,
+    ) -> Result<Self, Response> {
+        let deadline = tokio::time::Instant::now() + within;
         let (mut parts, body) = req.into_parts();
         let user = SignedIn::from_request_parts(&mut parts, state).await?;
         let forbidden = || StatusCode::FORBIDDEN.into_response();
@@ -419,36 +477,9 @@ impl FromRequest<AppState> for CsrfMultipart {
             axum::extract::Multipart::from_request(Request::from_parts(parts, body), state)
                 .await
                 .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response())?;
-        // Whatever goes wrong before the token is checked is a 403, unless the tally says why it
-        // stopped the body.
-        let refused = |error| match tally.stopped() {
-            Some(_) => tally.answer(error),
-            None => forbidden(),
-        };
-        let mut token = Vec::new();
-        {
-            let mut field = match multipart.next_field().await {
-                Ok(Some(field)) => field,
-                Ok(None) => return Err(forbidden()),
-                Err(error) => return Err(refused(error)),
-            };
-            if field.name() != Some(CSRF_FIELD) {
-                return Err(forbidden());
-            }
-            loop {
-                match field.chunk().await {
-                    Ok(Some(chunk)) => {
-                        tally.delivered(chunk.len());
-                        token.extend_from_slice(&chunk);
-                        if token.len() > CSRF_PART_MAX {
-                            return Err(forbidden());
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => return Err(refused(error)),
-                }
-            }
-        }
+        let token = tokio::time::timeout_at(deadline, read_token(&mut multipart, &tally))
+            .await
+            .map_err(|_| upload_timed_out())??;
         if !bool::from(token.ct_eq(user.csrf.as_bytes())) {
             return Err(forbidden());
         }
@@ -456,11 +487,15 @@ impl FromRequest<AppState> for CsrfMultipart {
             multipart,
             fields: UploadFields::default(),
             tally,
+            deadline,
         })
     }
-}
 
-impl CsrfMultipart {
+    /// The instant by which the whole request must have arrived.
+    pub(crate) fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
     /// The text fields read so far.
     pub fn fields(&self) -> &UploadFields {
         &self.fields
