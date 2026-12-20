@@ -937,6 +937,7 @@ const KNOWN_RED = [
   [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
   [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
   [/^board\.receipt-address-scrolls-to-the-card\./, 'B142-7: core.js refreshes on the first hello of the live events and replaces the board region, which drops its horizontal scroll to #card-ID (and the :target)'],
+  [/^items\.preview-pane-keeps-the-titles\.1280px\./, 'B142-8: items.css gives the flat row\'s fixed columns so much room beside the 26rem pane at 1280 px that the title shrinks to 0-23 px'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -4953,6 +4954,32 @@ for (const [width, touch] of vimVariants) {
       await t.click(row, {left: true});
       await t.until(`!${seen(pane)}`, 'a second click closes the pane');
       bad.eq(await t.js(`new URLSearchParams(location.search).has('open')`), false, 'closing takes open= out of the address');
+      bad.done();
+    });
+  }
+
+  // §10.2 Items: with the pane open "the title stays a link": every row still shows its title (at least 120 px of it, or
+  // all of a shorter one), the main part of the item reference.
+  for (const width of [1280, 1920]) {
+    await check(`items.preview-pane-keeps-the-titles.${width}px.mouse`, async () => {
+      const t = await m10Tab('items titles', {width});
+      await t.go(`/items?kind=todo&sort=title&open=${T3}`);
+      await t.until(`${seen(q('[data-peek]'))} && ${q('[data-peek]')}.textContent.trim() !== ''`, 'the pane shows the item');
+      await t.frames();
+      const bad = collect();
+      // The natural width comes from the text and the link's font: a clipped inline-block reports a scrollWidth of 0.
+      const titles = await t.js(`(() => { const pen = document.createElement('canvas').getContext('2d');
+        return ${qa('[data-items] [data-item]')}.map(row => { const a = row.querySelector('a[href="/items/' + row.dataset.item + '"]');
+        if (!a) return [row.dataset.item, 'no link', 0, 0];
+        pen.font = getComputedStyle(a).font;
+        const r = a.getBoundingClientRect(); let shown = r.width;
+        for (let e = a.parentElement; e && e !== document.body; e = e.parentElement) { const c = e.getBoundingClientRect(), s = getComputedStyle(e);
+          if (s.overflowX !== 'visible') shown = Math.min(shown, Math.max(0, Math.min(r.right, c.right) - Math.max(r.x, c.x))); }
+        return [a.textContent.trim(), a.checkVisibility() ? 'visible' : 'hidden', Math.round(shown),
+          Math.floor(Math.min(pen.measureText(a.textContent.trim()).width, 120))]; }); })()`);
+      bad.ok(titles.length >= 5, `the list has rows: ${titles.length}`);
+      const short = titles.filter(([, v, shown, want]) => v !== 'visible' || shown < want);
+      bad.eq(short, [], 'every row shows its title beside the pane');
       bad.done();
     });
   }

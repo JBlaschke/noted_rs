@@ -1,6 +1,8 @@
 // Usage: node shots.mjs URL OUTPUT --v12  (signed-in copy of store-v12)
-// Or: node shots.mjs URL OUTPUT 'name|/path|width|height[|dark][|touch][|open=Summary text]' ...
-// Repeat open= to open several named disclosures. open=* opens all disclosures in the main content.
+// Or: node shots.mjs URL OUTPUT 'name|/path|width|height[|dark][|touch][|open=Summary text][|click=Button text][|pops]' ...
+// Repeat open= to open several named disclosures. open=* opens all disclosures in the main content except the pop-overs
+// (`details[data-pop]`), which lie over each other. `pops` adds one shot per pop-over of the page, each opened alone
+// (NAME-pop-N.png). `click=` presses the button with that text once the scripts have added it (a drawer's button).
 // Example: node shots.mjs http://127.0.0.1:7890 target/dashboard-screenshots 'tree-phone|/tree|390|844|dark|touch'
 // Use a running loopback noted server on a disposable store. Set CHROME_BIN to override Chrome's location.
 import {join} from 'node:path';
@@ -13,24 +15,31 @@ const t1 = '/items/01M8RQKSEG0000000000000002';
 const fixtureMatrix = specs.length === 1 && specs[0] === '--v12';
 if (fixtureMatrix) {
   specs.pop();
-  for (const [name, path] of Object.entries({board: '/board', labels: '/labels', label: '/labels/hpc',
-    t1, t3: '/items/01M8RQKVD00000000000000004', stage: `${t1}/stages/s20001/text`, workflow: '/workflows/onboarding'})) {
-    for (const [width, height] of [[320,720], [390,844], [1280,900]]) {
+  const t3 = '/items/01M8RQKVD00000000000000004';
+  for (const [name, path] of Object.entries({board: '/board', items: '/items', 'items-todo': '/items?kind=todo&state=open&sort=due',
+    peek: `/items?kind=todo&sort=title&open=${t3.slice(7)}`, labels: '/labels', label: '/labels/hpc', t1, t3, edit: `${t1}/edit`,
+    stage: `${t1}/stages/s20001/text`, workflows: '/workflows', workflow: '/workflows/onboarding'})) {
+    // The phone only "still works" in M10; 900 and 1100 are the desktop layout's edges; 1280 and 1920 are looked at first.
+    for (const [width, height] of [[320,720], [390,844], [900,900], [1100,900], [1280,900], [1920,1080]]) {
       for (const tone of ['light','dark']) {
-        specs.push(`${name}-${width}-${tone}|${path}|${width}|${height}|open=*${tone === 'dark' ? '|dark' : ''}${width < 600 ? '|touch' : ''}`);
+        const pops = (width === 1280 && tone === 'light') || (width === 1920 && tone === 'dark') ? '|pops' : '';
+        specs.push(`${name}-${width}-${tone}|${path}|${width}|${height}|open=*${tone === 'dark' ? '|dark' : ''}${width < 600 ? '|touch' : ''}${pops}`);
       }
     }
   }
+  // The editor page's details drawer (900 to 1279 px), open.
+  for (const tone of ['light','dark']) specs.push(`edit-1100-${tone}-drawer|${t1}/edit|1100|900|click=Details${tone === 'dark' ? '|dark' : ''}`);
 }
 if (!out || !specs.length) throw Error('expected URL OUTPUT and at least one shot; see usage at top');
 const shots = specs.map(spec => {
   const [name, path, w, h, ...flags] = spec.split('|');
   const width = Number(w), height = Number(h);
   if (!name || /[/\\]/.test(name) || !path?.startsWith('/') || new URL(path, origin).origin !== new URL(origin).origin ||
-      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || flags.some(f => !['dark','touch'].includes(f) && !/^open=.+$/.test(f))) {
+      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || flags.some(f => !['dark','touch','pops'].includes(f) && !/^(open|click)=.+$/.test(f))) {
     throw Error(`invalid shot: ${spec}`);
   }
-  return {name, url: new URL(path, origin).href, width, height, dark: flags.includes('dark'), touch: flags.includes('touch'), open: flags.filter(f => f.startsWith('open=')).map(f => f.slice(5))};
+  return {name, url: new URL(path, origin).href, width, height, dark: flags.includes('dark'), touch: flags.includes('touch'), pops: flags.includes('pops'),
+    open: flags.filter(f => f.startsWith('open=')).map(f => f.slice(5)), click: flags.filter(f => f.startsWith('click=')).map(f => f.slice(6))};
 });
 await mkdir(out, {recursive: true});
 const profile = await mkdtemp(join(tmpdir(), 'noted-shots-'));
@@ -79,7 +88,20 @@ try {
   const send = (method, params) => call(method, params, sessionId);
   await send('Page.enable');
   const overflow = [];
-  for (const {name, url, width, height, dark, touch, open} of shots) {
+  const evaluate = async expression => {
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {returnByValue: true, awaitPromise: true, expression});
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
+  };
+  const frames = () => evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  const capture = async name => {
+    await frames();
+    const {data} = await send('Page.captureScreenshot', {format: 'png'});
+    const file = join(out, `${name}.png`);
+    await writeFile(file, Buffer.from(data, 'base64'));
+    console.log(file);
+  };
+  for (const {name, url, width, height, dark, touch, open, click, pops} of shots) {
     await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: touch});
     await send('Emulation.setTouchEmulationEnabled', {enabled: touch});
     await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: dark ? 'dark' : 'light'}]});
@@ -101,7 +123,7 @@ try {
       for (const name of ${JSON.stringify(open)}) {
         const scope = name === '*' ? document.querySelector('main') : document;
         const matches = [...(scope?.querySelectorAll('details > summary:first-of-type') || [])].filter(s =>
-          name === '*' || s.textContent.trim().replace(/\\s+/g, ' ') === name);
+          name === '*' ? !s.closest('details[data-pop]') : s.textContent.trim().replace(/\\s+/g, ' ') === name);
         if (!matches.length && name !== '*') throw Error('missing disclosure: ' + name);
         for (const summary of matches) {
           for (let d = summary.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
@@ -120,10 +142,30 @@ try {
         document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
       if (!result.value) overflow.push(name);
     }
-    const {data} = await send('Page.captureScreenshot', {format: 'png'});
-    const file = join(out, `${name}.png`);
-    await writeFile(file, Buffer.from(data, 'base64'));
-    console.log(file);
+    for (const text of click) {
+      // The scripts add a drawer's button after the load; wait for it, then press it.
+      const pressed = await evaluate(`(async () => {
+        for (let i = 0; i < 100; ++i) {
+          const button = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)} && b.checkVisibility());
+          if (button) { button.click(); return true; }
+          await new Promise(r => setTimeout(r, 30));
+        }
+        return false; })()`);
+      if (!pressed) throw Error(`${url}: no button ${text}`);
+    }
+    await capture(name);
+    if (pops) {
+      const count = await evaluate(`document.querySelectorAll('main details[data-pop], header details[data-pop]').length`);
+      for (let i = 0; i < count; ++i) {
+        const label = await evaluate(`(() => { const all = [...document.querySelectorAll('main details[data-pop], header details[data-pop]')];
+          for (const d of all) d.open = false;
+          const pop = all[${i}]; for (let d = pop; d; d = d.parentElement?.closest('details')) d.open = true;
+          pop.scrollIntoView({block: 'nearest', inline: 'nearest'});
+          return pop.querySelector(':scope > summary').textContent.trim().replace(/\\s+/g, ' ').slice(0, 40); })()`);
+        console.log(`${name}-pop-${i + 1}: ${JSON.stringify(label)}`);
+        await capture(`${name}-pop-${i + 1}`);
+      }
+    }
   }
   if (overflow.length) throw Error(`horizontal scroll at 320px: ${overflow.join(', ')}`);
 } finally {
