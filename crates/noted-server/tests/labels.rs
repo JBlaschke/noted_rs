@@ -542,3 +542,319 @@ async fn session_and_csrf_are_required_on_all_transferred_routes() {
         }
     }
 }
+
+fn rows_of(page: &Document, scope: &str) -> Vec<String> {
+    page.select(&format!("{scope} article.tree-row"))
+        .iter()
+        .map(|row| {
+            row.select("input[name=next]").set_attr("value", "NEXT");
+            row.html().to_string()
+        })
+        .collect()
+}
+
+fn carriers_of(page: &Document) -> Vec<String> {
+    page.select(".label-carriers article.tree-row a.tree-title span")
+        .iter()
+        .map(|t| t.text().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_label_page_lists_its_items_with_the_rows_of_the_items_page() {
+    let b = Browser::new().await;
+    ops::set_columns(&b.store, &["slurm".into()], Expect::Any, "fixture").unwrap();
+    let total = noted_core::Index::build(&b.store).unwrap().entries().len();
+    for name in ["slurm", "hpc", "onboarding", "reading"] {
+        let items = b.get(&format!("/items?label={name}&sort=title")).await;
+        let label = b.get(&format!("/labels/{name}")).await;
+        let want = rows_of(&items, "[data-items]");
+        assert!(!want.is_empty(), "{name}");
+        assert_eq!(rows_of(&label, ".label-carriers"), want, "{name}");
+        assert_eq!(
+            label.select(".label-carriers > h2").text().as_ref(),
+            format!("Items ({})", want.len())
+        );
+        assert_eq!(
+            label.select(".label-carriers .items-count").text().as_ref(),
+            format!("{0} of {total} items", want.len())
+        );
+        assert_eq!(
+            label
+                .select(".label-carriers .items-count")
+                .attr("role")
+                .as_deref(),
+            Some("status")
+        );
+        assert!(!label.select(".items-count").text().contains("first"));
+        let order: Vec<String> = items
+            .select("[data-items] article.tree-row a.tree-title span")
+            .iter()
+            .map(|t| t.text().to_string())
+            .collect();
+        assert_eq!(carriers_of(&label), order, "{name}");
+        for row in label.select(".label-carriers article.tree-row").iter() {
+            let id = row.attr("data-item").unwrap();
+            assert_eq!(
+                row.select("a.tree-title").attr("href").as_deref(),
+                Some(format!("/items/{id}").as_str())
+            );
+        }
+        assert_eq!(
+            label.select("nav.page-actions a").length(),
+            3,
+            "{name}: Back to Items, Open in Items, Board"
+        );
+        assert_eq!(
+            label
+                .select("nav.page-actions a[href='/items']")
+                .text()
+                .as_ref(),
+            "Back to Items"
+        );
+        assert_eq!(
+            label
+                .select(&format!("a[href='/items?label={name}']"))
+                .text()
+                .as_ref(),
+            "Open in Items"
+        );
+        assert!(!label.select(".label-list").exists());
+    }
+}
+
+#[tokio::test]
+async fn the_label_page_has_no_preview_pane_and_its_rows_are_plain_links() {
+    let b = Browser::new().await;
+    let label = b.get("/labels/hpc").await;
+    for hook in [
+        "[data-items]",
+        "[data-peek]",
+        "[data-filter]",
+        "[data-tree-node]",
+    ] {
+        assert!(!label.select(hook).exists(), "{hook}");
+    }
+    assert_eq!(label.select("main [data-live]").length(), 1);
+    assert_eq!(
+        label
+            .select("main [data-live]")
+            .attr("data-live")
+            .as_deref(),
+        Some("items")
+    );
+    assert!(
+        label
+            .select("[data-live] .tree-browser.items-list ol.items-flat")
+            .exists()
+    );
+    assert!(!label.select("script:not([src])").exists());
+}
+
+#[tokio::test]
+async fn the_next_stage_form_of_a_row_works_without_a_script_and_returns_to_the_label_page() {
+    let b = Browser::new().await;
+    let page = b.get("/labels/slurm").await;
+    let scope = page.select(".label-carriers");
+    assert_eq!(scope.select("[data-advance-form]").length(), 1);
+    let form = Form::read(scope, "[data-advance-form] button");
+    assert_eq!(value(&form, "next"), "/labels/slurm");
+    let item: ItemId = form
+        .action
+        .strip_prefix("/items/")
+        .and_then(|a| a.strip_suffix("/advance"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        b.post(&form, 303, false).await.headers()[header::LOCATION],
+        "/labels/slurm"
+    );
+    let (done, _) = ops::load_item(&b.store, &item).unwrap();
+    assert_eq!(
+        done.todo.unwrap().stage("x0n4ke").unwrap().status,
+        noted_core::StageStatus::Done
+    );
+    let after = b.get("/labels/slurm").await;
+    assert!(!after.select(".label-carriers [data-advance-form]").exists());
+
+    let before = snapshot(&b.store);
+    let stale = Document::from(text(b.post(&form, 409, false).await).await);
+    assert_eq!(snapshot(&b.store), before);
+    assert!(
+        stale
+            .select("main [role=alert], main form[data-unsaved]")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn the_next_stage_form_answers_a_return_address_that_is_not_local() {
+    let b = Browser::new().await;
+    let page = b.get("/labels/slurm").await;
+    let mut form = Form::read(page.select(".label-carriers"), "[data-advance-form] button");
+    form.set("next", 0, "//elsewhere.invalid/");
+    let before = snapshot(&b.store);
+    b.post(&form, 400, false).await;
+    assert_eq!(snapshot(&b.store), before);
+}
+
+#[tokio::test]
+async fn a_label_with_no_item_says_so_and_a_board_column_label_keeps_its_badge() {
+    let b = Browser::new().await;
+    let total = noted_core::Index::build(&b.store).unwrap().entries().len();
+    ops::define_label(
+        &b.store,
+        "unused",
+        LabelDef::default(),
+        Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    ops::set_columns(
+        &b.store,
+        &["slurm".into(), "empty".into()],
+        Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    for name in ["unused", "empty"] {
+        let page = b.get(&format!("/labels/{name}")).await;
+        assert_eq!(
+            page.select(".label-carriers > h2").text().as_ref(),
+            "Items (0)"
+        );
+        assert_eq!(
+            page.select(".label-carriers .items-count").text().as_ref(),
+            format!("0 of {total} items")
+        );
+        assert_eq!(
+            page.select(".label-carriers p.msgbox").text().as_ref(),
+            "No item carries this label"
+        );
+        assert!(
+            !page
+                .select(".label-carriers article, .label-carriers ol")
+                .exists()
+        );
+        assert!(page.select("nav.page-actions a[href='/items']").exists());
+        assert_eq!(page.select(".label-forms .badge").exists(), name == "empty");
+    }
+    let slurm = b.get("/labels/slurm").await;
+    assert!(
+        slurm
+            .select(".label-forms .badge")
+            .text()
+            .contains("Board column")
+    );
+    assert_eq!(carriers_of(&slurm).len(), 2);
+}
+
+#[tokio::test]
+async fn a_label_name_with_every_allowed_character_keeps_its_addresses() {
+    let b = Browser::new().await;
+    let name = "a_b-9";
+    ops::rename_label(
+        &b.store,
+        "slurm",
+        name,
+        &ops::load_config(&b.store).unwrap().1,
+        "fixture",
+    )
+    .unwrap();
+    let page = b.get(&format!("/labels/{name}")).await;
+    assert_eq!(carriers_of(&page).len(), 2);
+    assert!(
+        page.select(&format!("a[href='/items?label={name}']"))
+            .exists()
+    );
+    let form = Form::read(page.select(".label-carriers"), "[data-advance-form] button");
+    assert_eq!(value(&form, "next"), format!("/labels/{name}"));
+    assert_eq!(
+        b.post(&form, 303, false).await.headers()[header::LOCATION],
+        format!("/labels/{name}").as_str()
+    );
+}
+
+#[tokio::test]
+async fn a_list_longer_than_the_row_limit_is_cut_and_says_where_the_rest_is() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::init(dir.path(), "crowd").unwrap());
+    std::fs::create_dir_all(dir.path().join("items")).unwrap();
+    let total = noted_core::limits::MAX_ITEM_ROWS + 1;
+    for n in 0..total {
+        let id = ItemId::from_parts(0, n as u128);
+        let doc = format!(
+            "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"Note {n:05}\"\nposition = \"U\"\n\
+             tags = [\"crowd\"]\ncreated = \"1970-01-01T00:00:00Z\"\nupdated = \"1970-01-01T00:00:00Z\"\n+++\n\nBody.\n"
+        );
+        std::fs::write(dir.path().join(format!("items/{id}.md")), doc).unwrap();
+    }
+    let store = Store::open(dir.path()).unwrap();
+    let state = server::AppState::new(&server::ServeConfig {
+        store,
+        bind: "127.0.0.1:0".into(),
+        config: server::ServerConfig {
+            users: vec![server::config::UserEntry {
+                name: "fixture-editor".into(),
+                password_hash: server::auth::hash_password("fake-fixture-password").unwrap(),
+            }],
+            ..Default::default()
+        },
+        allow_hosts: vec![],
+        open_browser: false,
+    })
+    .unwrap();
+    let app = server::router(state);
+    let login = app
+        .clone()
+        .oneshot(
+            Request::post("/login")
+                .header("host", "localhost")
+                .header("origin", "http://localhost")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "name=fixture-editor&password=fake-fixture-password",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let response = app
+        .oneshot(
+            Request::get("/labels/crowd")
+                .header("host", "localhost")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 << 20)
+        .await
+        .unwrap();
+    let page = Document::from(String::from_utf8(bytes.to_vec()).unwrap());
+    assert_eq!(
+        page.select(".label-carriers > h2").text().as_ref(),
+        format!("Items ({total})")
+    );
+    assert_eq!(
+        page.select(".label-carriers .items-count").text().as_ref(),
+        format!(
+            "{total} of {total} items · first {}; Open in Items to narrow it further",
+            noted_core::limits::MAX_ITEM_ROWS
+        )
+    );
+    let titles = carriers_of(&page);
+    assert_eq!(titles.len(), noted_core::limits::MAX_ITEM_ROWS);
+    assert_eq!(titles[0], "Note 00000");
+    assert!(page.select("a[href='/items?label=crowd']").exists());
+}

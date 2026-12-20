@@ -4,7 +4,7 @@ use crate::{
     AppState,
     auth::{CsrfForm, SignedIn},
     pages::{
-        item,
+        item, items,
         layout::{self, PageError},
     },
 };
@@ -15,8 +15,10 @@ use axum::{
 };
 use maud::{Html, html};
 use noted_core::{
-    Color, DocPath, Expect, Hash, Index, Ink, ItemId, LabelDef, Problem, StoreError,
+    Color, DocPath, Expect, Hash, Index, Ink, ItemFilter, ItemId, ItemRow, ItemSort, LabelDef,
+    Problem, StoreError,
     config::StoreConfig,
+    limits,
     ops::{self, OpError},
 };
 use serde::Deserialize;
@@ -377,6 +379,18 @@ async fn detail(
         .map(|c| c.to_string())
         .unwrap_or_default();
     let path = format!("/labels/{name}");
+    let filter = ItemFilter {
+        labels: vec![name.to_owned()],
+        sort: ItemSort::Title,
+        ..ItemFilter::default()
+    };
+    let carried = index.items(&filter, layout::today(), limits::MAX_ITEM_ROWS);
+    let rows: Vec<&ItemRow> = carried
+        .rows
+        .iter()
+        .filter(|r| !r.lost)
+        .chain(carried.rows.iter().filter(|r| r.lost))
+        .collect();
     let hash = hash.to_string();
     Ok(page(
         state,
@@ -419,8 +433,20 @@ async fn detail(
             }
             }
             section.label-carriers aria-label="Items with this label" {
-                h2 {"Items (" (count) ")"}
-                ul.label-list.card { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(layout::item_ref(&index,entry))}} }
+                h2 { "Items (" (carried.matches) ")" }
+                div data-live="items" {
+                    p.items-count role="status" {
+                        (carried.matches) " of " (carried.total) " items"
+                        @if carried.truncated { " · first " (limits::MAX_ITEM_ROWS) "; Open in Items to narrow it further" }
+                    }
+                    @if carried.rows.is_empty() {
+                        p.msgbox { "No item carries this label" }
+                    } @else {
+                        div.tree-browser.card.items-list aria-label="Items" {
+                            (items::flat_rows(&index, user, &config, &path, layout::today(), &rows))
+                        }
+                    }
+                }
             }
             }
         },
