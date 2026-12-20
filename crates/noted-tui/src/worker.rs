@@ -265,7 +265,7 @@ const VIEWER: &str = if cfg!(target_os = "macos") {
 /// The extension that belongs to a stored type that `OpenFile` acts on: the first one that
 /// the table of `DESIGN.md` §4.6 lists, `None` for any other type (the table without
 /// `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`).
-pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
+pub(crate) fn viewer_extension(media_type: &str) -> Option<&'static str> {
     Some(match media_type.to_ascii_lowercase().as_str() {
         "application/pdf" => "pdf",
         "image/png" => "png",
@@ -295,7 +295,7 @@ pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
 /// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name with every
 /// `.` of it replaced by `_`, and the extension of the type: the copy has exactly one
 /// extension, so that no opener sees an inner one (`x.command.gz` is `x_command.gz`).
-pub fn copy_name(stored: Option<&str>, extension: &str) -> String {
+pub(crate) fn copy_name(stored: Option<&str>, extension: &str) -> String {
     let cleaned = noted_core::ops::clean_file_name(stored.unwrap_or(""));
     let stem = match cleaned.rsplit_once('.') {
         Some((stem, _)) => stem,
