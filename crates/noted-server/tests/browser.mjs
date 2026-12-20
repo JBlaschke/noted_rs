@@ -14,7 +14,10 @@
 //    with Fetch interception, not with a changed server.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 
@@ -933,6 +936,7 @@ const KNOWN_RED = [
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
   [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
   [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
+  [/^board\.receipt-address-scrolls-to-the-card\./, 'B142-7: core.js refreshes on the first hello of the live events and replaces the board region, which drops its horizontal scroll to #card-ID (and the :target)'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -4649,6 +4653,544 @@ for (const [width, touch] of vimVariants) {
     }
   } finally { await tab?.close(); }
 }
+
+  // ================================================================ M10: what only a browser shows (WP-142)
+  // These cells run on a store of their own (`m10`, a copy of `store-v12`); each puts back what it changed where a later
+  // cell could see it. They prove the parts of §10.2 and §10.3 "v1.3" that no Rust test reaches: geometry, gestures and
+  // the scripts' own behaviour.
+  const m10Tab = (label, o = {}) => openTab({origin: origins.m10, width: 1280, label, ...o});
+  const posts = (t, test) => t.requests.filter(r => r.method === 'POST' && (typeof test === 'string' ? r.path === test : test.test(r.path)));
+  const fieldsOf = async (t, r) => new URLSearchParams(r.body ?? (await t.send('Network.getRequestPostData', {requestId: r.id}).then(x => x.postData, () => '')));
+  const seen = expression => `!!(${expression})?.checkVisibility()`;
+  // Scroll-free positions of the parts of a page: the sum of the offsets up to the root, so that a scroll of the
+  // window, of `main` or of the board region does not count as a move.
+  const placesOf = (t, selector) => t.js(`${qa(selector)}.map(e => { let x = 0, y = 0; for (let n = e; n; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; }
+    return [e.dataset.card ?? e.dataset.columnHandle ?? e.textContent.trim().slice(0, 24), x, y, e.offsetWidth, e.offsetHeight]; })`);
+  // A press, a move in steps and a release of the mouse: pointer events, not the HTML drag of the board.
+  const pointerDrag = async (t, from, to) => {
+    await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x, y: from.y});
+    await t.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
+    for (let i = 1; i <= 8; ++i) {
+      await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x + (to.x - from.x) * i / 8, y: from.y + (to.y - from.y) * i / 8, button: 'left', buttons: 1});
+    }
+    await t.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+    await t.frames();
+  };
+  const centre = (t, expression) => t.js(`(() => { const r = (${expression}).getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+  const toastText = t => t.js(`${q('[data-toast]')}?.textContent.trim() ?? ''`);
+
+  // ---------------------------------------------------------------- board: the toast, a column's drag, U
+  // §10.2 Board "Undo" and §11 WP-134: the toast is fixed, out of the flow, so no card, column head or heading moves by a
+  // pixel when it appears or goes. It goes by its ✕; it appears on a load of the receipt's address (the same board).
+  for (const width of [1280, 1920]) {
+    await check(`board.toast-moves-no-card.${width}px`, async () => {
+      const t = await m10Tab('toast', {width});
+      await boardTab(t);
+      const bad = collect();
+      const parts = '[data-board] [data-card], [data-board] summary, [data-board] [data-column-handle], main h1';
+      const home = await columnOf(t, T4);
+      const away = home === 'done' ? 'blocked' : 'done';
+      bad.eq(await t.js(`getComputedStyle(${q('[data-move-message] [data-toast]')}).position`), 'fixed', 'the toast box is fixed');
+      await moveTo(t, T4, away);
+      await t.until(`${undoButton} != null`, 'the toast offers Undo');
+      const receipt = await t.page();
+      bad.ok(/[?&]moved=/.test(receipt), `the address holds the receipt while the toast is shown: ${receipt}`);
+      await t.frames();
+      const shown = await placesOf(t, parts);
+      await t.click(`${qa('[data-move-message] [data-toast] button')}.find(b => !/undo/i.test(b.textContent))`);
+      await t.until(`${q('[data-move-message] [data-toast]')}.textContent.trim() === ''`, 'the toast is closed by its ✕');
+      await t.frames();
+      bad.eq(await placesOf(t, parts), shown, 'no card, column head or heading moves when the toast goes');
+      bad.ok(!/[?&]moved=/.test(await t.page()), 'closing the toast takes the receipt out of the address');
+      await t.go('/board');
+      const plain = await placesOf(t, parts);
+      await t.go(receipt);
+      await t.until(`${undoButton} != null`, 'the receipt\'s address draws the toast with Undo');
+      await t.frames();
+      bad.eq(await placesOf(t, parts), plain, 'no card, column head or heading moves when the toast appears');
+      // Undo puts the card back for the cells that follow.
+      await t.click(undoButton);
+      await eventually(async () => (await columnOf(t, T4)) === home, 'Undo put the card back');
+      bad.done();
+    });
+  }
+
+  // §10.2 Board "Drag": a drop of a column's handle between two headers posts `action=move` with `column`, `anchor`
+  // and the `hash` of `noted.toml` (and the form's token), nothing else; with the handle focused → posts `right`.
+  await check('board.dragged-column-posts-move.1280px', async () => {
+    const t = await m10Tab('column drag');
+    await boardTab(t);
+    const bad = collect();
+    const handle = label => q(`[data-column-handle="${label}"]`);
+    const labels = () => t.js(`${qa('[data-board] [data-column-handle]')}.map(h => h.dataset.columnHandle)`);
+    await t.until(`${handle('done')}?.draggable && ${seen(handle('done'))}`, 'the handles are shown and draggable (fine pointer, from 900 px)');
+    const before = await labels();
+    assert.deepEqual(before, ['todo', 'doing', 'blocked', 'done'], 'the fixture\'s columns');
+    const hash = await t.js(`${q('[data-add-column] form')}.elements.hash.value`);
+    // "done" goes before "blocked": the two columns side by side in the window.
+    await t.reveal(handle('blocked'));
+    await t.reveal(handle('done'));
+    const from = await centre(t, handle('done'));
+    const to = await t.js(`(() => { const r = ${handle('blocked')}.closest('[data-board] > *').getBoundingClientRect(); return {x: r.x + r.width / 4, y: r.y + 60}; })()`);
+    assert.ok(to.x > 0 && from.x < t.width, `both columns are in view (${j(from)} to ${j(to)})`);
+    const n = posts(t, '/board/columns').length;
+    await t.drag(from, to);
+    await eventually(async () => posts(t, '/board/columns').length > n, 'the drop posts to /board/columns');
+    const sent = await fieldsOf(t, posts(t, '/board/columns').at(-1));
+    bad.eq([...sent.keys()].sort(), ['action', 'anchor', 'column', 'csrf', 'hash'], 'the fields of the drop');
+    bad.eq({action: sent.get('action'), column: sent.get('column'), anchor: sent.get('anchor'), hash: sent.get('hash')},
+      {action: 'move', column: 'done', anchor: 'blocked', hash}, 'the drop posts move with the column, the next column and the hash shown');
+    await eventually(async () => j(await labels()) === j(['todo', 'doing', 'done', 'blocked']), 'the board shows the new order');
+    bad.eq(await labels(), ['todo', 'doing', 'done', 'blocked'], 'the order after the drop');
+    // The keyboard way back: the handle focused, →.
+    await t.click(handle('done'));
+    await t.until(`document.activeElement === ${handle('done')}`, 'the handle has the focus');
+    const m = posts(t, '/board/columns').length;
+    await t.key('ArrowRight');
+    await eventually(async () => posts(t, '/board/columns').length > m, '→ posts');
+    const right = await fieldsOf(t, posts(t, '/board/columns').at(-1));
+    bad.eq({action: right.get('action'), column: right.get('column')}, {action: 'right', column: 'done'}, '→ on the handle posts right');
+    await eventually(async () => j(await labels()) === j(before), 'the columns are back in their order');
+    await boardTab(t);
+    bad.eq(await labels(), before, 'the order after a reload');
+    bad.done();
+  });
+
+  // §10.2 Board "Undo": U (a plain u outside a field) presses Undo; not with Shift, not in a field.
+  await check('board.undo.by-the-u-key.1280px', async () => {
+    const t = await m10Tab('u key');
+    await boardTab(t);
+    const bad = collect();
+    const home = await columnOf(t, T4);
+    const away = home === 'done' ? 'blocked' : 'done';
+    await moveTo(t, T4, away);
+    await t.until(`${undoButton} != null`, 'the toast offers Undo');
+    await eventually(async () => (await columnOf(t, T4)) === away, 'the card moved');
+    const n = cardPosts(t).length;
+    const field = q('[data-live="board-controls"] input[name=q]');
+    await t.click(field);
+    await t.type('u');
+    await t.frames();
+    bad.eq(await t.js(`${field}.value`), 'u', 'u in a field is typed');
+    await t.key('Backspace');
+    await t.click(q('main h1'));
+    await t.type('U');
+    await t.frames();
+    bad.eq(cardPosts(t).length, n, 'neither u in a field nor Shift+U posts');
+    bad.eq(await columnOf(t, T4), away, 'the card stays after u in a field and Shift+U');
+    await t.type('u');
+    await eventually(() => cardPosts(t).length > n, 'u posts the Undo form');
+    const sent = await fieldsOf(t, cardPosts(t).at(-1));
+    bad.eq({slot: sent.get('slot'), column: sent.get('column')}, {slot: 'rank', column: home}, 'u posts the Undo form: back to its column at its rank');
+    await eventually(async () => (await columnOf(t, T4)) === home, 'u put the card back');
+    await boardTab(t);
+    bad.eq(await columnOf(t, T4), home, 'the card after u and a reload');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the picker
+  // §10.3 "Picker": typing filters by a case-folded substring and never hides a ticked option; "N of M" follows.
+  await check('picker.filters-and-keeps-a-ticked-option.1280px.mouse', async () => {
+    const t = await m10Tab('picker');
+    await t.go(itemUrl(T1));
+    const bad = collect();
+    const pop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-pick=label]'))`;
+    const option = value => `${pop}.querySelector('[data-pick-list] input[value="${value}"]').closest('label')`;
+    const shownOptions = () => t.js(`[...${pop}.querySelectorAll('[data-pick-list] input')].filter(b => b.closest('label').checkVisibility()).map(b => b.value)`);
+    const count = () => t.js(`${pop}.querySelector('[data-pick-count]').textContent.trim()`);
+    await t.click(`${pop}.querySelector(':scope > summary')`);
+    await t.until(`${pop}.open`, 'the Labels pop-over opened');
+    await t.until(seen(`${pop}.querySelector('[data-pick-search]')`), 'the search field is shown with a script');
+    const all = await shownOptions();
+    bad.eq(all, ['blocked', 'doing', 'done', 'hardware', 'hpc', 'reading', 'todo'], 'every option is shown before a search');
+    await t.click(option('reading'));
+    await t.until(`${option('reading')}.querySelector('input').checked`, 'reading is ticked');
+    await t.click(`${pop}.querySelector('[data-pick-search]')`);
+    await t.type('DO');
+    await t.frames();
+    bad.eq(await shownOptions(), ['doing', 'done', 'hpc', 'reading', 'todo'], '"DO" shows the matches (any case) and every ticked option');
+    bad.eq(await count(), '5 of 7', 'the count follows the search');
+    await t.key('Backspace', {repeat: 2});
+    await t.frames();
+    bad.eq(await shownOptions(), all, 'an empty search shows every option again');
+    bad.eq(await count(), '7 of 7', 'the count with an empty search');
+    // Save posts the ticks with the set that the page showed.
+    await t.submitted(() => t.click(`${pop}.querySelector('button:not([name])')`), 'Save of the labels', 200);
+    const sent = await fieldsOf(t, posts(t, `/items/${T1}/labels`).at(-1));
+    bad.eq(sent.getAll('label').sort(), ['doing', 'hpc', 'reading'], 'the posted labels');
+    bad.eq(sent.getAll('was').sort(), ['doing', 'hpc'], 'the posted set the page showed');
+    bad.ok(await t.js(`${q('[data-side]')}.textContent.includes('reading')`), 'the side column shows the new label');
+    // Put the labels back for the cells that follow (and for a repeat).
+    await t.click(`${pop}.querySelector(':scope > summary')`);
+    await t.until(`${pop}.open`, 'the Labels pop-over opened again');
+    await t.click(option('reading'));
+    await t.until(`!${option('reading')}.querySelector('input').checked`, 'reading is unticked');
+    await t.submitted(() => t.click(`${pop}.querySelector('button:not([name])')`), 'Save of the labels as they were', 200);
+    bad.eq((await fieldsOf(t, posts(t, `/items/${T1}/labels`).at(-1))).getAll('label').sort(), ['doing', 'hpc'], 'the labels are back');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the workflow graph
+  // §10.2 Workflows "With a script": the graph's gestures edit the draft and redraw it through the preview; none writes.
+  for (const width of [1280, 1920]) {
+    await check(`workflow.graph-gestures.${width}px.mouse`, async () => {
+      const t = await m10Tab('graph', {width});
+      await t.go('/workflows/onboarding');
+      const bad = collect();
+      const node = k => q(`[data-dag-node="${k}"]`);
+      const port = k => q(`[data-dag-port="${k}"]`);
+      const edge = v => q(`[data-dag-edge="${v}"]`);
+      const need = v => `${qa('input[name=need]')}.find(b => b.value === ${j(v)})`;
+      const previews = () => posts(t, '/workflows/onboarding/preview').length;
+      const writes = () => posts(t, /^\/workflows\/onboarding(\/stages)?$/).length;
+      const drawn = async n => { await eventually(() => previews() >= n, 'the graph is drawn again'); await t.until(`${q('[data-dag]')}?.parentElement.getAttribute('aria-busy') !== 'true' && ${node('okta')}?.getAttribute('tabindex') === '0'`, 'the new picture is decorated'); await t.frames(); };
+      await t.until(`${node('okta')}?.getAttribute('tabindex') === '0'`, 'the script made the nodes focusable');
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), true, 'the fixture: mail needs okta');
+      // A click on a line, then Delete: the need goes.
+      await t.reveal(q('[data-dag]'));
+      const mid = await t.js(`(() => { const p = ${edge('mail:okta')}; const at = p.getPointAtLength(p.getTotalLength() / 2); const m = p.getScreenCTM(); return {x: m.a * at.x + m.c * at.y + m.e, y: m.b * at.x + m.d * at.y + m.f}; })()`);
+      await t.pointerAt(mid.x, mid.y);
+      await t.until(`${edge('mail:okta')}?.getAttribute('aria-current') === 'true'`, 'a click chooses the line');
+      let n = previews();
+      await t.key('Delete');
+      await drawn(n + 1);
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), false, 'Delete removes the need from the draft');
+      bad.ok(await t.js(`!${edge('mail:okta')}`), 'the line is gone from the picture');
+      // A port pressed and released on another node: that node needs the first.
+      n = previews();
+      await pointerDrag(t, await centre(t, port('okta')), await centre(t, node('mail')));
+      await drawn(n + 1);
+      bad.eq(await t.js(`${need('mail:okta')}.checked`), true, 'okta\'s port released on mail: mail needs okta');
+      bad.ok(await t.js(`!!${edge('mail:okta')}`), 'the line is drawn again');
+      // A drop that would close a cycle is refused before it is drawn.
+      n = previews();
+      await pointerDrag(t, await centre(t, port('mail')), await centre(t, node('okta')));
+      bad.eq(await t.js(`${need('okta:mail')}.checked`), false, 'mail\'s port released on okta (a cycle) changes nothing');
+      bad.eq(previews(), n, 'a refused drop is not drawn');
+      bad.ok(/cannot need/.test(await toastText(t)), `the toast says why: ${j(await toastText(t))}`);
+      // A release on empty space adds a stage that needs the one dragged from, its name focused.
+      const empty = await t.js(`(() => { const d = ${q('[data-dag]')}, r = d.getBoundingClientRect();
+        for (let y = r.bottom - 6; y > r.y; y -= 6) for (let x = r.x + 6; x < r.right; x += 12) { const e = document.elementFromPoint(x, y);
+          if (e && d.parentElement.contains(e) && !e.closest('[data-dag-node], [data-dag-edge]') && e.localName !== 'path') return {x, y}; } return null; })()`);
+      bad.ok(empty, 'the picture has an empty point');
+      if (empty) {
+        n = previews();
+        await pointerDrag(t, await centre(t, port('slurm')), empty);
+        await drawn(n + 1);
+        const added = await t.js(`${qa('input[name=stage_key]')}.map(i => i.value).filter(v => v.startsWith('new-'))`);
+        bad.eq(added, ['new-1'], 'a release on empty space adds one stage');
+        bad.eq(await t.js(`${need('new-1:slurm')}?.checked`), true, 'the new stage needs the stage dragged from');
+        bad.eq(await t.js(`document.activeElement?.name`), 'stage_name', 'the new stage\'s name has the focus');
+        bad.ok(await t.js(`!!${node('new-1')}`), 'the new stage is in the picture');
+      }
+      // A node is focusable, and Enter selects its card.
+      await t.tabTo(node('slurm'));
+      await t.key('Enter');
+      await t.until(`document.activeElement?.name === 'stage_name'`, 'Enter on a node focuses a stage name');
+      bad.eq(await t.js(`document.activeElement.closest('li').querySelector('input[name=stage_key]').value`), 'slurm', 'Enter on slurm\'s node selects slurm\'s card');
+      bad.eq(writes(), 0, 'no gesture writes: only previews were posted');
+      bad.ok(await t.js(`${q('form[data-draft]')}.hasAttribute('data-unsaved')`), 'the form is marked unsaved');
+      bad.done();
+    });
+  }
+
+  // ---------------------------------------------------------------- Items
+  // §10.2 Items: with a script the filter applies 250 ms after the last change; the list is replaced and the focus stays.
+  await check('items.live-filter.1280px.mouse', async () => {
+    const t = await m10Tab('items filter');
+    await t.go('/items?sort=title');
+    const bad = collect();
+    const rows = () => t.js(`${qa('[data-items] [data-item]')}.map(r => r.dataset.item)`);
+    const before = await rows();
+    const field = q('[data-filter] input[name=q]');
+    const loads = () => t.requests.filter(r => r.type === 'Document' && r.path.startsWith('/items?')).length;
+    await t.click(field);
+    const n = loads();
+    await t.type('slurm');
+    await t.until(`new URLSearchParams(location.search).get('q') === 'slurm' && document.readyState === 'complete'`, 'the filter applies itself');
+    await t.until(`document.activeElement === ${field}`, 'the focus is back in the search field');
+    await t.frames();
+    bad.eq(loads() - n, 1, 'five quick key presses make one request');
+    bad.eq(await t.js(`[${field}.value, ${field}.selectionStart]`), ['slurm', 5], 'the field keeps the text and the caret');
+    bad.eq(await t.js(`new URLSearchParams(location.search).get('sort')`), 'title', 'the other filters are kept');
+    const after = await rows();
+    bad.ok(after.length > 0 && after.length < before.length, `the list is narrowed: ${after.length} of ${before.length}`);
+    bad.ok(after.every(id => before.includes(id)), 'every row is one of the list before');
+    bad.done();
+  });
+
+  // §10.2 Items "Preview pane": from 1280 px a click on a row's empty part shows the peek and `open=ID`; the title stays a
+  // link; `/items?open=ID` opens it on a load; the pane holds no action. Under 1280 px a click does nothing.
+  for (const width of [1280, 1920, 1100]) {
+    await check(`items.preview-pane.${width}px.mouse`, async () => {
+      const t = await m10Tab('items peek', {width});
+      await t.go('/items?kind=todo&sort=title');
+      const bad = collect();
+      const row = q(`[data-items] [data-item="${T3}"]`);
+      const pane = q('[data-peek]');
+      const peeks = () => t.requests.filter(r => r.path === `/items/${T3}/peek`).length;
+      bad.ok(await t.js(`!!${row}?.querySelector('a[href="/items/${T3}"]')`), 'the row\'s title is a link');
+      await t.click(row, {left: true});
+      if (width < 1280) {
+        await t.frames();
+        bad.eq(peeks(), 0, 'under 1280 px a click on a row asks for no preview');
+        bad.ok(await t.js(`!${seen(pane)}`), 'under 1280 px the pane is not shown');
+        bad.eq(await t.page(), '/items?kind=todo&sort=title', 'the page stays');
+        bad.done();
+        return;
+      }
+      await t.until(`${seen(pane)} && ${pane}.textContent.trim() !== ''`, 'the pane shows the item');
+      bad.eq(peeks(), 1, 'one request for the preview');
+      bad.eq(await t.js(`new URLSearchParams(location.search).get('open')`), T3, 'the address names the open item');
+      bad.eq(await t.js(`${row}.getAttribute('aria-current')`), 'true', 'the row is marked');
+      bad.ok(await t.js(`!!${pane}.querySelector('a[href="/items/${T3}"]')`), 'the pane has "Open"');
+      bad.ok(await t.js(`!${pane}.querySelector('form, button, input, select, textarea')`), 'the pane holds no action');
+      bad.eq(await t.page(), `/items?kind=todo&sort=title&open=${T3}`, 'no navigation');
+      // The address opens it on a load.
+      await t.go(`/items?kind=todo&sort=title&open=${T3}`);
+      await t.until(`${seen(pane)} && ${pane}.textContent.trim() !== ''`, 'the address opens the pane on a load');
+      // A second click on the row closes it.
+      await t.click(row, {left: true});
+      await t.until(`!${seen(pane)}`, 'a second click closes the pane');
+      bad.eq(await t.js(`new URLSearchParams(location.search).has('open')`), false, 'closing takes open= out of the address');
+      bad.done();
+    });
+  }
+
+  // ---------------------------------------------------------------- the editor page
+  const detailsColumn = q('[role=group][aria-label=Details]');
+  const textPane = `${textareaOf(0)}.closest('label')`;
+  const previewPane = `${q('[data-editor-preview]')}.parentElement`;
+  const box = expression => t => t.rect(expression);
+  // §10.2 "Editor pages": text | preview | details from 1280 px, the panes down to the bottom edge, the window still.
+  for (const width of [1280, 1920]) {
+    await check(`editor.text-preview-and-details-the-same-height.${width}px.mouse`, async () => {
+      const t = await m10Tab('panes', {width});
+      await previewPage(t, {path: `/items/${T1}/edit`});
+      await t.until(seen(`${q('[data-editor-preview]')}`), 'the preview is shown');
+      const bad = collect();
+      const [text, preview, details] = [await box(textPane)(t), await box(previewPane)(t), await box(detailsColumn)(t)];
+      bad.ok(text && preview && details, 'the three panes are there');
+      if (text && preview && details) {
+        const near = (a, b) => Math.abs(a - b) <= 1;
+        bad.ok(near(text.y, preview.y) && near(text.y, details.y), `the panes start at one height: ${[text.y, preview.y, details.y]}`);
+        bad.ok(near(text.bottom, preview.bottom) && near(text.bottom, details.bottom), `the panes end at one height: ${[text.bottom, preview.bottom, details.bottom]}`);
+        bad.ok(text.right <= preview.x && preview.right <= details.x, `text, preview and details from the left: ${[text.x, preview.x, details.x]}`);
+        bad.ok(near(details.w, width >= 1920 ? 360 : 340), `the details column is --side wide: ${details.w}`);
+        bad.ok(details.bottom <= t.height && details.bottom > t.height - 80, `the panes reach down to the window's bottom edge: ${details.bottom} of ${t.height}`);
+      }
+      bad.ok(await t.js('document.scrollingElement.scrollHeight <= innerHeight'), 'the window does not scroll');
+      bad.done();
+    });
+  }
+
+  // From 900 to 1279 px the details column is a "Details" button in the bar and a drawer over the preview.
+  await check('editor.details-drawer.1100px.mouse', async () => {
+    const t = await m10Tab('drawer', {width: 1100});
+    await previewPage(t, {path: `/items/${T1}/edit`});
+    const bad = collect();
+    const button = `${qa('button[aria-controls]')}.find(b => b.getAttribute('aria-controls') === ${detailsColumn}?.id)`;
+    await t.until(seen(button), 'the bar shows "Details"');
+    bad.eq(await t.js(`${button}.textContent.trim()`), 'Details', 'the button\'s name');
+    bad.ok(await t.js(`!${seen(detailsColumn)}`), 'the drawer starts closed');
+    await t.click(button);
+    await t.until(seen(detailsColumn), 'Details opens the drawer');
+    bad.eq(await t.js(`${button}.getAttribute('aria-expanded')`), 'true', 'the button says it is open');
+    const [preview, details] = [await box(previewPane)(t), await box(detailsColumn)(t)];
+    bad.ok(Math.abs(details.w - 300) <= 1, `the drawer is --side wide: ${details.w}`);
+    bad.ok(details.x < preview.right && details.right > preview.x && details.right <= t.width, `the drawer lies over the preview: ${j(details)} over ${j(preview)}`);
+    const under = await t.js(`(() => { const r = ${detailsColumn}.getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + 20); return ${detailsColumn}.contains(e); })()`);
+    bad.ok(under, 'the drawer is on top where it lies over the preview');
+    bad.ok(await t.js(`!!${detailsColumn}.querySelector('input[name=title]')`), 'the drawer holds the title field');
+    await t.click(button);
+    await t.until(`!${seen(detailsColumn)}`, 'Details closes the drawer');
+    // Without the preview the details column stands beside the text and the button goes.
+    await t.click(switchBtn('Preview'));
+    await t.until(`!${seen(button)} && ${seen(detailsColumn)}`, 'without the preview the column is in place');
+    const [text, column] = [await box(textPane)(t), await box(detailsColumn)(t)];
+    bad.ok(text.right <= column.x, `the column is beside the text: ${text.right} ≤ ${column.x}`);
+    await t.click(switchBtn('Preview'));
+    bad.done();
+  });
+
+  // Below 900 px the page is one column with the pane tabs Write and Read.
+  await check('editor.write-and-read-tabs.390px.touch', async () => {
+    const t = await m10Tab('tabs', {width: 390, touch: true});
+    await previewPage(t, {rich: 'off', path: `/items/${N2}/edit`});
+    const bad = collect();
+    const write = paneBtn('Write'), read = paneBtn('Read');
+    await t.until(`${seen(write)} && ${seen(read)}`, 'the tabs Write and Read');
+    bad.eq(await t.js(`[${write}.getAttribute('aria-pressed'), ${read}.getAttribute('aria-pressed')]`), ['true', 'false'], 'Write is the tab at first');
+    bad.ok(await t.js(`${seen(textareaOf(0))} && !${seen(q('[data-editor-preview]'))}`), 'Write shows the text and not the preview');
+    await t.click(textareaOf(0));
+    await t.key('End', {mods: COMMAND === 4 ? 4 : 2});
+    await t.insert('\n\nTabword');
+    const n = t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).length;
+    await t.click(read);
+    await t.until(`${seen(q('[data-editor-preview]'))} && ${q('[data-editor-preview]')}.textContent.includes('Tabword')`, 'Read shows the preview of the typed text');
+    bad.ok(t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).length > n, 'Read asks for the preview of the text');
+    bad.eq(await t.js(`[${write}.getAttribute('aria-pressed'), ${read}.getAttribute('aria-pressed')]`), ['false', 'true'], 'Read is the tab');
+    bad.ok(await t.js(`!${seen(textareaOf(0))}`), 'Read hides the text');
+    const panes = await t.js(`[${textPane}, ${previewPane}].map(e => e.getBoundingClientRect().width)`);
+    bad.ok(panes[1] >= 300, `the preview has the column: ${panes}`);
+    await t.click(write);
+    await t.until(seen(textareaOf(0)), 'Write shows the text again');
+    bad.ok(await t.js(`${textareaOf(0)}.value.includes('Tabword')`), 'the typed text is kept');
+    bad.ok(await t.js(`!${seen(q('[data-editor-preview]'))}`), 'Write hides the preview');
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- resources
+  // §10.2 "Resources (v1.3)": Add link, Edit and Delete are pop-overs, each its own form with its own hash; with and without
+  // a script.
+  const resourceCard = name => `${qa('[data-resource-list] > li')}.find(li => li.textContent.includes(${j(name)}))`;
+  const popOf = (scope, name) => `[...(${scope}).querySelectorAll('details[data-pop]')].find(d => d.querySelector(':scope > summary').textContent.trim() === ${j(name)})`;
+  const openPop = async (t, scope, name) => {
+    await t.click(`${popOf(scope, name)}.querySelector(':scope > summary')`);
+    await t.until(`${popOf(scope, name)}.open`, `${name} opened`);
+  };
+  const retype = async (t, expression, text) => { await t.click(expression); await t.selectAll(); await t.key('Backspace'); await t.insert(text); };
+  for (const [width, touch, script] of [[1280, false, true], [390, true, false]]) {
+    await check(`resource.add-edit-and-delete-a-link.${width}px.${variant(touch)}.${script ? 'script' : 'no-script'}`, async () => {
+      const t = await m10Tab('link', {width, touch, script});
+      await t.go(itemUrl(T1));
+      const bad = collect();
+      const panel = q('#resources');
+      const title = `Added at ${width}`, edited = `Edited at ${width}`;
+      await openPop(t, panel, 'Add link');
+      const add = `${popOf(panel, 'Add link')}.querySelector('form')`;
+      await retype(t, `${add}.elements.url`, `https://example.invalid/added-${width}`);
+      await retype(t, `${add}.elements.title`, title);
+      bad.eq(await t.js(`${add}.elements.archive.checked`), false, 'Archive now starts off (no request leaves the machine)');
+      await t.submitted(() => t.click(`${add}.querySelector('button:not([name])')`), 'Add link', 200);
+      bad.ok(await t.js(`!!${resourceCard(title)}`), 'the new link has a card');
+      // Edit: the title, with the hash of the page.
+      await openPop(t, resourceCard(title), 'Edit');
+      const edit = `${popOf(resourceCard(title), 'Edit')}.querySelector('form')`;
+      bad.eq(await t.js(`${edit}.elements.url.value`), `https://example.invalid/added-${width}`, 'Edit holds the address');
+      await retype(t, `${edit}.elements.title`, edited);
+      await t.submitted(() => t.click(`${edit}.querySelector('button:not([name])')`), 'Save of the link', 200);
+      bad.ok(await t.js(`!!${resourceCard(edited)} && !${resourceCard(title)}`), 'the card shows the new title');
+      const sent = await fieldsOf(t, posts(t, /^\/items\/[^/]+\/resources\/[^/]+$/).at(-1));
+      bad.ok(/^[0-9a-f]{64}$/.test(sent.get('hash') ?? ''), 'Edit posts the hash it showed');
+      // Delete: one sentence and a button.
+      await openPop(t, resourceCard(edited), 'Delete');
+      const del = `${popOf(resourceCard(edited), 'Delete')}.querySelector('form')`;
+      bad.ok(await t.js(`${del}.textContent.includes('Remove this link?')`), 'Delete asks "Remove this link?"');
+      await t.submitted(() => t.click(`${del}.querySelector('button:not([name])')`), 'Delete of the link', 200);
+      bad.ok(await t.js(`!${resourceCard(edited)}`), 'the card is gone');
+      bad.ok(await t.js(`!!${resourceCard('Sample account guide')}`), 'the other link stays');
+      bad.done();
+    });
+  }
+
+  // Attach file: a few bytes from a temporary directory, chosen through the page's own file input.
+  await check('resource.attach-a-file.1280px.mouse', async () => {
+    const t = await m10Tab('attach');
+    const dir = await mkdtemp(join(tmpdir(), 'wp142-'));
+    try {
+      const bytes = 'six by\n';
+      const file = join(dir, 'notes-wp142.txt');
+      await writeFile(file, bytes);
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      await t.go(itemUrl(T1));
+      const bad = collect();
+      const panel = q('#resources');
+      await openPop(t, panel, 'Attach file');
+      const form = `${popOf(panel, 'Attach file')}.querySelector('form')`;
+      bad.eq(await t.js(`[${form}.method, ${form}.enctype, ${form}.hasAttribute('data-upload')]`), ['post', 'multipart/form-data', true], 'a multipart post with the hook data-upload');
+      bad.eq(await t.js(`[...${form}.elements].map(e => e.name).filter(n => ['csrf', 'hash', 'title', 'file'].includes(n))`), ['csrf', 'hash', 'title', 'file'], 'the fields in the order of D45');
+      const {result} = await t.send('Runtime.evaluate', {expression: `${form}.elements.file`});
+      await t.send('DOM.setFileInputFiles', {files: [file], objectId: result.objectId});
+      await t.until(`${form}.elements.file.files.length === 1`, 'the file is chosen');
+      await t.submitted(() => t.click(`${form}.querySelector('button:not([name])')`), 'Attach file', 200);
+      const card = q(`[data-file="${sha}"]`);
+      bad.ok(await t.js(`!!${card}`), `the file has a card whose data-file is its hash (cards: ${await t.js(`${qa('[data-file]')}.map(c => c.dataset.file).join()`)})`);
+      bad.ok(await t.js(`${card}?.textContent.includes('notes-wp142.txt')`), 'the card names the file');
+      const open = await t.js(`[...(${card}?.querySelectorAll('a[href]') ?? [])].map(a => [a.textContent.trim(), a.getAttribute('href'), a.hasAttribute('download')])`);
+      bad.ok(open.some(([n, h, d]) => n === 'Open' && h === `/blobs/${sha}` && !d), `"Open" is the blob: ${j(open)}`);
+      bad.ok(open.some(([n, h, d]) => n === 'Download' && h.startsWith(`/blobs/${sha}`) && d), `"Download" is the blob with download: ${j(open)}`);
+      // Delete: the resource goes, the file stays in the store.
+      await openPop(t, card, 'Delete');
+      const del = `${popOf(card, 'Delete')}.querySelector('form')`;
+      bad.ok(await t.js(`${del}.textContent.includes('Remove this file? The file stays in the store.')`), 'Delete says the file stays');
+      await t.submitted(() => t.click(`${del}.querySelector('button:not([name])')`), 'Delete of the file', 200);
+      bad.ok(await t.js(`!${card}`), 'the file\'s card is gone');
+      bad.done();
+    } finally { await rm(dir, {recursive: true, force: true}); }
+  });
+
+  // A stale save keeps the typed title: Edit is its own form with the hash it showed; a 409 draws the page with that pop-over
+  // open, the typed title and `data-unsaved`, and nothing is written.
+  await check('resource.stale-edit-keeps-the-typed-title.1280px.mouse', async () => {
+    const a = await m10Tab('stale edit A'), b = await m10Tab('stale edit B');
+    await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+    const bad = collect();
+    const guide = '#resource-ref001';
+    const edit = `${popOf(q(guide), 'Edit')}.querySelector('form')`;
+    await openPop(a, q(guide), 'Edit');
+    await retype(a, `${edit}.elements.title`, 'Typed in A');
+    await openPop(b, q(guide), 'Edit');
+    await retype(b, `${edit}.elements.title`, 'Saved in B');
+    await b.submitted(() => b.click(`${edit}.querySelector('button:not([name])')`), 'B saves', 200);
+    await a.submitted(() => a.click(`${edit}.querySelector('button:not([name])')`), 'A saves with the old hash', 409);
+    bad.ok(await a.js(`${popOf(q(guide), 'Edit')}?.open`), 'the 409 draws the page with the Edit pop-over open');
+    bad.eq(await a.js(`${edit}.elements.title.value`), 'Typed in A', 'the typed title is kept');
+    bad.ok(await a.js(`!!${edit}.closest('[data-unsaved]') || ${edit}.hasAttribute('data-unsaved')`), 'the form is marked data-unsaved');
+    const stored = await readFileOf('m10', `items/${T1}.md`);
+    bad.ok(stored.includes('Saved in B') && !stored.includes('Typed in A'), 'the store has B\'s title and not A\'s');
+    // Put the title back for the cells that follow.
+    await b.go(itemUrl(T1));
+    await openPop(b, q(guide), 'Edit');
+    await retype(b, `${edit}.elements.title`, 'Sample account guide');
+    await b.submitted(() => b.click(`${edit}.querySelector('button:not([name])')`), 'B puts the title back', 200);
+    bad.done();
+  });
+
+  // ---------------------------------------------------------------- the card's fragment after a native move
+  // §10.2 Board "Undo" and D40: the receipt's address `/board?moved=…#card-ID` draws the toast "scrolled to the card and
+  // not to the top", with and without a script. With a script, core.js's first `hello` of the live events refreshes the
+  // page and replaces the board region, so the card that was `:target` is a new element; the window must still show it.
+  for (const height of [844, 420]) {
+    await check(`board.receipt-address-scrolls-to-the-card.1280x${height}`, async () => {
+      const n = await m10Tab('native move', {script: false, height});
+      await boardTab(n);
+      const bad = collect();
+      const home = await columnOf(n, T4);
+      const away = home === 'done' ? 'blocked' : 'done';
+      // Some point of the card is what the window shows there (a sticky column head may cover its top).
+      const view = t => t.js(`(() => { const c = ${card(T4)}; if (!c) return {shown: false, why: 'no card'}; const r = c.getBoundingClientRect();
+        let shown = false;
+        for (const fy of [0.25, 0.5, 0.75]) for (const fx of [0.25, 0.5, 0.75]) {
+          const x = r.x + r.width * fx, y = r.y + r.height * fy;
+          if (x >= 0 && x < innerWidth && y >= 0 && y < innerHeight && c.contains(document.elementFromPoint(x, y))) shown = true;
+        }
+        const scrolled = []; for (let e = c.parentElement; e; e = e.parentElement) if (e.scrollLeft || e.scrollTop) scrolled.push((e.dataset.live ?? e.localName) + ' ' + e.scrollLeft + ',' + e.scrollTop);
+        return {shown, why: 'card at ' + [r.x, r.y, r.width, r.height].map(Math.round).join(',') + ' in ' + innerWidth + 'x' + innerHeight + '; scrolled: ' + (scrolled.join('; ') || 'nothing')}; })()`);
+      const before = await view(n);
+      await n.submitted(() => moveTo(n, T4, away), 'the native move', 200);
+      const address = await n.js('location.pathname + location.search + location.hash');
+      bad.ok(address.endsWith(`#card-${T4}`), `the redirect names the card: ${address}`);
+      bad.eq(await n.js(`document.querySelector(':target')?.dataset.card ?? null`), T4, 'without a script the card is the target');
+      const native = await view(n);
+      bad.ok(native.shown, `without a script the window shows the card: ${native.why}`);
+      const s = await m10Tab('scripted receipt', {height});
+      await s.go(address);
+      await s.until(`${undoButton} != null`, 'the toast with Undo');
+      const loaded = await view(s);
+      // The live events' first hello refreshes the page; the card must still be in view after that refresh.
+      const refreshed = await eventually(() => s.requests.some(r => r.type === 'Fetch' && r.method === 'GET' && r.path.startsWith('/board?moved=') && r.status), 'the first live refresh', 5000).then(() => true, () => false);
+      await s.frames();
+      const after = await view(s);
+      bad.ok(after.shown, `with the scripts on the window still shows the card ${refreshed ? 'after the first live refresh' : '(no refresh seen)'}: ${after.why}`);
+      bad.eq(await s.js('location.hash'), `#card-${T4}`, 'the fragment stays in the address');
+      const target = await s.js(`document.querySelector(':target')?.dataset.card ?? null`);
+      console.log(`NOTE board receipt at 1280x${height} with scripts: at the load ${loaded.why}; :target is ${target ?? 'none'} after ${refreshed ? 'the hello refresh of core.js (refresh, region.replaceWith)' : 'the load (no refresh seen)'}; before the move: ${before.why}`);
+      await s.click(undoButton);
+      await eventually(async () => (await columnOf(s, T4)) === home, 'Undo put the card back');
+      bad.done();
+    });
+  }
 
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
