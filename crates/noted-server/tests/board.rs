@@ -369,10 +369,12 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     let paths = [DocPath::item(&id), DocPath::events(&id)];
     writes(&b.store, before, &paths);
     let url = response.headers()["location"].to_str().unwrap();
+    let (address, fragment) = url.split_once('#').expect("the address ends at the card");
+    assert_eq!(fragment, format!("card-{CHAPTER}"));
     let (moved, hash) = ops::load_item(&b.store, &id).unwrap();
     assert_eq!(moved.todo.unwrap().stages, todo.stages);
     let query: BTreeMap<_, _> =
-        url::form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes()).collect();
+        url::form_urlencoded::parse(address.split_once('?').unwrap().1.as_bytes()).collect();
     for (field, value) in [
         ("moved", CHAPTER),
         ("hash", &hash.to_string()),
@@ -383,6 +385,11 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
         assert_eq!(query[field], value);
     }
     let page = b.get(url).await;
+    assert!(
+        page.select(&format!("[data-column=blocked] article#card-{CHAPTER}"))
+            .exists(),
+        "the fragment names the moved card in its new column"
+    );
     assert!(
         page.select("[data-move-message] [data-toast]")
             .text()
@@ -1497,7 +1504,7 @@ async function run(body) {
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
     const b = {
-      sleep,
+      sleep, send,
       async go(path) {
         const ready = new Promise(r => { loaded = r; });
         await send('Page.navigate', {url: new URL(path, origin).href});
@@ -1609,4 +1616,53 @@ for (const expected of ['doing todo blocked done', 'doing blocked todo done']) {
         config.contains(r#"columns = ["doing", "blocked", "todo", "done"]"#),
         "{config}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn the_address_of_a_native_move_ends_at_the_card_and_toast_undo_and_cleaning_still_work() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 80; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form')`, 'the toast of the script move');
+const receipt = await b.js(`location.pathname + location.search`);
+for (const key of ['moved', 'hash', 'from', 'was']) assert(receipt.includes(key + '='), receipt);
+
+// What the browser follows after a form without a script: the receipt, ending at the card.
+await b.send('Emulation.setScriptExecutionDisabled', {value: true});
+await b.go('/workflows');
+await b.go(receipt + '#card-' + card);
+assert.strictEqual(await b.js(`document.querySelector(':target')?.dataset.card`), card, 'the card is the target of the page');
+assert(await b.js(`document.querySelector('[data-column=blocked] [data-card="${card}"]') !== null`));
+await b.send('Emulation.setScriptExecutionDisabled', {value: false});
+
+// With the script on, the same address keeps its toast and its Undo.
+await b.go('/workflows');
+await b.go(receipt + '#card-' + card);
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+assert(await b.js(`document.querySelector('[data-toast]').textContent.startsWith('Moved ')`));
+assert.strictEqual(await b.js(`document.querySelector('[data-toast] form button').textContent`), 'Undo');
+for (const key of ['moved', 'hash', 'from', 'was']) {
+  assert(await b.js(`new URL(location.href).searchParams.has('${key}')`), key + ' is in the address while the toast shows');
+}
+
+await b.js(`document.querySelector('[data-toast] form button').click()`);
+await until(`document.querySelector('[data-column=todo] [data-card="${card}"]')`, 'the card is back in todo');
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+assert(await b.js(`document.querySelector('[data-toast]').textContent.startsWith('Moved ')`), 'the undo has its own receipt');
+
+await b.sleep(11000);
+assert.strictEqual(await b.js(`document.querySelector('[data-toast]').childNodes.length`), 0, 'the toast went away');
+const url = await b.js(`location.search + location.hash`);
+for (const key of ['moved', 'hash', 'from', 'was']) assert(!url.includes(key + '='), 'cleaned: ' + url);
+assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+"#,
+    )
+    .await;
 }

@@ -657,7 +657,11 @@ pub async fn move_card(
     // HTTP request URIs omit fragments. Preserve the submitted suffix separately
     // while editing only the query portion of this local return address.
     let (path_query, fragment) = next.split_at(next.find('#').unwrap_or(next.len()));
-    let fragment = fragment.to_owned();
+    let fragment = if fragment.is_empty() {
+        format!("#card-{id}")
+    } else {
+        fragment.to_owned()
+    };
     let uri: Uri = path_query
         .parse()
         .map_err(|_| PageError::BadRequest("invalid return path".into()))?;
