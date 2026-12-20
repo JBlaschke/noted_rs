@@ -127,6 +127,26 @@ pub enum Job {
     },
     /// Export verified archive bytes to a new, explicitly named file.
     SaveBlob(noted_core::Hash, PathBuf),
+    /// Expand the typed path, `ops::import_file`, then `ops::attach_file`; answered with
+    /// `Msg::OpDone` for `OpRequest::AttachFile`.
+    AttachFile {
+        /// The item.
+        id: ItemId,
+        /// The text that was typed, untouched.
+        path: String,
+        /// The title; `None` names the resource by the file's name.
+        title: Option<String>,
+        /// The hash the view last saw.
+        expect: Expect,
+    },
+    /// Verify a file's bytes, copy them to a private temporary directory and start the
+    /// system's viewer; answered with `Msg::BlobOpened` for `request`.
+    OpenFile {
+        /// Identifies this open.
+        request: u64,
+        /// The blob of the file resource.
+        hash: noted_core::Hash,
+    },
     /// `noted_sync::sync`; answered with `Msg::SyncStarted`, then `Msg::SyncDone`.
     Sync,
     /// `noted_sync::status`; answered with `Msg::SyncStatus`.
@@ -162,9 +182,325 @@ pub trait Jobs: Send + 'static {
 pub struct StoreJobs {
     store: Store,
     actor: String,
+    environment: Environment,
+    copies: Copies,
+}
+
+/// Starts a program with arguments and no shell; the default starts the system's viewer.
+pub type Launcher = Arc<dyn Fn(&str, &[std::ffi::OsString]) -> io::Result<()> + Send + Sync>;
+
+/// What `AttachFile` and `OpenFile` read from the process, held as data so that a test can
+/// give another one.
+#[derive(Clone)]
+struct Environment {
+    home: Option<std::ffi::OsString>,
+    directory: Option<PathBuf>,
+    launcher: Launcher,
+}
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Environment")
+            .field("home", &self.home)
+            .field("directory", &self.directory)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The private directories that `OpenFile` made. They go when the last holder is dropped or
+/// when a [`CopiesGuard`] is.
+#[derive(Debug, Clone, Default)]
+struct Copies(Arc<std::sync::Mutex<Vec<tempfile::TempDir>>>);
+
+/// Removes the temporary copies of `OpenFile` when the TUI exits, also while the worker
+/// thread is still alive.
+#[derive(Debug)]
+pub(crate) struct CopiesGuard(Copies);
+
+impl Drop for CopiesGuard {
+    fn drop(&mut self) {
+        if let Ok(mut dirs) = (self.0).0.lock() {
+            dirs.clear();
+        }
+    }
+}
+
+fn start_viewer(program: &str, args: &[std::ffi::OsString]) -> io::Result<()> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    // The opener returns at once; reap it without waiting for the viewer's window.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// The program that opens a file with the system's viewer.
+const VIEWER: &str = if cfg!(target_os = "macos") {
+    "open"
+} else {
+    "xdg-open"
+};
+
+/// The extension that belongs to a stored type that `OpenFile` acts on: the first one that
+/// the table of `DESIGN.md` §4.6 lists, `None` for any other type (the table without
+/// `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`).
+pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
+    Some(match media_type.to_ascii_lowercase().as_str() {
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        "text/csv" => "csv",
+        "application/json" => "json",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/vnd.oasis.opendocument.presentation" => "odp",
+        "application/vnd.apple.keynote" => "key",
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.oasis.opendocument.text" => "odt",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        "application/zip" => "zip",
+        "application/gzip" => "gz",
+        _ => return None,
+    })
+}
+
+/// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name and the
+/// extension of the type, never the stored extension.
+pub fn copy_name(stored: Option<&str>, extension: &str) -> String {
+    let cleaned = noted_core::ops::clean_file_name(stored.unwrap_or(""));
+    let stem = match cleaned.rsplit_once('.') {
+        Some((stem, _)) => stem,
+        None => &cleaned,
+    };
+    let stem = stem.trim_matches([' ', '.']);
+    let stem = if stem.is_empty() { "file" } else { stem };
+    format!("{stem}.{extension}")
+}
+
+/// What the typed path of `f` means: one pair of quotes and the backslash before a space
+/// are dropped, `~` and `~/` are the home directory, a relative path is the process's.
+/// `None` when the text is empty or its `~` has no home to stand for.
+fn expand_path(typed: &str, environment: &Environment) -> Option<PathBuf> {
+    let text = typed.trim();
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|q| text.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(text);
+    let text = unquoted.replace("\\ ", " ");
+    if text.is_empty() {
+        return None;
+    }
+    let path = if text == "~" || text.starts_with("~/") {
+        let home = environment.home.as_ref().filter(|h| !h.is_empty())?;
+        let rest = text[1..].trim_start_matches('/');
+        let mut path = PathBuf::from(home);
+        if !rest.is_empty() {
+            path.push(rest);
+        }
+        path
+    } else {
+        PathBuf::from(&text)
+    };
+    Some(match &environment.directory {
+        Some(directory) if path.is_relative() => directory.join(path),
+        _ => path,
+    })
+}
+
+/// Copies `source` and fails unless the bytes hash to `hash`: a manual in-place edit after
+/// `open_blob` must not publish a mixed or partial copy.
+fn copy_into(source: File, output: &mut File, hash: noted_core::Hash) -> anyhow::Result<()> {
+    use noted_core::limits::MAX_BLOB_BYTES;
+    let mut reader = io::BufReader::new(source.take(MAX_BLOB_BYTES + 1));
+    let mut digest = noted_core::hash::Hasher::new();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        output.write_all(chunk)?;
+        digest.update(chunk);
+        let n = chunk.len();
+        reader.consume(n);
+    }
+    anyhow::ensure!(digest.finish() == hash, "archive changed while saving");
+    Ok(())
+}
+
+fn copy_verified(source: File, target: &Path, hash: noted_core::Hash) -> anyhow::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(target)?;
+    copy_into(source, &mut output, hash)?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{} MiB", bytes / (1024 * 1024))
 }
 
 impl StoreJobs {
+    /// Jobs whose home directory, process directory and viewer are given, for a test.
+    pub fn with_environment(
+        store: Store,
+        actor: &str,
+        home: Option<std::ffi::OsString>,
+        directory: Option<PathBuf>,
+        launcher: Launcher,
+    ) -> StoreJobs {
+        StoreJobs {
+            store,
+            actor: actor.to_string(),
+            environment: Environment {
+                home,
+                directory,
+                launcher,
+            },
+            copies: Copies::default(),
+        }
+    }
+
+    pub(crate) fn copies_guard(&self) -> CopiesGuard {
+        CopiesGuard(self.copies.clone())
+    }
+
+    /// The typed path to a file that can be imported, or the message of §9.
+    fn typed_file(&self, typed: &str) -> Result<PathBuf, String> {
+        let shown = typed.trim();
+        let Some(path) = expand_path(typed, &self.environment) else {
+            return Err(format!("no such file: {shown}"));
+        };
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(format!("no such file: {shown}"));
+            }
+            Err(e) => return Err(format!("cannot read {shown}: {e}")),
+        };
+        if meta.is_dir() {
+            return Err(format!("{shown} is a directory"));
+        }
+        if !meta.is_file() {
+            return Err(format!("{shown} is not a regular file"));
+        }
+        if meta.len() == 0 {
+            return Err(format!("{shown} is empty"));
+        }
+        if meta.len() > noted_core::limits::MAX_BLOB_BYTES {
+            return Err(format!(
+                "{shown} is larger than {}",
+                mib(noted_core::limits::MAX_BLOB_BYTES)
+            ));
+        }
+        Ok(path)
+    }
+
+    fn attach_file(&self, id: ItemId, path: String, title: Option<String>, expect: Expect) -> Msg {
+        use noted_core::ops;
+        let failed = |stale: bool, message: String| crate::app::OpFailed { stale, message };
+        let result = self
+            .typed_file(&path)
+            .map_err(|message| failed(false, message))
+            .and_then(|file| {
+                let stored = ops::import_file(&self.store, &file)
+                    .map_err(|e| failed(false, e.to_string()))?;
+                ops::attach_file(
+                    &self.store,
+                    &id,
+                    &stored,
+                    title.clone(),
+                    expect,
+                    &self.actor,
+                )
+                .map_err(|e| {
+                    if e.is_stale() {
+                        failed(
+                            true,
+                            "changed meanwhile; the file is stored, press f again".into(),
+                        )
+                    } else {
+                        failed(false, e.to_string())
+                    }
+                })
+            })
+            .map(|(resource, change)| crate::app::OpOk {
+                created: None,
+                resource: Some(resource),
+                changes: vec![change],
+            });
+        Msg::OpDone(Box::new(crate::app::OpDone {
+            owner: crate::app::ViewId::Item,
+            request: crate::app::OpRequest::AttachFile {
+                id,
+                path,
+                title,
+                expect,
+            },
+            result,
+        }))
+    }
+
+    /// The bytes of a blob as an opened file, or why they cannot be used: bytes that do not
+    /// hash to their name "do not verify", every other failure is "not here yet" with its
+    /// reason (`open_blob` has fetched what the lazy policy lets it fetch by then).
+    fn verified_blob(&self, hash: noted_core::Hash) -> anyhow::Result<File> {
+        use noted_core::StoreError;
+        self.open_blob(hash)
+            .map_err(|error| match error.downcast_ref::<StoreError>() {
+                Some(StoreError::BlobMismatch { .. } | StoreError::TooLarge { .. }) => {
+                    anyhow::anyhow!("the stored bytes do not verify against their hash")
+                }
+                _ => anyhow::anyhow!("not here yet: {error}"),
+            })
+    }
+
+    fn open_file(&self, hash: noted_core::Hash) -> Result<String, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = match self.store.blob_meta(&hash) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return Err("not here yet: the file's description is missing".into()),
+            Err(e) => return Err(format!("not here yet: its description cannot be read: {e}")),
+        };
+        let Some(extension) = viewer_extension(&meta.media_type) else {
+            return Err(format!(
+                "{} is not opened from here; s saves a copy",
+                meta.media_type
+            ));
+        };
+        let source = self.verified_blob(hash).map_err(|e| e.to_string())?;
+        let name = copy_name(meta.file_name.as_deref(), extension);
+        let directory = tempfile::Builder::new()
+            .prefix("noted-open-")
+            .tempdir()
+            .map_err(|e| format!("cannot make a temporary directory: {e}"))?;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot protect the temporary directory: {e}"))?;
+        let target = directory.path().join(&name);
+        copy_verified(source, &target, hash).map_err(|e| e.to_string())?;
+        (self.environment.launcher)(VIEWER, &[target.clone().into_os_string()])
+            .map_err(|e| format!("cannot start {VIEWER}: {e}"))?;
+        if let Ok(mut copies) = self.copies.0.lock() {
+            copies.push(directory);
+        }
+        Ok(format!("opened {name}"))
+    }
+
     fn open_blob(&self, hash: noted_core::Hash) -> anyhow::Result<File> {
         use noted_core::StoreError;
         use noted_core::config::{BlobPolicy, LocalConfig};
@@ -196,7 +532,7 @@ impl StoreJobs {
 
     fn preview_blob(&self, hash: noted_core::Hash) -> anyhow::Result<String> {
         use noted_core::{StoreError, limits::ARCHIVE_PREVIEW_BYTES};
-        let file = self.open_blob(hash)?;
+        let file = self.verified_blob(hash)?;
         let meta = match self.store.blob_meta(&hash) {
             Err(StoreError::Invalid { .. } | StoreError::TooLarge { .. }) => None,
             other => other?,
@@ -205,7 +541,9 @@ impl StoreJobs {
             .as_ref()
             .map(|m| m.media_type.to_ascii_lowercase())
             .unwrap_or_default();
-        let text = if media.starts_with("text/") && !media.contains('*') {
+        let readable =
+            media.starts_with("text/") || media == "application/json" || media == "application/xml";
+        let text = if readable && !media.contains('*') {
             let mut bytes = Vec::new();
             file.take(ARCHIVE_PREVIEW_BYTES + 1)
                 .read_to_end(&mut bytes)?;
@@ -239,37 +577,27 @@ impl StoreJobs {
     }
 
     fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<()> {
-        use noted_core::limits::MAX_BLOB_BYTES;
-        let source = self.open_blob(hash)?;
+        let source = self.verified_blob(hash)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let mut output = tempfile::NamedTempFile::new_in(parent)?;
-        // A manual in-place edit after open_blob must not publish a mixed or partial copy.
-        let mut reader = io::BufReader::new(source.take(MAX_BLOB_BYTES + 1));
-        let mut digest = noted_core::hash::Hasher::new();
-        loop {
-            let chunk = reader.fill_buf()?;
-            if chunk.is_empty() {
-                break;
-            }
-            output.write_all(chunk)?;
-            digest.update(chunk);
-            let n = chunk.len();
-            reader.consume(n);
-        }
-        anyhow::ensure!(digest.finish() == hash, "archive changed while saving");
+        copy_into(source, output.as_file_mut(), hash)?;
         output.as_file().sync_all()?;
         output.persist_noclobber(path)?;
         Ok(())
     }
+
     /// Jobs on `store`, with `actor` as the name of every change.
     pub fn new(store: Store, actor: &str) -> StoreJobs {
-        StoreJobs {
+        StoreJobs::with_environment(
             store,
-            actor: actor.to_string(),
-        }
+            actor,
+            std::env::var_os("HOME"),
+            None,
+            Arc::new(start_viewer),
+        )
     }
 
     fn sync(&self) -> Result<noted_sync::SyncReport, SyncError> {
@@ -329,6 +657,16 @@ impl Jobs for StoreJobs {
             Job::SaveBlob(hash, path) => {
                 Msg::BlobSaved(self.save_blob(hash, &path).map_err(|e| e.to_string()))
             }
+            Job::AttachFile {
+                id,
+                path,
+                title,
+                expect,
+            } => self.attach_file(id, path, title, expect),
+            Job::OpenFile { request, hash } => Msg::BlobOpened {
+                request,
+                result: self.open_file(hash),
+            },
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
                 Msg::SyncDone(Box::new(self.sync().map_err(failed)))

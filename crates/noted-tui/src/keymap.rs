@@ -101,6 +101,10 @@ pub enum Action {
     EditTags,
     /// Archive the selected resource (Item).
     Archive,
+    /// Attach a file to the open item (Item, Resources).
+    AttachFile,
+    /// Open the selected file resource with the system's viewer (Item).
+    OpenFile,
     /// Restore the selected parked conflict (Sync).
     Restore,
     /// Show the Items view.
@@ -308,7 +312,13 @@ pub const BINDINGS: &[Binding] = &[
         "r",
         Action::Rename,
         Scope::Views(ITEM),
-        "rename the selected stage, or edit the selected link",
+        "rename the selected stage, or edit the selected link or file",
+    ),
+    bind(
+        "f",
+        Action::AttachFile,
+        Scope::Views(ITEM),
+        "attach a file (asks for its path)",
     ),
     bind("e", Action::Edit, Scope::Views(ITEMS), "edit body"),
     bind(
@@ -332,8 +342,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "s",
         Action::SetStatus,
-        Scope::Views(LIST_ITEM),
+        Scope::Views(LIST),
         "choose a stage status",
+    ),
+    bind(
+        "s",
+        Action::SetStatus,
+        Scope::Views(ITEM),
+        "choose a stage status, or save a copy of the selected file",
     ),
     bind(
         "m",
@@ -388,6 +404,12 @@ pub const BINDINGS: &[Binding] = &[
         Action::OpenLink,
         Scope::Views(LIST_ITEM),
         "open a resource or link",
+    ),
+    bind(
+        "O",
+        Action::OpenFile,
+        Scope::Views(ITEM),
+        "open the selected file in the system viewer",
     ),
     bind(
         "y",

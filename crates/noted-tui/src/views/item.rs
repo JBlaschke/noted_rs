@@ -14,7 +14,10 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, SizeClass, State, ViewId},
+    app::{
+        Effect, FileState, ItemDetail, Message, Msg, ObservedIndex, OpRequest, SizeClass, State,
+        ViewId,
+    },
     keymap::{self, Action},
     widgets::{
         progress,
@@ -72,9 +75,23 @@ struct LinkPrompt {
     title: String,
 }
 
+/// The two prompts of `f`, the path and then the title; the path stays as typed.
+#[derive(Debug, Clone)]
+struct FilePrompt {
+    item: ItemId,
+    hash: Hash,
+    path: String,
+    title: String,
+}
+
 #[derive(Debug, Clone)]
 enum Pending {
     Link(LinkPrompt),
+    File(FilePrompt),
+    /// The new title of a file: item, hash, resource and the title as stored.
+    FileTitle(ItemId, Hash, String, String),
+    /// The bytes of a file that `s` saves.
+    SaveFile(ItemId, Hash),
     RemoveResource(ItemId, Hash, String),
     Needs(StagePrompt, Vec<(String, String)>),
     Cancel(ItemId, Hash, bool),
@@ -95,8 +112,13 @@ impl Pending {
     fn source(&self) -> Option<ItemId> {
         match self {
             Self::Needs(stage, _) | Self::Stage(stage, _) => Some(stage.item),
-            Self::Cancel(id, ..) | Self::Tags(id, ..) | Self::RemoveResource(id, ..) => Some(*id),
+            Self::Cancel(id, ..)
+            | Self::Tags(id, ..)
+            | Self::RemoveResource(id, ..)
+            | Self::FileTitle(id, ..)
+            | Self::SaveFile(id, _) => Some(*id),
             Self::Link(link) => Some(link.item),
+            Self::File(file) => Some(file.item),
             Self::Workflow { place, .. }
             | Self::Title {
                 new: NewItem { place, .. },
@@ -152,6 +174,20 @@ impl ItemState {
         self.detail.as_ref()?.item.resource(rid)
     }
 
+    /// The selected file resource: its blob and what the store holds of it.
+    fn file(&self) -> Option<(Hash, Option<&FileState>)> {
+        let blob = self.resource()?.file?;
+        let held = self.detail.as_ref()?.files.iter().find(|f| f.blob == blob);
+        Some((blob, held))
+    }
+
+    /// The selected file when its description is there: blob, stored type and size.
+    fn described_file(&self) -> Option<(Hash, &str, u64)> {
+        let (blob, held) = self.file()?;
+        let (media, size) = held?.description.as_ref()?;
+        Some((blob, media, *size))
+    }
+
     fn on_resources(&self) -> bool {
         matches!(
             self.target(),
@@ -196,7 +232,19 @@ impl ItemState {
             ];
         }
         if matches!(self.target(), Some(Target::Resource(_) | Target::Copy(..))) {
+            if self.file().is_some() {
+                return &[
+                    (Action::AttachFile, "attach"),
+                    (Action::Rename, "title"),
+                    (Action::OpenFile, "open"),
+                    (Action::SetStatus, "save"),
+                    (Action::OpenLink, "show"),
+                    (Action::Delete, "remove"),
+                    (Action::NextTab, "region"),
+                ];
+            }
             return &[
+                (Action::AttachFile, "attach"),
                 (Action::AddStage, "add"),
                 (Action::Rename, "edit"),
                 (Action::Delete, "remove"),
@@ -207,7 +255,11 @@ impl ItemState {
             ];
         }
         if matches!(self.target(), Some(Target::EmptyResources)) {
-            return &[(Action::AddStage, "add link"), (Action::NextTab, "region")];
+            return &[
+                (Action::AddStage, "add link"),
+                (Action::AttachFile, "attach file"),
+                (Action::NextTab, "region"),
+            ];
         }
         &[
             (Action::Edit, "edit"),
@@ -223,6 +275,8 @@ impl ItemState {
             Action::AddStage => {
                 self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
             }
+            Action::AttachFile | Action::OpenFile => self.on_resources() && self.detail.is_some(),
+            Action::SetStatus if self.file().is_some() => true,
             Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds
             | Action::Rename
@@ -259,6 +313,58 @@ impl ItemState {
             ..Self::default()
         };
         Effect::LoadItem(location.id)
+    }
+}
+
+/// Whether `o` shows the file in the terminal: `text/*`, JSON and XML.
+fn previews_as_text(media: &str) -> bool {
+    let media = media.to_ascii_lowercase();
+    media.starts_with("text/") || media == "application/json" || media == "application/xml"
+}
+
+/// The short name of a stored type, as the browser's card says it.
+fn type_label(media: &str) -> String {
+    let media = media.to_ascii_lowercase();
+    match media.as_str() {
+        "application/pdf" => "PDF".into(),
+        "image/png" => "PNG".into(),
+        "image/jpeg" => "JPEG".into(),
+        "image/gif" => "GIF".into(),
+        "image/webp" => "WebP".into(),
+        "image/svg+xml" => "SVG".into(),
+        "text/plain" => "text".into(),
+        "text/markdown" => "Markdown".into(),
+        "text/csv" => "CSV".into(),
+        "text/html" => "HTML".into(),
+        "application/json" => "JSON".into(),
+        "application/xml" => "XML".into(),
+        "application/zip" => "ZIP".into(),
+        "application/gzip" => "gzip".into(),
+        "application/octet-stream" => "binary".into(),
+        "application/msword"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            "Word".into()
+        }
+        "application/vnd.ms-excel"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "Excel".into(),
+        "application/vnd.ms-powerpoint"
+        | "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            "PowerPoint".into()
+        }
+        "application/vnd.apple.keynote" => "Keynote".into(),
+        "application/vnd.oasis.opendocument.text" => "OpenDocument text".into(),
+        "application/vnd.oasis.opendocument.spreadsheet" => "OpenDocument sheet".into(),
+        "application/vnd.oasis.opendocument.presentation" => "OpenDocument slides".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// A size in bytes, kB or MB (powers of 1000), as `noted attach` prints it.
+fn size_label(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1000.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
     }
 }
 
@@ -398,6 +504,65 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 let draft = link_url_prompt(&link);
                 return Some(submit(state, request, Pending::Link(link), draft));
             }
+            (Pending::File(mut file), "file_path", Answer::Text(path)) => {
+                file.path = path.trim().to_owned();
+                if file.path.is_empty() {
+                    state.shared.message = Some(Message::error("type the path of the file"));
+                    state.prompt = Some(file_path_prompt(&file));
+                } else {
+                    state.prompt = Some(file_title_prompt(&file));
+                }
+                state.item.pending = Some(Pending::File(file));
+            }
+            (Pending::File(mut file), "file_title", Answer::Text(title)) => {
+                file.title = title.trim().to_owned();
+                let request = OpRequest::AttachFile {
+                    id: file.item,
+                    path: file.path.clone(),
+                    title: Some(file.title.clone()).filter(|t| !t.is_empty()),
+                    expect: Expect::Hash(file.hash),
+                };
+                let draft = file_path_prompt(&file);
+                return Some(submit(state, request, Pending::File(file), draft));
+            }
+            (
+                Pending::FileTitle(id, hash, resource, old),
+                "file_title_edit",
+                Answer::Text(text),
+            ) => {
+                let title = text.trim().to_owned();
+                if title == old {
+                    state.shared.message = Some(Message::info("nothing changed"));
+                    return Some(vec![]);
+                }
+                let request = OpRequest::EditResource {
+                    id,
+                    resource: resource.clone(),
+                    patch: ResourcePatch {
+                        url: None,
+                        title: Some(Some(title.clone()).filter(|t| !t.is_empty())),
+                    },
+                    expect: Expect::Hash(hash),
+                };
+                let draft = Prompt::line(OWNER, "file_title_edit", FILE_TITLE_LABEL, &title);
+                return Some(submit(
+                    state,
+                    request,
+                    Pending::FileTitle(id, hash, resource, old),
+                    draft,
+                ));
+            }
+            (Pending::SaveFile(_, hash), "file_save", Answer::Text(path)) => {
+                let path = path.trim();
+                if path.is_empty() {
+                    state.shared.message = Some(Message::error("type the path of the copy"));
+                    return Some(vec![]);
+                }
+                return Some(vec![Effect::Job(crate::worker::Job::SaveBlob(
+                    hash,
+                    std::path::PathBuf::from(path),
+                ))]);
+            }
             (Pending::RemoveResource(id, hash, resource), "resource_remove", Answer::Yes) => {
                 return Some(op(OpRequest::RemoveResource {
                     id,
@@ -485,6 +650,7 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             let resource_op = matches!(
                 done.request,
                 OpRequest::AddResource { .. }
+                    | OpRequest::AttachFile { .. }
                     | OpRequest::EditResource { .. }
                     | OpRequest::RemoveResource { .. }
             );
@@ -497,7 +663,10 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 return resource_op.then(|| resource_done(state, done)).flatten();
             };
             let (_, draft) = state.item.submitted.remove(i);
-            if done.result.is_err() {
+            // A stale attach has stored the file: `f` again starts from the reloaded item.
+            let stale_file = matches!(done.request, OpRequest::AttachFile { .. })
+                && done.result.as_ref().is_err_and(|e| e.stale);
+            if done.result.is_err() && !stale_file {
                 state.item.rejected.push(draft);
             }
             if resource_op {
@@ -514,7 +683,13 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Effect>> {
     match &done.result {
         Err(failed) if failed.stale => {
-            state.shared.message = Some(Message::error("changed meanwhile; the item is reloaded"));
+            state.shared.message = Some(Message::error(
+                if matches!(done.request, OpRequest::AttachFile { .. }) {
+                    &failed.message
+                } else {
+                    "changed meanwhile; the item is reloaded"
+                },
+            ));
             Some(vec![Effect::Reload])
         }
         Ok(ok) => {
@@ -528,6 +703,44 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
             None
         }
         Err(_) => None,
+    }
+}
+
+const FILE_TITLE_LABEL: &str = "file title (empty: none)";
+
+fn file_path_prompt(file: &FilePrompt) -> Prompt {
+    Prompt::line(
+        OWNER,
+        "file_path",
+        "path of the file to attach (~ is your home)",
+        &file.path,
+    )
+}
+
+fn file_title_prompt(file: &FilePrompt) -> Prompt {
+    Prompt::line(
+        OWNER,
+        "file_title",
+        "file title (empty: the file's name)",
+        &file.title,
+    )
+}
+
+/// The request goes to the worker as a job when it needs the file system, else as an op.
+fn submit_effect(request: OpRequest) -> Vec<Effect> {
+    match request {
+        OpRequest::AttachFile {
+            id,
+            path,
+            title,
+            expect,
+        } => vec![Effect::Job(crate::worker::Job::AttachFile {
+            id,
+            path,
+            title,
+            expect,
+        })],
+        request => op(request),
     }
 }
 
@@ -589,7 +802,7 @@ fn submit(state: &mut State, request: OpRequest, pending: Pending, draft: Prompt
             prompt: draft,
         },
     ));
-    op(request)
+    submit_effect(request)
 }
 
 fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
@@ -718,10 +931,61 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             state.prompt = Some(link_url_prompt(&link));
             item.pending = Some(Pending::Link(link));
         }
+        Action::AttachFile if item.on_resources() => {
+            let file = FilePrompt {
+                item: id,
+                hash: detail.hash,
+                path: String::new(),
+                title: String::new(),
+            };
+            state.prompt = Some(file_path_prompt(&file));
+            item.pending = Some(Pending::File(file));
+        }
+        Action::OpenFile => {
+            let (blob, media, size) = item.described_file()?;
+            if crate::worker::viewer_extension(media).is_none() {
+                let message = format!(
+                    "{}, {}: s saves a copy",
+                    type_label(media),
+                    size_label(size)
+                );
+                state.shared.message = Some(Message::info(message));
+                return Some(vec![]);
+            }
+            return Some(vec![Effect::OpenFile(blob)]);
+        }
+        Action::SetStatus if item.file().is_some() => {
+            let (blob, _, _) = item.described_file()?;
+            let held = item.file()?.1;
+            let name = held
+                .and_then(|f| f.file_name.as_deref())
+                .or(item.resource().and_then(|r| r.title.as_deref()));
+            let name = noted_core::ops::clean_file_name(name.unwrap_or("file"));
+            state.prompt = Some(Prompt::line(
+                OWNER,
+                "file_save",
+                "save a copy as (a new file)",
+                &format!("./{name}"),
+            ));
+            item.pending = Some(Pending::SaveFile(id, blob));
+        }
         Action::Rename if item.on_resources() => {
             let resource = item.resource()?;
             if resource.file.is_some() {
-                return None;
+                let title = resource.title.clone().unwrap_or_default();
+                state.prompt = Some(Prompt::line(
+                    OWNER,
+                    "file_title_edit",
+                    FILE_TITLE_LABEL,
+                    &title,
+                ));
+                item.pending = Some(Pending::FileTitle(
+                    id,
+                    detail.hash,
+                    resource.id.clone(),
+                    title,
+                ));
+                return Some(vec![]);
             }
             let link = LinkPrompt {
                 item: id,
@@ -782,7 +1046,18 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 Target::Resource(rid) => {
                     let resource = detail.item.resource(rid)?;
                     if resource.file.is_some() {
-                        return None;
+                        let (blob, media, size) = item.described_file()?;
+                        if previews_as_text(media) {
+                            return Some(vec![Effect::OpenBlob(blob)]);
+                        }
+                        let kind = type_label(media);
+                        let message = if crate::worker::viewer_extension(media).is_some() {
+                            format!("{kind}, {}: O opens it, s saves a copy", size_label(size))
+                        } else {
+                            format!("{kind}, {}: s saves a copy", size_label(size))
+                        };
+                        state.shared.message = Some(Message::info(message));
+                        return Some(vec![]);
                     }
                     Effect::OpenUrl(resource.url.clone())
                 }
@@ -1367,21 +1642,16 @@ fn rows(
             Some(h) if detail.local_blobs.contains(&h) => "archived locally",
             Some(_) => "archive unavailable locally",
         };
-        let is_file = resource.file.is_some();
-        let label =
-            resource
-                .title
-                .as_deref()
-                .unwrap_or(if is_file { "file" } else { &resource.url });
-        let line = if is_file {
-            format!("[file] {label}")
+        let line = if let Some(blob) = resource.file {
+            file_row(state, detail, resource, blob, side_width)
         } else {
-            format!("[{archive}] {label}")
+            let label = resource.title.as_deref().unwrap_or(&resource.url);
+            Line::from(theme.truncate(&format!("[{archive}] {label}"), side_width))
         };
         push(
             "Resources",
             Some(Target::Resource(resource.id.clone())),
-            Line::from(theme.truncate(&line, side_width)),
+            line,
         );
         if let Some(first) = resource.note.as_deref().and_then(|n| n.lines().next()) {
             push(
@@ -1413,6 +1683,47 @@ fn rows(
         rows.sort_by_key(|row| order(row.section));
     }
     rows
+}
+
+/// The row of a file resource: `file  TITLE  PDF 1.2 MB`, the type and size when the
+/// description is there and "not here yet" when the bytes are not.
+fn file_row(
+    state: &State,
+    detail: &ItemDetail,
+    resource: &noted_core::Resource,
+    blob: Hash,
+    width: usize,
+) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    let theme = &state.shared.theme;
+    let held = detail.files.iter().find(|f| f.blob == blob);
+    let title = resource
+        .title
+        .as_deref()
+        .or(held.and_then(|f| f.file_name.as_deref()))
+        .unwrap_or("file");
+    let mut facts = match held.and_then(|f| f.description.as_ref()) {
+        Some((media, size)) => format!("{} {}", type_label(media), size_label(*size)),
+        None => String::new(),
+    };
+    if !held.is_some_and(|f| f.here) {
+        facts.push_str(if facts.is_empty() {
+            "not here yet"
+        } else {
+            ", not here yet"
+        });
+    }
+    let head = "file  ";
+    let tail = format!("  {facts}");
+    let room = width.saturating_sub(head.width() + tail.width());
+    if room < 4 {
+        return Line::from(theme.truncate(&format!("{head}{title}{tail}"), width));
+    }
+    Line::from(vec![
+        Span::styled(head, theme.dim()),
+        Span::raw(theme.truncate(title, room)),
+        Span::styled(tail, theme.dim()),
+    ])
 }
 
 /// The rows of the Details panel: one fact each, `State` to `Changed`. The panel takes no key,
@@ -1697,10 +2008,15 @@ pub fn offers(state: &State, action: Action) -> bool {
         ),
         Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
         Action::CancelReopen => detail.item.todo.is_some(),
-        Action::Rename if state.item.on_resources() => {
-            state.item.resource().is_some_and(|r| r.file.is_none())
+        Action::AttachFile => state.item.on_resources(),
+        Action::OpenFile => state
+            .item
+            .described_file()
+            .is_some_and(|(_, media, _)| crate::worker::viewer_extension(media).is_some()),
+        Action::SetStatus if state.item.file().is_some() => state.item.described_file().is_some(),
+        Action::Rename | Action::Delete if state.item.on_resources() => {
+            state.item.resource().is_some()
         }
-        Action::Delete if state.item.on_resources() => state.item.resource().is_some(),
         Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus => {
             matches!(target, Some(Target::Stage(_)))
         }
@@ -1726,7 +2042,10 @@ pub fn offers(state: &State, action: Action) -> bool {
         Action::Archive => state.item.resource().is_some_and(|r| r.file.is_none()),
         Action::Open | Action::OpenLink => match target {
             Some(Target::Resource(_) | Target::Copy(..)) => {
-                state.item.resource().is_some_and(|r| r.file.is_none())
+                match state.item.resource().map(|r| r.file) {
+                    Some(Some(_)) => state.item.described_file().is_some(),
+                    other => other.is_some(),
+                }
             }
             Some(Target::Url(_)) => true,
             Some(Target::Relation(id) | Target::Item(id) | Target::Backlink(id)) => {
