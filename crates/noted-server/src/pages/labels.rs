@@ -253,24 +253,47 @@ async fn list_page(
         user,
         "Labels",
         html! {
-            ul.card.label-list {
-                @for (name, (items, todos)) in names {
-                    @let def = config.labels.get(&name);
-                    li {
-                        (layout::linked_label(&name, def))
-                        @if let Some(desc) = def.and_then(|d| d.description.as_ref()) { span { (desc) } }
-                        a href={"/labels/" (name)} { (quantity(items, "item")) " · " (quantity(todos, "todo")) }
-                        @if config.board.columns.contains(&name) { span.badge { "Board column" } }
+            div.label-tools {
+                (layout::pop(
+                    html! { "New label" },
+                    html! {
+                        form.label-editor method="post" action="/labels" data-draft data-unsaved[draft.is_some()] {
+                            h2 { "New label" }
+                            @if let Some(reason) = error { p.errors role="alert" { (reason) } }
+                            (hidden(user, &f.hash))
+                            label { "Name" input name="name" value=(&f.name) required; }
+                            (fields(&f.color, &f.description, true))
+                            button.btn { "Define label" }
+                        }
+                    },
+                    draft.is_some(),
+                ))
+            }
+            div.table-scroll {
+                table.rows.label-table {
+                    thead { tr {
+                        th scope="col" { "Label" }
+                        th scope="col" { "Description" }
+                        th scope="col" { "Colour" }
+                        th scope="col" { "Items" }
+                        th scope="col" { span.sr-only { "Edit" } }
+                    } }
+                    tbody {
+                        @for (name, (items, todos)) in names {
+                            @let def = config.labels.get(&name);
+                            tr {
+                                td {
+                                    (layout::linked_label(&name, def))
+                                    @if config.board.columns.contains(&name) { " " span.badge { "Board column" } }
+                                }
+                                td.label-description { @if let Some(desc) = def.and_then(|d| d.description.as_ref()) { (desc) } }
+                                td { @if let Some(color) = def.and_then(|d| d.color) { code { (color.to_string()) } } @else { span.page-muted { "neutral" } } }
+                                td { a href={"/items?label=" (name)} { (quantity(items, "item")) " · " (quantity(todos, "todo")) } }
+                                td { a.btn.secondary href={"/labels/" (name)} { "Edit" span.sr-only { " " (name) } } }
+                            }
+                        }
                     }
                 }
-            }
-            form.card.label-editor method="post" action="/labels" data-draft data-unsaved[draft.is_some()] {
-                h2 { "New label" }
-                @if let Some(reason) = error { p.errors role="alert" { (reason) } }
-                (hidden(user, &f.hash))
-                label { "Name" input name="name" value=(&f.name) required; }
-                (fields(&f.color, &f.description, true))
-                button.btn { "Define label" }
             }
         },
     ))
@@ -360,6 +383,8 @@ async fn detail(
         user,
         name,
         html! {
+            div.label-detail {
+            div.label-forms {
             p { (layout::label_pill(name, def, None)) " " (desc) @if column { " " span.badge { "Board column" } } }
             @if let Some(reason) = reason { p.errors role="alert" { (reason) } }
             @for action in ["save", "rename", "delete"].into_iter().filter(|action| exists || draft.is_some_and(|f| f.action == *action)) {
@@ -387,8 +412,17 @@ async fn detail(
                 @if action == "save" { section.card { (form) } }
                 @else { details.card open[d.is_some()] { summary { @if action == "rename" { "Rename" } @else { "Delete" } } (form) } }
             }
-            nav.page-actions aria-label="Filtered views" {a href={"/board?tag=" (name)} {"Board"} a href={"/todos?tag=" (name)} {"Todos"}}
-            h2 {"Items (" (count) ")"} ul.label-list.card { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(layout::item_ref(&index,entry))}} }
+            nav.page-actions aria-label="Filtered views" {
+                a.btn.secondary href="/items" { "Back to Items" }
+                a.btn.secondary href={"/items?label=" (name)} { "Open in Items" }
+                a.btn.secondary href={"/board?tag=" (name)} { "Board" }
+            }
+            }
+            section.label-carriers aria-label="Items with this label" {
+                h2 {"Items (" (count) ")"}
+                ul.label-list.card { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(layout::item_ref(&index,entry))}} }
+            }
+            }
         },
     ))
 }
