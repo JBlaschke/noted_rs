@@ -53,7 +53,7 @@
   .resources .markdown { margin-block: .5rem 0; margin-inline-start: 3.5rem; }
   .resource-actions { position: relative; justify-content: start; margin: .6rem 0 0 3.5rem; }
   .resource-actions .pop { position: static; }
-  .resource-actions .pop > summary { border: 1px solid var(--line); background: var(--card); min-height: 28px; font-size: 13px; color: var(--fg); font-weight: 600; cursor: pointer; }
+  .resource-actions .pop > summary { border: 1px solid var(--line); background: var(--card); min-height: max(28px, var(--target)); font-size: 13px; color: var(--fg); font-weight: 600; cursor: pointer; }
   .resource-actions .pop:has(form[action$="/delete"]) > summary { color: var(--bad); }
   .resource-actions .pop > summary:hover, .resource-actions .pop[open] > summary { background: var(--hover); }
   .resource-actions .pop-panel { inset-inline: 0 auto; width: min(100%, 40rem); min-width: 0; max-width: none; }

@@ -152,7 +152,7 @@ pre { white-space: pre-wrap; }
   input:not([type=hidden],[type=checkbox],[type=radio]), select, button, .btn { min-height: var(--control-h); padding-block: 0; padding-inline: var(--s3); }
   textarea { padding: var(--s2) var(--s3); }
   button, .btn { font-size: 14px; }
-  .small { min-height: 28px; padding-inline: var(--s2); font-size: 13px; }
+  .small { min-height: max(28px, var(--target)); padding-inline: var(--s2); font-size: 13px; }
   .secondary:hover, .quiet:hover { background: var(--hover); }
   .danger { background: transparent; border-color: transparent; color: var(--bad); }
   .danger:hover { background: var(--hover); }
