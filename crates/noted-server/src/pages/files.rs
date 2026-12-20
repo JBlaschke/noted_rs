@@ -132,8 +132,10 @@ struct UploadFile {
     _slot: OwnedSemaphorePermit,
 }
 
-/// A file that is being written. Dropping it on the reactor would unlink a file there, so an
-/// abandoned one is dropped on a thread of its own, and its slot is freed after the file is gone.
+/// A file that is being written. The handler ends one it refuses with [`Upload::discard`], so the
+/// file is gone and the slot free before it answers. Dropping one on the reactor would unlink a
+/// file there, so one that is dropped (the client went away and the request was cancelled) is
+/// dropped on a thread of its own, and its slot is freed after the file is gone.
 struct Upload(Option<UploadFile>);
 
 impl Drop for Upload {
@@ -148,6 +150,14 @@ impl Drop for Upload {
 }
 
 impl Upload {
+    /// Removes the file and frees the slot, on the blocking pool, and returns when both are done.
+    async fn discard(mut self, state: &AppState) {
+        if let Some(file) = self.0.take() {
+            // The job cannot fail: it only drops the file.
+            let _ = state.blocking(move |_, _| drop(file)).await;
+        }
+    }
+
     // Only the blocking jobs below take the file out of the guard.
     fn append(mut self, chunk: &[u8]) -> Result<Self, StoreError> {
         let Some(mut file) = self.0.take() else {
@@ -185,7 +195,8 @@ fn store_failure(error: StoreError) -> Result<Refusal, PageError> {
     }
 }
 
-/// Reads the bytes of the `file` part into the store and seals them.
+/// Reads the bytes of the `file` part into a temporary file; what it holds is given back before
+/// it returns anything but the file.
 async fn read_file<D: Future<Output = ()>>(
     state: &AppState,
     mut file: Box<FilePart<'_>>,
@@ -201,18 +212,46 @@ async fn read_file<D: Future<Output = ()>>(
     let mut slot = Some(slot);
     let mut upload: Option<Upload> = None;
     let mut head = Vec::with_capacity(limits::FILE_HEAD_BYTES);
+    let end = pump(
+        state,
+        &mut file,
+        deadline.as_mut(),
+        (&mut slot, &mut upload),
+        &mut head,
+    )
+    .await;
+    if !matches!(end, Ok(Ok(())))
+        && let Some(upload) = upload.take()
+    {
+        upload.discard(state).await;
+    }
+    if let Err(received) = end? {
+        return Ok(Err(received));
+    }
+    let Some(upload) = upload else {
+        return Ok(Err(Received::Refused(Refusal::NoFile)));
+    };
+    Ok(Ok(Read { upload, name, head }))
+}
+
+/// The chunks of the file, into `upload` (made at the first) and the start of them into `head`.
+async fn pump<D: Future<Output = ()>>(
+    state: &AppState,
+    file: &mut FilePart<'_>,
+    mut deadline: Pin<&mut D>,
+    (slot, upload): (&mut Option<OwnedSemaphorePermit>, &mut Option<Upload>),
+    head: &mut Vec<u8>,
+) -> Result<Result<(), Received>, PageError> {
     loop {
         let chunk = tokio::select! {
             biased;
-            () = deadline.as_mut() => {
-                return Ok(Err(Received::Reply(upload_timed_out())));
-            }
+            () = deadline.as_mut() => return Ok(Err(Received::Reply(upload_timed_out()))),
             chunk = file.chunk() => chunk,
         };
         let chunk = match chunk {
             Ok(Some(chunk)) if chunk.is_empty() => continue,
             Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
+            Ok(None) => return Ok(Ok(())),
             Err(ReadError::TooLarge) => return Ok(Err(Received::Refused(Refusal::TooLarge))),
             Err(ReadError::Reply(reply)) => return Ok(Err(Received::Reply(reply))),
         };
@@ -236,16 +275,12 @@ async fn read_file<D: Future<Output = ()>>(
             }
         };
         match state.blocking(move |_, _| current.append(&chunk)).await {
-            Ok(current) => upload = Some(current),
+            Ok(current) => *upload = Some(current),
             Err(error) => {
                 return store_failure(error).map(|refusal| Err(Received::Refused(refusal)));
             }
         }
     }
-    let Some(upload) = upload else {
-        return Ok(Err(Received::Refused(Refusal::NoFile)));
-    };
-    Ok(Ok(Read { upload, name, head }))
 }
 
 /// Reads the whole request: the fields, then the file, then that the body is complete, and only
@@ -277,12 +312,11 @@ async fn receive<D: Future<Output = ()>>(
     };
     let complete = tokio::select! {
         biased;
-        () = deadline.as_mut() => {
-            return Ok(Received::Reply(upload_timed_out()));
-        }
+        () = deadline.as_mut() => Err(upload_timed_out()),
         complete = form.finish() => complete,
     };
     if let Err(reply) = complete {
+        upload.discard(state).await;
         return Ok(Received::Reply(reply));
     }
     match state
@@ -603,33 +637,26 @@ mod tests {
         assert_eq!(&text[..], b"the upload took too long");
     }
 
-    /// Waits until the upload has given back what it held: its temporary file and its slots.
-    ///
-    /// An upload that was dropped is cleaned up on a thread of its own, which removes the file and
-    /// only then frees the slot, so the answer can come before either. The wait is in real time and
-    /// ends the moment both are gone; it fails after 10 s.
-    async fn nothing_is_held(setup: &Setup) {
-        let end = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let found = paths(setup.dir.path());
-            if found == setup.before {
-                let slots: Vec<_> = (0..limits::MAX_BLOB_UPLOADS)
-                    .map_while(|_| setup.state.upload_slot().ok())
-                    .collect();
-                if slots.len() == limits::MAX_BLOB_UPLOADS {
-                    assert!(setup.state.upload_slot().is_err());
-                    return;
-                }
-            }
-            assert!(
-                tokio::time::Instant::now() < end,
-                "still held after 10 s: files {:?}",
-                found
-                    .symmetric_difference(&setup.before)
-                    .collect::<Vec<_>>()
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    /// What an upload held is given back by the time the handler has answered: its temporary
+    /// file is gone and both slots are free. There is no waiting here, on purpose: the answer
+    /// must follow the release, or a client that tries again at once could be told that the
+    /// server is busy.
+    fn nothing_is_held(setup: &Setup) {
+        assert_eq!(
+            paths(setup.dir.path()),
+            setup.before,
+            "nothing was left, not even a temporary file"
+        );
+        let slots: Vec<_> = (0..limits::MAX_BLOB_UPLOADS)
+            .map(|_| {
+                setup
+                    .state
+                    .upload_slot()
+                    .expect("the slot of the timed out upload is free")
+            })
+            .collect();
+        assert_eq!(slots.len(), limits::MAX_BLOB_UPLOADS);
+        assert!(setup.state.upload_slot().is_err());
     }
 
     fn the_head(setup: &Setup) -> Vec<Bytes> {
@@ -656,7 +683,20 @@ mod tests {
         let setup = setup().await;
         let response = stalled(&setup, the_head(&setup)).await;
         is_a_timeout(response).await;
-        nothing_is_held(&setup).await;
+        nothing_is_held(&setup);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_after_the_file_times_out_and_holds_nothing() {
+        let setup = setup().await;
+        let mut chunks = the_head(&setup);
+        // The file ends where another part begins, and that part's header never ends.
+        chunks.push(Bytes::from(format!(
+            "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; na"
+        )));
+        let response = stalled(&setup, chunks).await;
+        is_a_timeout(response).await;
+        nothing_is_held(&setup);
     }
 
     #[tokio::test]
@@ -664,7 +704,7 @@ mod tests {
         let setup = setup().await;
         let response = stalled(&setup, vec![Bytes::from_static(b"a preamble that goes on")]).await;
         is_a_timeout(response).await;
-        nothing_is_held(&setup).await;
+        nothing_is_held(&setup);
     }
 
     #[tokio::test]
@@ -673,7 +713,7 @@ mod tests {
         let head = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; na");
         let response = stalled(&setup, vec![Bytes::from(head)]).await;
         is_a_timeout(response).await;
-        nothing_is_held(&setup).await;
+        nothing_is_held(&setup);
     }
 
     #[tokio::test]
@@ -684,7 +724,7 @@ mod tests {
             format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{half}");
         let response = stalled(&setup, vec![Bytes::from(head)]).await;
         is_a_timeout(response).await;
-        nothing_is_held(&setup).await;
+        nothing_is_held(&setup);
     }
 
     #[tokio::test]
@@ -698,6 +738,6 @@ mod tests {
         );
         let response = stalled(&setup, vec![Bytes::from(head)]).await;
         is_a_timeout(response).await;
-        nothing_is_held(&setup).await;
+        nothing_is_held(&setup);
     }
 }
