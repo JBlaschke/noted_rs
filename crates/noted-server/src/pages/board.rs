@@ -115,7 +115,6 @@ async fn render_board(
     let status = error.as_ref().map_or(StatusCode::OK, |e| e.status);
     let toast = page.toast(receipt, error.as_ref());
     let content = html! {
-        (toast)
         div data-live="board-controls" {
             form.board-filters method="get" action="/board" {
                 (page.filter_fields(&filter))
@@ -141,6 +140,7 @@ async fn render_board(
             }
             (page.add_column())
         }
+        (toast)
     };
     Ok((
         status,
@@ -286,12 +286,17 @@ impl BoardPage<'_> {
         let refused = c.label.is_some() && self.draft.is_some_and(|d| d.column == label);
         html! { details.board-column open[!c.open.is_empty() || refused] {
             summary.column-head {
-                @if let Some(label) = &c.label {
+                span.column-title { @if let Some(label) = &c.label {
+                    (layout::label_pill(label, self.config.labels.get(label), None))
+                } @else { "Unsorted" } }
+                span.column-count aria-label={(c.open.len()) (if c.open.len() == 1 { " open card" } else { " open cards" })} { (c.open.len()) }
+            }
+            @if let Some(label) = &c.label {
+                div.column-tools hidden {
                     button.column-handle.quiet type="button" hidden data-column-handle=(label) value=(label)
                         aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
-                    span.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
-                } @else { span.column-title { "Unsorted" } }
-                span.column-count aria-label={(c.open.len()) (if c.open.len() == 1 { " open card" } else { " open cards" })} { (c.open.len()) }
+                    (layout::linked_label(label, self.config.labels.get(label)))
+                }
             }
             @if let Some(menu) = menu { (menu) }
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }

@@ -244,7 +244,7 @@
       void moveColumn({action: left ? 'left' : 'right', column: labels[at]});
       return;
     }
-    if (event.key.toLowerCase() !== 'u' || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (event.key !== 'u' || event.shiftKey || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     const undo = box?.querySelector('form button');
     if (undo && !busy) { event.preventDefault(); undo.click(); }
   });

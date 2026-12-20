@@ -77,7 +77,7 @@ async fn fixture_board_is_independent_of_workflow() {
     );
     for label in ["todo", "doing", "blocked", "done"] {
         assert!(
-            page.select(&format!(".column-head a.label[href='/labels/{label}']"))
+            page.select(&format!(".column-tools a.label[href='/labels/{label}']"))
                 .exists()
         );
     }
@@ -1482,6 +1482,92 @@ async fn the_toast_box_is_there_from_the_load_inside_the_element_that_holds_it()
     );
 }
 
+#[tokio::test]
+async fn no_column_summary_holds_a_control_and_the_handle_and_label_follow_it() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let heads = page.select("details.board-column > summary.column-head");
+    assert_eq!(heads.length(), 5, "Unsorted and the four columns");
+    assert!(
+        !heads.select("a, button, input, select, textarea").exists(),
+        "a summary is a button to assistive technology: nothing to press inside it"
+    );
+    for label in ["todo", "doing", "blocked", "done"] {
+        let tools = page.select(&format!(
+            "details.board-column > summary.column-head + div.column-tools[hidden]:has([data-column-handle='{label}'])"
+        ));
+        assert_eq!(tools.length(), 1, "{label}: the tools follow the summary");
+        assert_eq!(
+            tools
+                .select("button[data-column-handle][value]")
+                .attr("value")
+                .as_deref(),
+            Some(label)
+        );
+        assert!(
+            tools
+                .select(&format!("a.label[href='/labels/{label}']"))
+                .exists()
+        );
+        assert!(
+            page.select(&format!(
+                "details.board-column:has(> div.column-tools [data-column-handle='{label}']) > summary .column-title .label"
+            ))
+            .exists(),
+            "{label}: the summary still names the column"
+        );
+    }
+    assert!(
+        !page
+            .select("details.board-column:has(> summary .column-title:contains('Unsorted')) .column-tools")
+            .exists(),
+        "Unsorted has no handle"
+    );
+}
+
+#[tokio::test]
+async fn the_toast_follows_the_board_outside_every_region_that_is_replaced() {
+    let b = initialized().await;
+    let id = CHAPTER;
+    let moved = b
+        .post(&to(&b.get("/board").await, id, "blocked"), 303, false)
+        .await;
+    let receipt = moved.headers()["location"].to_str().unwrap().to_owned();
+    for url in ["/board", receipt.as_str()] {
+        let page = b.get(url).await;
+        assert!(
+            page.select("main [data-board] + [data-move-message]")
+                .exists(),
+            "{url}: the holder is the next element after the board, so its Undo is the first stop after the board's controls"
+        );
+        assert!(
+            !page.select("main [data-live] [data-move-message]").exists(),
+            "{url}: a region that the live refresh replaces would take the status region away"
+        );
+    }
+}
+
+#[test]
+fn the_toast_buttons_keep_their_width_in_the_desktop_layout() {
+    let css = fs::read_to_string(assets().join("css/board.css")).unwrap();
+    let desktop = css.split("@media (min-width: 900px)").nth(1).unwrap();
+    let rule = desktop
+        .lines()
+        .find(|l| l.trim_start().starts_with(".toast form"))
+        .expect("a rule for the form of the toast in the desktop block");
+    assert!(
+        rule.contains("flex:none") && rule.contains("white-space:nowrap"),
+        "{rule}"
+    );
+    assert!(
+        !css.split("/* desktop */")
+            .next()
+            .unwrap()
+            .contains(".toast"),
+        "the compact part is pinned and has no toast rule"
+    );
+}
+
 fn assets() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
@@ -1850,6 +1936,45 @@ await until(`document.readyState === 'complete' && document.querySelector('[data
 assert.strictEqual(await b.js(`${pop}.querySelector('summary').textContent.trim()`), 'Label: hpc');
 assert.strictEqual(await b.js(`document.querySelector('[data-pick=workflow] input:checked').value`), '');
 assert.strictEqual(await b.js(`document.querySelectorAll('[data-board] [data-card]').length > 0`), true);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn u_presses_undo_only_without_a_modifier_and_undo_stays_on_one_line() {
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 50; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+await b.go('/board');
+const card = await b.js(`document.querySelector('[data-column=todo] [data-card]').dataset.card`);
+await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=blocked]').click()`);
+await until(`document.querySelector('[data-toast] form button')`, 'the toast of the move');
+const inBlocked = () => b.js(`document.querySelector('[data-column=blocked] [data-card="${card}"]') !== null`);
+assert(await inBlocked());
+
+// One line: the text of the button has one client rect.
+assert.strictEqual(await b.js(`(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('[data-toast] form button')); return r.getClientRects().length; })()`), 1, 'Undo is on one line');
+const box = await b.js(`(() => { const r = document.querySelector('[data-toast] form button').getBoundingClientRect(); return r.height; })()`);
+assert(box < 60, 'the Undo button is one line high: ' + box);
+
+// Shift+U and a capital U from Caps Lock do nothing.
+await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'U', code: 'KeyU', modifiers: 8});
+await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'U', code: 'KeyU', modifiers: 8});
+await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'U', code: 'KeyU'});
+await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'U', code: 'KeyU'});
+await b.sleep(1200);
+assert(await inBlocked(), 'a modified or capital U does not press Undo');
+assert(await b.js(`document.querySelector('[data-toast] form button') !== null`), 'the toast still offers Undo');
+
+// A plain u does.
+await b.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'u', code: 'KeyU'});
+await b.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'u', code: 'KeyU'});
+await until(`document.querySelector('[data-column=todo] [data-card="${card}"]')`, 'the card is back in todo');
 "#,
     )
     .await;
