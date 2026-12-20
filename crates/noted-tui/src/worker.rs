@@ -600,16 +600,53 @@ impl StoreJobs {
         Ok(text)
     }
 
-    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<()> {
-        let source = self.verified_blob(hash)?;
+    /// Saves a copy of the blob as a new file at the typed path, which is read like the path of
+    /// `f` (`~`, quotes, `\ `). The copy is made beside its destination and moved there only if
+    /// nothing is there; every refusal is said by the typed text, without a temporary path or
+    /// an OS error number, and leaves nothing behind.
+    fn save_blob(&self, hash: noted_core::Hash, typed: &Path) -> Result<(), String> {
+        let shown = typed.to_string_lossy().trim().to_owned();
+        let Some(path) = expand_path(&shown, &self.environment) else {
+            return Err(if shown.is_empty() {
+                "type the path of the copy".into()
+            } else {
+                format!("{shown}: ~ is not a home directory here")
+            });
+        };
+        if shown.ends_with('/') || path.file_name().is_none() {
+            return Err(format!("{shown} is not a file name"));
+        }
+        let source = self.verified_blob(hash).map_err(|e| e.to_string())?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut output = tempfile::NamedTempFile::new_in(parent)?;
-        copy_into(source, output.as_file_mut(), hash)?;
-        output.as_file().sync_all()?;
-        output.persist_noclobber(path)?;
+        match std::fs::metadata(parent) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(format!("the folder of {shown} is not a folder")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(format!("the folder of {shown} does not exist"));
+            }
+            Err(e) => return Err(format!("cannot save {shown}: {}", e.kind())),
+        }
+        // A symlink, also a dangling one, and a directory count as "there".
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!("{shown} exists"));
+        }
+        let cannot = |e: &io::Error| format!("cannot save {shown}: {}", e.kind());
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| cannot(&e))?;
+        copy_into(source, output.as_file_mut(), hash).map_err(|e| match e.downcast_ref() {
+            Some(io) => cannot(io),
+            None => e.to_string(),
+        })?;
+        output.as_file().sync_all().map_err(|e| cannot(&e))?;
+        output.persist_noclobber(&path).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                format!("{shown} exists")
+            } else {
+                cannot(&e.error)
+            }
+        })?;
         Ok(())
     }
 
@@ -678,9 +715,7 @@ impl Jobs for StoreJobs {
                 request,
                 result: self.preview_blob(hash).map_err(|err| err.to_string()),
             },
-            Job::SaveBlob(hash, path) => {
-                Msg::BlobSaved(self.save_blob(hash, &path).map_err(|e| e.to_string()))
-            }
+            Job::SaveBlob(hash, path) => Msg::BlobSaved(self.save_blob(hash, &path)),
             Job::AttachFile {
                 id,
                 path,

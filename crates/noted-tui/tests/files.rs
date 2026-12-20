@@ -678,6 +678,104 @@ fn s_prefills_the_cleaned_name_and_refuses_a_path_that_exists() {
     assert!(message(&scene).0);
 }
 
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn saved(worker: &mut StoreJobs, blob: Hash, typed: &str) -> Result<(), String> {
+    match run(worker, Job::SaveBlob(blob, PathBuf::from(typed))) {
+        Msg::BlobSaved(result) => result,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn s_expands_the_home_like_f_and_saves_there() {
+    let scene = scene(&[("report.pdf", PDF)], (160, 45), "");
+    let blob = blob_of(&scene, "report.pdf");
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(home.path()), Some(elsewhere.path()));
+    assert_eq!(saved(&mut worker, blob, "~/copy.pdf"), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "\"~/my copy.pdf\""), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "~/my\\ other.pdf"), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "relative.pdf"), Ok(()));
+    for name in ["copy.pdf", "my copy.pdf", "my other.pdf"] {
+        assert_eq!(
+            std::fs::read(home.path().join(name)).unwrap(),
+            PDF,
+            "{name}"
+        );
+    }
+    // A relative path is the process's, which the test gives as a directory.
+    assert_eq!(
+        std::fs::read(elsewhere.path().join("relative.pdf")).unwrap(),
+        PDF
+    );
+    assert_eq!(
+        listing(home.path()),
+        ["copy.pdf", "my copy.pdf", "my other.pdf"]
+    );
+    let mode = std::fs::metadata(home.path().join("copy.pdf"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    // No home: `~` is said in words and nothing is made.
+    let (mut homeless, _) = jobs(&scene.store, None, Some(elsewhere.path()));
+    assert_eq!(
+        saved(&mut homeless, blob, "~/x.pdf"),
+        Err("~/x.pdf: ~ is not a home directory here".into())
+    );
+    assert_eq!(listing(elsewhere.path()), ["relative.pdf"]);
+}
+
+#[test]
+fn s_refuses_in_words_and_leaves_nothing_at_the_destination() {
+    let scene = scene(&[("report.pdf", PDF)], (160, 45), "");
+    let blob = blob_of(&scene, "report.pdf");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    std::fs::write(h.join("taken.pdf"), b"keep me").unwrap();
+    std::fs::create_dir(h.join("adir")).unwrap();
+    std::os::unix::fs::symlink(h.join("taken.pdf"), h.join("link.pdf")).unwrap();
+    std::os::unix::fs::symlink(h.join("nowhere"), h.join("dangling.pdf")).unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(h), None);
+    let before = listing(h);
+    for (typed, said) in [
+        ("~/taken.pdf", "~/taken.pdf exists"),
+        ("~/adir", "~/adir exists"),
+        ("~/link.pdf", "~/link.pdf exists"),
+        ("~/dangling.pdf", "~/dangling.pdf exists"),
+        (
+            "~/no/such/folder/x.pdf",
+            "the folder of ~/no/such/folder/x.pdf does not exist",
+        ),
+        (
+            "~/taken.pdf/x.pdf",
+            "the folder of ~/taken.pdf/x.pdf is not a folder",
+        ),
+        ("~/newdir/", "~/newdir/ is not a file name"),
+        ("~/", "~/ is not a file name"),
+        ("/", "/ is not a file name"),
+    ] {
+        let said_now = saved(&mut worker, blob, typed).unwrap_err();
+        assert_eq!(said_now, said, "{typed}");
+        assert!(!said_now.contains("os error"), "{said_now}");
+        assert!(!said_now.contains(".tmp"), "{said_now}");
+        assert_eq!(listing(h), before, "{typed}");
+    }
+    assert_eq!(std::fs::read(h.join("taken.pdf")).unwrap(), b"keep me");
+    assert!(!h.join("nowhere").exists());
+}
+
 #[test]
 fn s_on_a_name_with_a_path_in_it_prefills_only_the_cleaned_name() {
     let mut scene = scene(&[], (160, 45), "");
