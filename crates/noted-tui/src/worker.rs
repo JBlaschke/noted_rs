@@ -210,18 +210,34 @@ impl std::fmt::Debug for Environment {
 /// The private directories that `OpenFile` made. They go when the last holder is dropped or
 /// when a [`CopiesGuard`] is.
 #[derive(Debug, Clone, Default)]
-struct Copies(Arc<std::sync::Mutex<Vec<tempfile::TempDir>>>);
+struct Copies(Arc<std::sync::Mutex<CopyList>>);
+
+/// The directories of the copies and whether the TUI has ended; one lock holds both, so that a
+/// job that is still queued when the guard is dropped can neither keep a directory nor start
+/// a viewer.
+#[derive(Debug, Default)]
+struct CopyList {
+    closed: bool,
+    directories: Vec<tempfile::TempDir>,
+}
+
+impl Copies {
+    fn closed(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+}
 
 /// Removes the temporary copies of `OpenFile` when the TUI exits, also while the worker
-/// thread is still alive.
+/// thread is still alive, and closes the list: a later `OpenFile` removes its own directory
+/// and starts nothing.
 #[derive(Debug)]
 pub(crate) struct CopiesGuard(Copies);
 
 impl Drop for CopiesGuard {
     fn drop(&mut self) {
-        if let Ok(mut dirs) = (self.0).0.lock() {
-            dirs.clear();
-        }
+        let mut list = (self.0).0.lock().unwrap_or_else(|e| e.into_inner());
+        list.closed = true;
+        list.directories.clear();
     }
 }
 
@@ -484,6 +500,9 @@ impl StoreJobs {
                 meta.media_type
             ));
         };
+        if self.copies.closed() {
+            return Err("the terminal UI has ended".into());
+        }
         let source = self.verified_blob(hash).map_err(|e| e.to_string())?;
         let name = copy_name(meta.file_name.as_deref(), extension);
         let directory = tempfile::Builder::new()
@@ -494,11 +513,15 @@ impl StoreJobs {
             .map_err(|e| format!("cannot protect the temporary directory: {e}"))?;
         let target = directory.path().join(&name);
         copy_verified(source, &target, hash).map_err(|e| e.to_string())?;
-        (self.environment.launcher)(VIEWER, &[target.clone().into_os_string()])
-            .map_err(|e| format!("cannot start {VIEWER}: {e}"))?;
-        if let Ok(mut copies) = self.copies.0.lock() {
-            copies.push(directory);
+        // The check and the start are under one lock with the list: once the guard has closed
+        // it, the directory goes (it is dropped here) and no viewer starts.
+        let mut copies = self.copies.0.lock().unwrap_or_else(|e| e.into_inner());
+        if copies.closed {
+            return Err("the terminal UI has ended".into());
         }
+        (self.environment.launcher)(VIEWER, &[target.into_os_string()])
+            .map_err(|e| format!("cannot start {VIEWER}: {e}"))?;
+        copies.directories.push(directory);
         Ok(format!("opened {name}"))
     }
 
@@ -781,12 +804,56 @@ mod tests {
             .tempdir()
             .unwrap();
         let path = kept.path().to_path_buf();
-        jobs.copies.0.lock().unwrap().push(kept);
+        jobs.copies.0.lock().unwrap().directories.push(kept);
         let guard = jobs.copies_guard();
         assert!(path.exists());
         drop(guard);
         assert!(!path.exists());
         drop(jobs);
+    }
+
+    #[test]
+    fn an_open_that_runs_after_the_guard_was_dropped_leaves_no_directory_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let blob = store.put_blob(b"%PDF-1.4\n%%EOF\n").unwrap();
+        let meta = noted_core::BlobMeta {
+            schema: 1,
+            sha256: blob,
+            size: 15,
+            media_type: "application/pdf".into(),
+            file_name: Some("late.pdf".into()),
+        };
+        store
+            .write(
+                &noted_core::DocPath::blob_meta(&blob),
+                &meta.to_bytes(),
+                Expect::Absent,
+                "fixture",
+            )
+            .unwrap();
+        let launched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = launched.clone();
+        let launcher: Launcher = Arc::new(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        let mut jobs = StoreJobs::with_environment(store, "fixture", None, None, launcher);
+        // The TUI ends while the open is still queued.
+        drop(jobs.copies_guard());
+        let answer = jobs.run(
+            Job::OpenFile {
+                request: 4,
+                hash: blob,
+            },
+            &mpsc::channel().0,
+        );
+        assert!(
+            matches!(&answer, Msg::BlobOpened { result: Err(_), .. }),
+            "{answer:?}"
+        );
+        assert_eq!(launched.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(jobs.copies.0.lock().unwrap().directories.is_empty());
     }
 
     #[test]
