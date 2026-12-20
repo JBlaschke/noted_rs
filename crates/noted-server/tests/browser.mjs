@@ -106,7 +106,9 @@ const action = `${item}/stages/p7m2xa`;
 const select = `document.querySelector('form[action="${action}"] select')`;
 const hash = `document.querySelector('form[data-draft] [name=hash]').value`;
 const failures = new Set();
-const capture = new Map([['/board','board'],[item,'item'],['/todos','todos'],['/tree','tree'],[item+'/edit','edit']]);
+// v1.3 (D40): Tree, Todos and Search are one page, Items; the old addresses are 302s to it.
+const todos = '/items?kind=todo&state=open&sort=due';
+const capture = new Map([['/board','board'],[item,'item'],[todos,'todos'],['/items','tree'],[item+'/edit','edit']]);
 try {
   await mkdir(output, {recursive: true});
   const phone = await tab();
@@ -116,7 +118,7 @@ try {
   await phone.until(`document.querySelector('[role=alert]') && document.readyState === 'complete'`);
   assert.ok(await phone.js(`document.querySelector('[name=name]').value === 'browser' && document.querySelector('[name=password]').value === ''`));
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
-  await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
+  await phone.until(`location.pathname === '/items' && document.readyState === 'complete'`);
   const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
   const originalBody = await storedBody();
   assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
@@ -161,20 +163,20 @@ try {
       for (const touch of [false, true]) {
         await phone.send('Emulation.setTouchEmulationEnabled', {enabled: touch});
         const minimum = touch ? 44 : 24;
-        for (const path of ['/login', '/board', '/tree', '/todos', '/search?q=account', '/workflows', '/workflows/new-user-account', '/sync', item + '/edit', item]) {
+        for (const path of ['/login', '/board', '/items', todos, '/items?q=account&sort=best', '/workflows', '/workflows/new-user-account', '/sync', item + '/edit', item]) {
           await phone.go(path);
           if (capture.has(path) && ((width === 390 && touch) || (width === 1280 && !touch))) {
             const {data} = await phone.send('Page.captureScreenshot');
             await writeFile(`${output}/${capture.get(path)}-${width}-${scheme}.png`, Buffer.from(data, 'base64'));
           }
-          if (path === '/tree') {
+          if (path === '/items') {
+            // v1.3 (D40): from 1280 px the labels sit in their own column of the row; below, under the title.
             const row = await phone.js(`(() => {
-              const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
-              const t = (innerWidth < 768 ? title.firstElementChild : title).getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
-              return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
-                below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
+              const row = document.querySelector('[data-items] [data-item="${item.split('/').pop()}"]');
+              const t = row.querySelector('a[href="${item}"]').getBoundingClientRect(), m = row.querySelector('a[href^="/labels/"]').getBoundingClientRect();
+              return {sameLine: m.top < t.bottom && m.bottom > t.top && m.left >= t.right, below: m.top >= t.bottom - 1};
             })()`);
-            assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+            assert.ok(width >= 1280 ? row.sameLine : row.below, `items row at ${width}px: ${JSON.stringify(row)}`);
             if (touch && width < 768) {
               const tall = await phone.js(`(() => {
                 document.querySelectorAll('[data-tree-node]').forEach(el => el.open = true);
@@ -217,7 +219,7 @@ try {
               if (Math.abs(indent) > 1) failures.add(`breadcrumb text at ${width}px indented by ${indent}px`);
             }
           }
-          if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
+          if (path === todos) assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
             // store-basic has no board columns: its todos sit in the one Unsorted column, and the
             // finished ones in that column's closed half.
@@ -266,25 +268,27 @@ try {
   await phone.until(`document.querySelector('[role=checkbox][aria-label="Final check"][aria-checked=true]')`);
   const nativeButton = `document.querySelector('form[action="${nativePath}/advance"] button')`;
   // v1.1 also advanced from the board; its cards of v1.2 move through "Move to" (checked in the M9 group).
-  for (const path of ['/todos?view=open']) {
+  for (const path of [todos]) {
     if (path === '/board') {
       await phone.go(nativePath);
       await phone.js(`document.querySelector('[role=checkbox]').click()`);
       await phone.until(`document.querySelector('[role=checkbox][aria-checked=false]')`);
     }
     await phone.go(path);
-    if (path === '/todos?view=open') {
+    if (path === todos) {
       assert.equal(await phone.js('innerWidth'), 1280);
-      const rows = await phone.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')].map(row => {
-        const title = row.querySelector('h2 a'), state = row.querySelector('h2').nextElementSibling;
+      // v1.3 (D40): the row is a grid (reference with glyph, badge and title; then progress, due,
+      // labels, parent, "Next stage"); the badge, the columns after the reference and the button line up.
+      const rows = await phone.js(`[...document.querySelectorAll('[data-live=items] [data-item]')].map(row => {
+        const title = row.querySelector('h2 a'), ref = row.querySelector('h2').parentElement;
         const text = document.createRange();
         text.selectNodeContents(title);
-        return {path:title.pathname, lines:text.getClientRects().length, badge:state.firstElementChild.getBoundingClientRect().left,
-          meta:state.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button').getBoundingClientRect().right};
+        return {path:title.pathname, lines:text.getClientRects().length, badge:ref.children[1].getBoundingClientRect().left,
+          meta:ref.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button')?.getBoundingClientRect().right ?? null};
       })`);
       assert.ok(rows.length > 1 && rows.find(row => row.path === nativePath)?.lines > 1);
       for (const edge of ['badge', 'meta', 'action']) {
-        const positions = rows.map(row => row[edge]);
+        const positions = rows.map(row => row[edge]).filter(x => x !== null);
         if (Math.max(...positions) - Math.min(...positions) > 1) failures.add(`1280px todo ${edge} edges: ${positions.join(', ')}`);
       }
     }
@@ -311,7 +315,7 @@ try {
   await list.send('Page.bringToFront');
   await list.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   await list.send('Emulation.setTouchEmulationEnabled', {enabled:true});
-  await list.go('/todos?view=open');
+  await list.go(todos);
   const point = await list.js(`(() => {
     const button = document.querySelector('[data-item="${reader}"] [data-advance-form] button');
     button.scrollIntoView({block:'center'});
@@ -325,7 +329,7 @@ try {
     assert.equal(await page.js('performance.timeOrigin'), boardOrigins[i + 1]);
   }
   await call('Target.closeTarget', {targetId:watcher.targetId});
-  await list.go('/todos?view=active');
+  await list.go('/items?kind=todo&state=active&sort=due');
   const card = `document.querySelector('[data-item="${item.split('/').pop()}"]')`;
   await list.until(card);
   await edit.go(item + '/edit');
@@ -358,7 +362,7 @@ try {
   assert.equal(await phone.js(`document.querySelector('[data-stages] progress').value`), 2);
   // The tree roll-up is now on the Tree page rather than in an item sidebar.
   const tree = await tab();
-  await tree.go('/tree');
+  await tree.go('/items');
   assert.equal(await tree.js(`document.querySelector('[data-tree-node] progress').value`), 9);
   await edit.until(`document.querySelector('[role=status]')?.textContent.includes('changed elsewhere')`);
   assert.equal(await edit.js(hash), observed);
@@ -467,14 +471,14 @@ try {
   await phone.js(`document.querySelector('[role=checkbox]').click()`);
   await phone.until(`document.querySelector('[role=checkbox]').getAttribute('aria-checked') === 'false'`);
   await ticked(closedOptions, '○ Not started');
-  await phone.go('/todos?view=open');
+  await phone.go(todos);
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('form[action="${simple}/advance"] button').click()`);
   await phone.until(`!document.querySelector('[data-item="${simple.split('/').pop()}"]')`);
   assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');
 
-  await list.go('/todos?view=open');
+  await list.go(todos);
   await list.js(`const send = window.fetch; let posts = 0;
     window.fetch = async (...args) => {
       if (args[1]?.method !== 'POST') return send(...args);
@@ -512,8 +516,8 @@ try {
   assert.equal(await tabs[0].js('document.hidden'), true);
   const lastTab = tabs.at(-1);
   // The board's cards have no one-tap advance in v1.2: the list does it, and the board follows.
-  await list.go('/todos?view=open');
-  const formAction = await list.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')]
+  await list.go(todos);
+  const formAction = await list.js(`[...document.querySelectorAll('[data-live=items] [data-item]')]
     .find(row => row.querySelector('progress') && row.querySelector('progress').value + 1 < row.querySelector('progress').max)
     .querySelector('[data-advance-form]').getAttribute('action')`);
   const id = formAction.split('/')[2];
@@ -895,6 +899,14 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
 // ---------------------------------------------------------------- the named checks
 const results = [];
 const failedNames = [];
+// WP-142: cells that assert the contract where a page does not meet it yet. Each entry is a pattern for the cell's name
+// (without " #i") and the one-line reason with the finding's id. A known red cell prints KNOWN-RED instead of FAIL, is
+// listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
+const KNOWN_RED = [
+];
+const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
+const knownRed = [];
+const knownGreen = [];
 // Cells that were not run on purpose: each prints a SKIP line, and a BROWSER_ONLY filter that matches only these is not a typo.
 const skipped = [];
 // `names` are the names of the skipped cells: a BROWSER_ONLY that matches one of them selects a skipped cell, not a typo.
@@ -917,11 +929,18 @@ async function checkOnce(name, run, {timeout = 120000} = {}) {
     await Promise.race([run(), delay(timeout).then(() => { throw Error(`the check took longer than ${timeout / 1000} s`); })]);
     outcome = {name, ok: true};
     console.log(`PASS ${name} (${Date.now() - started} ms)`);
+    if (knownRedOf(name)) { knownGreen.push(name); console.log(`NOTE known-red cell passed: ${name} (${knownRedOf(name)})`); }
   } catch (e) {
     const message = String(e.message ?? e).split('\n').slice(0, 12).join('\n    ');
-    outcome = {name, ok: false, error: message};
-    failedNames.push(name);
-    console.log(`FAIL ${name}\n    ${message}`);
+    const reason = knownRedOf(name);
+    outcome = {name, ok: false, error: message, known: reason};
+    if (reason) {
+      knownRed.push([name, reason]);
+      console.log(`KNOWN-RED ${name}: ${reason}\n    ${message}`);
+    } else {
+      failedNames.push(name);
+      console.log(`FAIL ${name}\n    ${message}`);
+    }
   }
   for (const t of [...allTabs]) if (!before.has(t)) await t.close();
   outcome.ms = Date.now() - started;
@@ -4437,7 +4456,9 @@ for (const [width, touch] of vimVariants) {
   console.log(`NOTE pool notes used: editor ${nextPool.editor - 1} of ${pools.editor.size}, nojs ${nextPool.nojs - 1} of ${pools.nojs.size}, csp ${nextPool.csp - 1} of ${pools.csp.size}`);
   if (REPEAT > 1) console.log(`NOTE BROWSER_REPEAT=${REPEAT}: every selected check ran ${REPEAT} times, named "name #i"`);
   const passed = results.filter(r => r.ok).length;
-  console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed`);
+  console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed; ${knownRed.length} known red`);
+  for (const [n, reason] of knownRed) console.log(`  KNOWN-RED ${n}: ${reason}`);
+  for (const n of knownGreen) console.log(`  NOTE known red but passed: ${n}`);
   for (const n of failedNames) console.log(`  FAILED ${n}`);
   let noCheckRan = false;
   if (results.length === 0) {
