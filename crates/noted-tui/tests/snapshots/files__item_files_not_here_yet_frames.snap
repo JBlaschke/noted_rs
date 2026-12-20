@@ -46,7 +46,7 @@ described 160x45
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 
@@ -94,7 +94,7 @@ no description 160x45
 
 
 
- f attach · r title · d remove · : commands · ? help
+ f attach · a add link · r title · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 
@@ -137,7 +137,7 @@ described 120x40
 
 
 
- f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ f attach · a add link · r title · O open · s save · o show · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 
@@ -180,5 +180,5 @@ no description 120x40
 
 
 
- f attach · r title · d remove · : commands · ? help
+ f attach · a add link · r title · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace

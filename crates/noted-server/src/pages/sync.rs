@@ -129,6 +129,8 @@ fn render(
         },
         html! {
             @if let Some(message) = message { p.errors role="alert" { (message) } }
+            div.sync-columns {
+            div.sync-status {
             dl.sync-overview {
                 div.card {
                     dt.page-muted { "Remote" }
@@ -156,6 +158,8 @@ fn render(
                     ul { @for path in pending { li { code { (path) } } } }
                 }
             }
+            }
+            div.sync-conflicts {
             section.card.sync-detail {
                 h2 { "Parked conflicts (" (status.parked.len()) ")" }
                 @if status.parked.is_empty() { p.page-muted { "No parked conflicts" } }
@@ -167,16 +171,20 @@ fn render(
                                 code { (conflict.path) } " · " (layout::timestamp(conflict.at))
                                 form method="post" action=(format!("/sync/conflicts/{}", conflict.id)) {
                                     (layout::csrf_field(user))
-                                    button.btn.secondary type="submit" name="action" value="restore" { "Restore locally" }
-                                    details data-protect-open { summary { "Drop" }
-                                        p { "Discard this parked version?" }
-                                        button.btn.danger type="submit" name="action" value="drop" { "Confirm: Drop" }
-                                    }
+                                    (layout::button_row(vec![
+                                        html! { button.btn.secondary type="submit" name="action" value="restore" { "Restore locally" } },
+                                        html! { details data-protect-open { summary { "Drop" }
+                                            p { "Discard this parked version?" }
+                                            button.btn.danger type="submit" name="action" value="drop" { "Confirm: Drop" }
+                                        } },
+                                    ]))
                                 }
                             }
                         }
                     }
                 }
+            }
+            }
             }
         },
     )

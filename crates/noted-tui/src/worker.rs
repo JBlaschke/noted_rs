@@ -210,18 +210,34 @@ impl std::fmt::Debug for Environment {
 /// The private directories that `OpenFile` made. They go when the last holder is dropped or
 /// when a [`CopiesGuard`] is.
 #[derive(Debug, Clone, Default)]
-struct Copies(Arc<std::sync::Mutex<Vec<tempfile::TempDir>>>);
+struct Copies(Arc<std::sync::Mutex<CopyList>>);
+
+/// The directories of the copies and whether the TUI has ended; one lock holds both, so that a
+/// job that is still queued when the guard is dropped can neither keep a directory nor start
+/// a viewer.
+#[derive(Debug, Default)]
+struct CopyList {
+    closed: bool,
+    directories: Vec<tempfile::TempDir>,
+}
+
+impl Copies {
+    fn closed(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+}
 
 /// Removes the temporary copies of `OpenFile` when the TUI exits, also while the worker
-/// thread is still alive.
+/// thread is still alive, and closes the list: a later `OpenFile` removes its own directory
+/// and starts nothing.
 #[derive(Debug)]
 pub(crate) struct CopiesGuard(Copies);
 
 impl Drop for CopiesGuard {
     fn drop(&mut self) {
-        if let Ok(mut dirs) = (self.0).0.lock() {
-            dirs.clear();
-        }
+        let mut list = (self.0).0.lock().unwrap_or_else(|e| e.into_inner());
+        list.closed = true;
+        list.directories.clear();
     }
 }
 
@@ -249,7 +265,7 @@ const VIEWER: &str = if cfg!(target_os = "macos") {
 /// The extension that belongs to a stored type that `OpenFile` acts on: the first one that
 /// the table of `DESIGN.md` §4.6 lists, `None` for any other type (the table without
 /// `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`).
-pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
+pub(crate) fn viewer_extension(media_type: &str) -> Option<&'static str> {
     Some(match media_type.to_ascii_lowercase().as_str() {
         "application/pdf" => "pdf",
         "image/png" => "png",
@@ -276,16 +292,17 @@ pub fn viewer_extension(media_type: &str) -> Option<&'static str> {
     })
 }
 
-/// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name and the
-/// extension of the type, never the stored extension.
-pub fn copy_name(stored: Option<&str>, extension: &str) -> String {
+/// The name of the copy that `OpenFile` makes: the cleaned stem of the stored name with every
+/// `.` of it replaced by `_`, and the extension of the type: the copy has exactly one
+/// extension, so that no opener sees an inner one (`x.command.gz` is `x_command.gz`).
+pub(crate) fn copy_name(stored: Option<&str>, extension: &str) -> String {
     let cleaned = noted_core::ops::clean_file_name(stored.unwrap_or(""));
     let stem = match cleaned.rsplit_once('.') {
         Some((stem, _)) => stem,
         None => &cleaned,
     };
-    let stem = stem.trim_matches([' ', '.']);
-    let stem = if stem.is_empty() { "file" } else { stem };
+    let stem = stem.trim_matches([' ', '.']).replace('.', "_");
+    let stem = if stem.is_empty() { "file" } else { &stem };
     format!("{stem}.{extension}")
 }
 
@@ -483,6 +500,9 @@ impl StoreJobs {
                 meta.media_type
             ));
         };
+        if self.copies.closed() {
+            return Err("the terminal UI has ended".into());
+        }
         let source = self.verified_blob(hash).map_err(|e| e.to_string())?;
         let name = copy_name(meta.file_name.as_deref(), extension);
         let directory = tempfile::Builder::new()
@@ -493,11 +513,15 @@ impl StoreJobs {
             .map_err(|e| format!("cannot protect the temporary directory: {e}"))?;
         let target = directory.path().join(&name);
         copy_verified(source, &target, hash).map_err(|e| e.to_string())?;
-        (self.environment.launcher)(VIEWER, &[target.clone().into_os_string()])
-            .map_err(|e| format!("cannot start {VIEWER}: {e}"))?;
-        if let Ok(mut copies) = self.copies.0.lock() {
-            copies.push(directory);
+        // The check and the start are under one lock with the list: once the guard has closed
+        // it, the directory goes (it is dropped here) and no viewer starts.
+        let mut copies = self.copies.0.lock().unwrap_or_else(|e| e.into_inner());
+        if copies.closed {
+            return Err("the terminal UI has ended".into());
         }
+        (self.environment.launcher)(VIEWER, &[target.into_os_string()])
+            .map_err(|e| format!("cannot start {VIEWER}: {e}"))?;
+        copies.directories.push(directory);
         Ok(format!("opened {name}"))
     }
 
@@ -576,16 +600,53 @@ impl StoreJobs {
         Ok(text)
     }
 
-    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<()> {
-        let source = self.verified_blob(hash)?;
+    /// Saves a copy of the blob as a new file at the typed path, which is read like the path of
+    /// `f` (`~`, quotes, `\ `). The copy is made beside its destination and moved there only if
+    /// nothing is there; every refusal is said by the typed text, without a temporary path or
+    /// an OS error number, and leaves nothing behind.
+    fn save_blob(&self, hash: noted_core::Hash, typed: &Path) -> Result<(), String> {
+        let shown = typed.to_string_lossy().trim().to_owned();
+        let Some(path) = expand_path(&shown, &self.environment) else {
+            return Err(if shown.is_empty() {
+                "type the path of the copy".into()
+            } else {
+                format!("{shown}: ~ is not a home directory here")
+            });
+        };
+        if shown.ends_with('/') || path.file_name().is_none() {
+            return Err(format!("{shown} is not a file name"));
+        }
+        let source = self.verified_blob(hash).map_err(|e| e.to_string())?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut output = tempfile::NamedTempFile::new_in(parent)?;
-        copy_into(source, output.as_file_mut(), hash)?;
-        output.as_file().sync_all()?;
-        output.persist_noclobber(path)?;
+        match std::fs::metadata(parent) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(format!("the folder of {shown} is not a folder")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(format!("the folder of {shown} does not exist"));
+            }
+            Err(e) => return Err(format!("cannot save {shown}: {}", e.kind())),
+        }
+        // A symlink, also a dangling one, and a directory count as "there".
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!("{shown} exists"));
+        }
+        let cannot = |e: &io::Error| format!("cannot save {shown}: {}", e.kind());
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| cannot(&e))?;
+        copy_into(source, output.as_file_mut(), hash).map_err(|e| match e.downcast_ref() {
+            Some(io) => cannot(io),
+            None => e.to_string(),
+        })?;
+        output.as_file().sync_all().map_err(|e| cannot(&e))?;
+        output.persist_noclobber(&path).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                format!("{shown} exists")
+            } else {
+                cannot(&e.error)
+            }
+        })?;
         Ok(())
     }
 
@@ -654,9 +715,7 @@ impl Jobs for StoreJobs {
                 request,
                 result: self.preview_blob(hash).map_err(|err| err.to_string()),
             },
-            Job::SaveBlob(hash, path) => {
-                Msg::BlobSaved(self.save_blob(hash, &path).map_err(|e| e.to_string()))
-            }
+            Job::SaveBlob(hash, path) => Msg::BlobSaved(self.save_blob(hash, &path)),
             Job::AttachFile {
                 id,
                 path,
@@ -780,12 +839,56 @@ mod tests {
             .tempdir()
             .unwrap();
         let path = kept.path().to_path_buf();
-        jobs.copies.0.lock().unwrap().push(kept);
+        jobs.copies.0.lock().unwrap().directories.push(kept);
         let guard = jobs.copies_guard();
         assert!(path.exists());
         drop(guard);
         assert!(!path.exists());
         drop(jobs);
+    }
+
+    #[test]
+    fn an_open_that_runs_after_the_guard_was_dropped_leaves_no_directory_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let blob = store.put_blob(b"%PDF-1.4\n%%EOF\n").unwrap();
+        let meta = noted_core::BlobMeta {
+            schema: 1,
+            sha256: blob,
+            size: 15,
+            media_type: "application/pdf".into(),
+            file_name: Some("late.pdf".into()),
+        };
+        store
+            .write(
+                &noted_core::DocPath::blob_meta(&blob),
+                &meta.to_bytes(),
+                Expect::Absent,
+                "fixture",
+            )
+            .unwrap();
+        let launched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = launched.clone();
+        let launcher: Launcher = Arc::new(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        let mut jobs = StoreJobs::with_environment(store, "fixture", None, None, launcher);
+        // The TUI ends while the open is still queued.
+        drop(jobs.copies_guard());
+        let answer = jobs.run(
+            Job::OpenFile {
+                request: 4,
+                hash: blob,
+            },
+            &mpsc::channel().0,
+        );
+        assert!(
+            matches!(&answer, Msg::BlobOpened { result: Err(_), .. }),
+            "{answer:?}"
+        );
+        assert_eq!(launched.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(jobs.copies.0.lock().unwrap().directories.is_empty());
     }
 
     #[test]

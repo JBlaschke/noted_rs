@@ -152,6 +152,10 @@ pub struct ItemState {
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
     rejected: Vec<Draft>,
+    /// The path and title of the last `f` that was answered "changed meanwhile", with its item;
+    /// the next `f` on that item starts from them. Forgotten after an attach that worked and
+    /// when the view opens another item.
+    kept_file: Option<(ItemId, String, String)>,
     loading: bool,
 }
 
@@ -235,10 +239,12 @@ impl ItemState {
             if self.file().is_some() {
                 return &[
                     (Action::AttachFile, "attach"),
+                    (Action::AddStage, "add link"),
                     (Action::Rename, "title"),
                     (Action::OpenFile, "open"),
                     (Action::SetStatus, "save"),
                     (Action::OpenLink, "show"),
+                    (Action::Edit, "note"),
                     (Action::Delete, "remove"),
                     (Action::NextTab, "region"),
                 ];
@@ -309,6 +315,7 @@ impl ItemState {
             pending: self.pending.take(),
             submitted: std::mem::take(&mut self.submitted),
             rejected: std::mem::take(&mut self.rejected),
+            kept_file: self.kept_file.take().filter(|(id, ..)| *id == location.id),
             ..Self::default()
         };
         Effect::LoadItem(location.id)
@@ -416,6 +423,7 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 pending: state.item.pending.take(),
                 submitted: std::mem::take(&mut state.item.submitted),
                 rejected: std::mem::take(&mut state.item.rejected),
+                kept_file: state.item.kept_file.take().filter(|(kept, ..)| kept == id),
                 ..Default::default()
             }
         }
@@ -539,6 +547,13 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 Answer::Text(text),
             ) => {
                 let title = text.trim().to_owned();
+                if title.is_empty() {
+                    state.shared.message = Some(Message::error("a file needs a title"));
+                    state.prompt =
+                        Some(Prompt::line(OWNER, "file_title_edit", FILE_TITLE_LABEL, ""));
+                    state.item.pending = Some(Pending::FileTitle(id, hash, resource, old));
+                    return Some(vec![]);
+                }
                 if title == old {
                     state.shared.message = Some(Message::info("nothing changed"));
                     return Some(vec![]);
@@ -548,7 +563,7 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     resource: resource.clone(),
                     patch: ResourcePatch {
                         url: None,
-                        title: Some(Some(title.clone()).filter(|t| !t.is_empty())),
+                        title: Some(Some(title.clone())),
                     },
                     expect: Expect::Hash(hash),
                 };
@@ -671,9 +686,17 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 return resource_op.then(|| resource_done(state, done)).flatten();
             };
             let (_, draft) = state.item.submitted.remove(i);
-            // A stale attach has stored the file: `f` again starts from the reloaded item.
+            // A stale attach has stored the file: `f` again starts from the reloaded item, with
+            // the path and the title that were typed.
             let stale_file = matches!(done.request, OpRequest::AttachFile { .. })
                 && done.result.as_ref().is_err_and(|e| e.stale);
+            if let Pending::File(file) = &draft.pending {
+                if stale_file {
+                    state.item.kept_file = Some((file.item, file.path.clone(), file.title.clone()));
+                } else if done.result.is_ok() {
+                    state.item.kept_file = None;
+                }
+            }
             if done.result.is_err() && !stale_file {
                 state.item.rejected.push(draft);
             }
@@ -714,7 +737,7 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
     }
 }
 
-const FILE_TITLE_LABEL: &str = "file title (empty: none)";
+const FILE_TITLE_LABEL: &str = "file title";
 
 fn file_path_prompt(file: &FilePrompt) -> Prompt {
     Prompt::line(
@@ -940,11 +963,15 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             item.pending = Some(Pending::Link(link));
         }
         Action::AttachFile if item.on_resources() => {
+            let (path, title) = match item.kept_file.take() {
+                Some((kept, path, title)) if kept == id => (path, title),
+                _ => Default::default(),
+            };
             let file = FilePrompt {
                 item: id,
                 hash: detail.hash,
-                path: String::new(),
-                title: String::new(),
+                path,
+                title,
             };
             state.prompt = Some(file_path_prompt(&file));
             item.pending = Some(Pending::File(file));
@@ -1624,7 +1651,9 @@ fn rows(
     for id in index.backlinks(&item.id) {
         push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
+    // `theme.row` puts the two-cell mark before every line, so a row has two cells less.
     let side_width = usize::from(side);
+    let row_width = side_width.saturating_sub(2);
     if item.resources.is_empty() {
         let mut first = Some(Target::EmptyResources);
         for line in crate::theme::wrap(
@@ -1644,10 +1673,10 @@ fn rows(
             Some(_) => "archive unavailable locally",
         };
         let line = if let Some(blob) = resource.file {
-            file_row(state, detail, resource, blob, side_width)
+            file_row(state, detail, resource, blob, row_width)
         } else {
             let label = resource.title.as_deref().unwrap_or(&resource.url);
-            Line::from(theme.truncate(&format!("[{archive}] {label}"), side_width))
+            Line::from(theme.truncate(&format!("[{archive}] {label}"), row_width))
         };
         push(
             "Resources",
@@ -1687,7 +1716,9 @@ fn rows(
 }
 
 /// The row of a file resource: `file  TITLE  PDF 1.2 MB`, the type and size when the
-/// description is there and "not here yet" when the bytes are not.
+/// description is there and "not here yet" when the bytes are not. `width` is what is left
+/// after the mark. The title is cut first, with a mark; the type and size stay while the
+/// title keeps four cells, and below that the whole row is cut.
 fn file_row(
     state: &State,
     detail: &ItemDetail,

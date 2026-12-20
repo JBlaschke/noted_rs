@@ -748,19 +748,38 @@ fn note_page(
         tab: Some(Tab::Items),
         store: dashboard,
     };
-    let body = html! { section.card.item-editor {
-        @if let Some((_,reason)) = issue { p.errors role="alert" { (reason) } }
-        @if let (Some(todo),Some(s)) = (todo,stage) { h2 { (&s.name) } (layout::stage_badge(s.status)) p { (needs_line(todo,&graph::effective_needs(todo,sid))) } }
-        @else if current.is_none() { p { "The current item is unavailable" } }
-        @else { p { "This stage no longer exists" } }
-        form.item-editor method="post" action={"/items/" (id) "/stages"} data-draft data-unsaved[draft.is_some()] {
-            @if let Some((_,hash)) = current { (layout::version_fields(user,*hash)) } @else { (layout::csrf_field(user)) }
+    let unsaved = draft.is_some();
+    let item_title = current.map(|(item, _)| item.title.as_str());
+    let body = html! {
+        @if let Some((_, reason)) = issue { p.errors role="alert" { (reason) } }
+        @if status == StatusCode::CONFLICT && stage.is_some() {
+            section.card { h2 { "Current text" } pre.stage-current-text { "\n" (if note.contains('\0') { layout::escape_nuls(note) } else { note.to_owned() }) } }
+        }
+        form.item-editor.editor-page.card method="post" action={"/items/" (id) "/stages"} data-draft data-unsaved[unsaved] {
+            @if let Some((_, hash)) = current { (layout::version_fields(user, *hash)) } @else { (layout::csrf_field(user)) }
             input type="hidden" name="action" value="note"; input type="hidden" name="stage" value=(sid);
             @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
-            (layout::editor_field(&layout::EditorField {name:"text",value:&value,label:"Stage text",preview:true,item:Some(&id),rows:8}))
-            div.editor-buttons { button disabled[stage.is_none()] { "Save" } a.btn.secondary data-cancel href=(stage_url(&id,sid)) { "Cancel" } }
+            div.editor-bar {
+                div.editor-title {
+                    nav.breadcrumb aria-label="Breadcrumb" { a href="/items" { "Items" }
+                        @if let Some(title) = item_title { " " span aria-hidden="true" { "/" } " " a href={"/items/" (id)} { (title) } }
+                        @if let Some(s) = stage { " " span aria-hidden="true" { "/" } " " span aria-current="page" { (&s.name) } }
+                    }
+                    @if let (Some(todo), Some(s)) = (todo, stage) { (layout::stage_badge(s.status)) span.page-muted { (needs_line(todo, &graph::effective_needs(todo, sid))) } }
+                    @else if current.is_none() { span.page-muted { "The current item is unavailable" } }
+                    @else { span.page-muted { "This stage no longer exists" } }
+                }
+                span.editor-unsaved role="status" hidden[!unsaved] { "● unsaved" }
+                div role="group" aria-label="Editor settings" {}
+                (layout::button_row(vec![
+                    html! { button disabled[stage.is_none()] { "Save" } },
+                    html! { a.btn.secondary data-cancel href=(stage_url(&id, sid)) { "Cancel" } },
+                ]))
+            }
+            div.editor-grid {
+                (layout::editor_field(&layout::EditorField { name: "text", value: &value, label: "Stage text", preview: true, item: Some(&id), rows: 8 }))
+            }
         }
-        @if status == StatusCode::CONFLICT && stage.is_some() { h2 { "Current text" } pre.stage-current-text { "\n" (if note.contains('\0') {layout::escape_nuls(note)} else {note.to_owned()}) } }
-    } };
+    };
     (status, layout::page(&frame, body)).into_response()
 }

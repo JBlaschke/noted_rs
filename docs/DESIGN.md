@@ -3350,7 +3350,10 @@ impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(tex
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
 pub struct ItemLoaded { pub id: ItemId, pub result: Result<ItemDetail, String> }
-pub struct ItemDetail { pub item: Item, pub hash: Hash, pub local_blobs: Vec<Hash> }
+pub struct ItemDetail { pub item: Item, pub hash: Hash, pub local_blobs: Vec<Hash>, pub files: Vec<FileState> }
+pub struct FileState { pub blob: Hash, pub description: Option<(String, u64)>, pub file_name: Option<String>, pub here: bool }
+                      // what the store holds of one file resource, read with the item, so that `update` and
+                      // `offers` decide on the stored type and size without touching the file system
 pub struct ObservedIndex(pub Arc<Index>); // pointer equality; retained when opening a tree prompt
 pub enum OpRequest {                      // one variant per function of ops that the TUI uses (D20)
     Create(ObservedIndex, NewItem),
@@ -3434,7 +3437,11 @@ pub trait Jobs: Send + 'static {          // tests pass a fake
     fn run(&mut self, job: Job, progress: &std::sync::mpsc::Sender<Msg>) -> Msg;
 }
 pub struct StoreJobs { /* store, actor */ }
-impl StoreJobs { pub fn new(store: Store, actor: &str) -> StoreJobs; }
+impl StoreJobs { pub fn new(store: Store, actor: &str) -> StoreJobs;
+  // `with_environment(store, actor, home, directory, launcher)` gives the home directory, the process directory
+  // and the `Launcher` (`Arc<dyn Fn(&str, &[OsString]) -> io::Result<()>>`) as data, for a test that must not
+  // start a viewer; `new` reads them from the process and its launcher starts `open` or `xdg-open`
+}
 impl Jobs for StoreJobs { /* … */ }
 pub struct Worker { /* private */ }       // not Clone; the thread ends when it is dropped
 impl Worker {
@@ -4189,7 +4196,7 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   the same blob. A file that is missing, a directory, empty or over 64 MiB exits 1 with the
   message of the op. `unlink REF RESOURCE` runs `ops::remove_resource` for the id that `show`
   prints (no prefix matching) and, for a file, adds "the file stays in the store". `show`
-  lists a file resource as `ID file TITLE TYPE SIZE` and, with `--json`, as an object with
+  lists a link as `ID link TITLE URL`, a file resource as `ID file TITLE TYPE SIZE` and, with `--json`, as an object with
   `file` (the hash), `media_type`, `size` and no `url`; `ls --json` is unchanged. `link`
   refuses nothing new; `archive` skips file resources. Both new commands are one line of
   `cli.rs` and one function of `cmd/items.rs`, and are not in the TUI or web (they are
@@ -5451,8 +5458,8 @@ this paragraph, and not the table "Keys (v1.3)", lists them:
 | `e` | edit the note, as in v1.2 | `OpRequest::SetResourceNote` |
 | `d` | delete the selected resource, asks first (`y` only, as every confirmation): "remove link TITLE?"; for a file "remove file TITLE? The file stays in the store." | `OpRequest::RemoveResource` |
 | `o` | a link: the address in the system browser, as today. A file whose type is `text/*`, `application/json` or `application/xml`: the verified text preview that archives have, with `s` to save. Any other type: the message "PDF, 1.2 MB: O opens it, s saves a copy" for a type that `O` acts on, and "TYPE, SIZE: s saves a copy" for one that it does not | `Effect::OpenUrl`, `Effect::OpenBlob` |
-| `O` | a file whose stored type is one of the safe list of §5.6 (§4.6's table without `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`): open it with the system viewer through a copy in a private temporary directory, named by the cleaned stem and the extension that belongs to the type (`Effect::OpenFile`, "Resources in the TUI" in §5.6); the copy goes when the TUI exits. For any other type `O` is **not offered** (`offers` is false) and its key says "`s` saves a copy" | `Job::OpenFile` |
-| `s` | a file: save a copy; the prompt is prefilled with `./NAME`; an existing path is refused, never overwritten | `Job::SaveBlob`, as the preview's `s` |
+| `O` | a file whose stored type is one of the safe list of §5.6 (§4.6's table without `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`): open it with the system viewer through a copy in a private temporary directory, named by the cleaned stem (its dots become `_`) and the one extension that belongs to the type (`Effect::OpenFile`, "Resources in the TUI" in §5.6); the copy goes when the TUI exits, and a copy made after the TUI has ended is removed at once and starts nothing. For any other type `O` is **not offered** (`offers` is false) and its key says "`s` saves a copy" | `Job::OpenFile` |
+| `s` | a file: save a copy; the prompt is prefilled with `./NAME` and, as `f`, expands a leading `~`; an existing path is refused, never overwritten | `Job::SaveBlob`, as the preview's `s` |
 | `x` | archive the selected link, as in v1.2; `offers` is false on a file | `Job::Archive` |
 
 Rules. A prompt is one line, `Esc` cancels, and nothing is written before the last answer. The

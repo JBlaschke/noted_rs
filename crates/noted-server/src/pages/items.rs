@@ -435,6 +435,26 @@ fn tree_list(ctx: &Rows<'_>, rows: &[&ItemRow], found: bool) -> Html {
     Html::from_already_escaped(out)
 }
 
+/// The flat list of `rows` for another page (`/labels/NAME`): the same rows as `GET /items`
+/// draws, whose "Next stage" forms return to `next`.
+pub(crate) fn flat_rows(
+    index: &Index,
+    user: &SignedIn,
+    config: &StoreConfig,
+    next: &str,
+    today: jiff::civil::Date,
+    rows: &[&ItemRow],
+) -> Html {
+    let ctx = Rows {
+        index,
+        user,
+        config,
+        next,
+        today,
+    };
+    flat_list(&ctx, rows)
+}
+
 /// Any other sort: one list, each row with its parent's title and a "Next stage" form.
 fn flat_list(ctx: &Rows<'_>, rows: &[&ItemRow]) -> Html {
     html! { ol.items-flat { @for row in rows { li { (item_row(ctx, row, true)) } } } }

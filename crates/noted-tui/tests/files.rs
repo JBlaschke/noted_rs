@@ -343,7 +343,7 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
         "fixture",
     )
     .unwrap();
-    let effects = keys(&mut scene, "\n");
+    let effects = keys(&mut scene, "The plan\n");
     let [Effect::Job(job @ Job::AttachFile { .. })] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -367,12 +367,26 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
     assert!(!text(&scene).contains("path of the file"));
 
     let hash = hash_of(&scene);
-    let effects = keys(&mut scene, "f~/plan.txt\n\n");
+    // The next `f` starts from what was typed: the path, then the title.
+    assert!(keys(&mut scene, "f").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(frame.contains("› ~/plan.txt"), "{frame}");
+    assert!(keys(&mut scene, "\n").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("file title"), "{frame}");
+    assert!(frame.contains("› The plan"), "{frame}");
+    let effects = keys(&mut scene, "\n");
     let [Effect::Job(retry @ Job::AttachFile { .. })] = effects.as_slice() else {
         panic!("{effects:?}")
     };
-    assert!(matches!(retry, Job::AttachFile { expect: Expect::Hash(h), .. } if *h == hash));
-    let ok = attached(run(&mut worker, retry.clone())).unwrap();
+    assert!(matches!(
+        retry,
+        Job::AttachFile { expect: Expect::Hash(h), path, title, .. }
+            if *h == hash && path == "~/plan.txt" && title.as_deref() == Some("The plan")
+    ));
+    let answer = run(&mut worker, retry.clone());
+    let ok = attached(answer.clone()).unwrap();
     assert!(ok.resource.is_some());
     assert_eq!(blobs(&scene.store), stored, "the retry finds the same blob");
     let files: Vec<_> = resources_of(&scene)
@@ -381,6 +395,61 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
         .collect();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0], Hash::of(b"the plan\n"));
+    // After an attach that worked the text is forgotten.
+    drive(&mut scene.state, &scene.store, [answer]);
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    keys(&mut scene, "\t\tf");
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(!frame.contains("plan.txt"), "{frame}");
+}
+
+#[test]
+fn the_kept_text_of_a_stale_f_is_forgotten_when_the_view_opens_another_item() {
+    let mut scene = scene(&[], (160, 45), "\t\t");
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("plan.txt"), b"the plan\n").unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(home.path()), None);
+    keys(&mut scene, "f~/plan.txt\n");
+    let drawn = hash_of(&scene);
+    ops::add_resource(
+        &scene.store,
+        &scene.id,
+        ops::NewResource {
+            url: "https://example.org/meanwhile".into(),
+            ..Default::default()
+        },
+        Expect::Hash(drawn),
+        "fixture",
+    )
+    .unwrap();
+    let effects = keys(&mut scene, "The plan\n");
+    let [Effect::Job(job @ Job::AttachFile { .. })] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let answer = run(&mut worker, job.clone());
+    drive(&mut scene.state, &scene.store, [answer]);
+    // The view goes to another item and comes back: nothing is kept for the first one.
+    let other = scene.state.shared.index.resolve("01M8RQKXBG").unwrap();
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(other)]);
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(scene.id)]);
+    keys(&mut scene, "\t\tf");
+    let frame = text(&scene);
+    assert!(frame.contains("path of the file"), "{frame}");
+    assert!(!frame.contains("plan.txt"), "{frame}");
 }
 
 #[test]
@@ -399,6 +468,60 @@ fn the_row_of_a_new_file_shows_kind_title_type_and_size() {
         frame.contains(&format!("file  notes.txt  Text {} bytes", TEXT.len())),
         "{frame}"
     );
+}
+
+#[test]
+fn a_long_file_row_and_a_long_link_row_are_cut_with_a_mark_inside_their_room() {
+    let long = "A very long title that goes on past any panel of the terminal ZZEND";
+    for (width, height) in [(160, 45), (120, 40)] {
+        let mut scene = scene(&[(&format!("{long}.pdf"), PDF)], (width, height), "");
+        let hash = hash_of(&scene);
+        ops::add_resource(
+            &scene.store,
+            &scene.id,
+            ops::NewResource {
+                url: "https://example.org/long".into(),
+                title: Some(long.into()),
+                note: None,
+            },
+            Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+        drive(
+            &mut scene.state,
+            &scene.store,
+            [Msg::Reloaded(Box::new(
+                noted_tui::app::snapshot(&scene.store).unwrap(),
+            ))],
+        );
+        keys(&mut scene, "\t\t");
+        let frame = render_to_string(&scene.state, width, height);
+        assert!(!frame.contains("ZZEND"), "{frame}");
+        let tail = format!("PDF {} bytes", PDF.len());
+        let mut seen = (false, false);
+        for line in frame.lines() {
+            // The right column; the left one has its own panels.
+            let Some(right) = line.rfind('│').map(|end| &line[..end]) else {
+                continue;
+            };
+            if right.contains("file  A very long") {
+                seen.0 = true;
+                // The title ends with the mark, the type and size are still there, and the
+                // text ends one space before the border.
+                assert!(
+                    right.trim_end().ends_with(&format!("…  {tail}")),
+                    "{width}: {line}"
+                );
+                assert!(right.ends_with(&format!("{tail} ")), "{width}: {line}");
+            }
+            if right.contains("[not archived] A very long") {
+                seen.1 = true;
+                assert!(right.ends_with("… "), "{width}: {line}");
+            }
+        }
+        assert_eq!(seen, (true, true), "{width}\n{frame}");
+    }
 }
 
 #[test]
@@ -522,15 +645,27 @@ fn store_described_file(
 #[test]
 fn the_copy_is_named_by_the_cleaned_stem_and_the_extension_of_the_type() {
     let mut scene = scene(&[], (160, 45), "");
-    for (stored, expected) in [
-        ("evil.command", "evil.pdf"),
-        ("../../etc/passwd", "passwd.pdf"),
-        ("..\\..\\run.terminal", "run.pdf"),
-        ("quarterly.report.webloc", "quarterly.report.pdf"),
-        ("", "file.pdf"),
+    for (stored, media, expected) in [
+        ("evil.command", "application/pdf", "evil.pdf"),
+        ("../../etc/passwd", "application/pdf", "passwd.pdf"),
+        ("..\\..\\run.terminal", "application/pdf", "run.pdf"),
+        // Every dot of the stem becomes `_`: the copy has one extension, the type's.
+        (
+            "quarterly.report.webloc",
+            "application/pdf",
+            "quarterly_report.pdf",
+        ),
+        ("x.command.gz", "application/gzip", "x_command.gz"),
+        ("payload.app.zip", "application/zip", "payload_app.zip"),
+        ("x.pdf.app", "application/pdf", "x_pdf.pdf"),
+        ("evil.desktop", "text/markdown", "evil.md"),
+        ("-rf", "application/pdf", "-rf.pdf"),
+        ("....", "application/pdf", "file.pdf"),
+        ("a\nb.pdf", "application/pdf", "a b.pdf"),
+        ("", "application/pdf", "file.pdf"),
     ] {
         let bytes = format!("%PDF-1.4 {stored}\n").into_bytes();
-        let blob = store_described_file(&scene, &bytes, "application/pdf", stored, "a document");
+        let blob = store_described_file(&scene, &bytes, media, stored, "a document");
         let (mut worker, launches) = jobs(&scene.store, None, None);
         let answer = run(
             &mut worker,
@@ -545,7 +680,10 @@ fn the_copy_is_named_by_the_cleaned_stem_and_the_extension_of_the_type() {
         );
         let launched = launches.lock().unwrap().clone();
         let copy = PathBuf::from(&launched[0].1[0]);
-        assert_eq!(copy.file_name().unwrap(), expected, "{stored}");
+        assert_eq!(copy.file_name().unwrap(), expected, "{stored:?}");
+        let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.matches('.').count(), 1, "{name}");
+        assert_eq!(launched[0].1.len(), 1, "one argument, no shell");
         assert!(
             copy.parent()
                 .unwrap()
@@ -661,6 +799,142 @@ fn s_prefills_the_cleaned_name_and_refuses_a_path_that_exists() {
     assert_eq!(std::fs::read(&copy).unwrap(), PDF);
     drive(&mut scene.state, &scene.store, [again]);
     assert!(message(&scene).0);
+}
+
+fn listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn saved(worker: &mut StoreJobs, blob: Hash, typed: &str) -> Result<(), String> {
+    match run(worker, Job::SaveBlob(blob, PathBuf::from(typed))) {
+        Msg::BlobSaved(result) => result,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn r_on_a_file_asks_for_its_title_and_refuses_an_empty_one_in_words_before_sending() {
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    assert!(keys(&mut scene, "r").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("file title"), "{frame}");
+    assert!(!frame.contains("empty: none"), "{frame}");
+    assert!(frame.contains("› report.pdf"), "{frame}");
+    let before = documents(&scene.store);
+    for _ in 0.."report.pdf".len() {
+        drive(
+            &mut scene.state,
+            &scene.store,
+            [Msg::Key(KeyEvent::new(
+                KeyCode::Backspace,
+                KeyModifiers::NONE,
+            ))],
+        );
+    }
+    assert!(keys(&mut scene, "\n").is_empty(), "nothing is sent");
+    assert_eq!(message(&scene), (true, "a file needs a title".into()));
+    let frame = text(&scene);
+    assert!(!frame.contains("resources["), "{frame}");
+    assert!(
+        frame.contains("file title"),
+        "the prompt stays open\n{frame}"
+    );
+    assert_eq!(documents(&scene.store), before);
+    // The same prompt takes a title; `drive` carries out the op on the store.
+    keys(&mut scene, "Quarterly report\n");
+    let titles: Vec<_> = resources_of(&scene)
+        .into_iter()
+        .filter(|r| r.file.is_some())
+        .map(|r| r.title)
+        .collect();
+    assert_eq!(titles, [Some("Quarterly report".to_owned())]);
+}
+
+#[test]
+fn s_expands_the_home_like_f_and_saves_there() {
+    let scene = scene(&[("report.pdf", PDF)], (160, 45), "");
+    let blob = blob_of(&scene, "report.pdf");
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(home.path()), Some(elsewhere.path()));
+    assert_eq!(saved(&mut worker, blob, "~/copy.pdf"), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "\"~/my copy.pdf\""), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "~/my\\ other.pdf"), Ok(()));
+    assert_eq!(saved(&mut worker, blob, "relative.pdf"), Ok(()));
+    for name in ["copy.pdf", "my copy.pdf", "my other.pdf"] {
+        assert_eq!(
+            std::fs::read(home.path().join(name)).unwrap(),
+            PDF,
+            "{name}"
+        );
+    }
+    // A relative path is the process's, which the test gives as a directory.
+    assert_eq!(
+        std::fs::read(elsewhere.path().join("relative.pdf")).unwrap(),
+        PDF
+    );
+    assert_eq!(
+        listing(home.path()),
+        ["copy.pdf", "my copy.pdf", "my other.pdf"]
+    );
+    let mode = std::fs::metadata(home.path().join("copy.pdf"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    // No home: `~` is said in words and nothing is made.
+    let (mut homeless, _) = jobs(&scene.store, None, Some(elsewhere.path()));
+    assert_eq!(
+        saved(&mut homeless, blob, "~/x.pdf"),
+        Err("~/x.pdf: ~ is not a home directory here".into())
+    );
+    assert_eq!(listing(elsewhere.path()), ["relative.pdf"]);
+}
+
+#[test]
+fn s_refuses_in_words_and_leaves_nothing_at_the_destination() {
+    let scene = scene(&[("report.pdf", PDF)], (160, 45), "");
+    let blob = blob_of(&scene, "report.pdf");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    std::fs::write(h.join("taken.pdf"), b"keep me").unwrap();
+    std::fs::create_dir(h.join("adir")).unwrap();
+    std::os::unix::fs::symlink(h.join("taken.pdf"), h.join("link.pdf")).unwrap();
+    std::os::unix::fs::symlink(h.join("nowhere"), h.join("dangling.pdf")).unwrap();
+    let (mut worker, _) = jobs(&scene.store, Some(h), None);
+    let before = listing(h);
+    for (typed, said) in [
+        ("~/taken.pdf", "~/taken.pdf exists"),
+        ("~/adir", "~/adir exists"),
+        ("~/link.pdf", "~/link.pdf exists"),
+        ("~/dangling.pdf", "~/dangling.pdf exists"),
+        (
+            "~/no/such/folder/x.pdf",
+            "the folder of ~/no/such/folder/x.pdf does not exist",
+        ),
+        (
+            "~/taken.pdf/x.pdf",
+            "the folder of ~/taken.pdf/x.pdf is not a folder",
+        ),
+        ("~/newdir/", "~/newdir/ is not a file name"),
+        ("~/", "~/ is not a file name"),
+        ("/", "/ is not a file name"),
+    ] {
+        let said_now = saved(&mut worker, blob, typed).unwrap_err();
+        assert_eq!(said_now, said, "{typed}");
+        assert!(!said_now.contains("os error"), "{said_now}");
+        assert!(!said_now.contains(".tmp"), "{said_now}");
+        assert_eq!(listing(h), before, "{typed}");
+    }
+    assert_eq!(std::fs::read(h.join("taken.pdf")).unwrap(), b"keep me");
+    assert!(!h.join("nowhere").exists());
 }
 
 #[test]
@@ -920,6 +1194,58 @@ fn offers_is_exactly_what_a_key_does_on_every_kind_of_file() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(tried > 200, "{tried}");
+}
+
+#[test]
+fn the_footer_of_every_resource_row_lists_what_acts_there_and_nothing_else() {
+    let cases: [(&str, Scene, &[&str]); 2] = [
+        (
+            "file row",
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\tj"),
+            &[
+                "f attach",
+                "a add link",
+                "r title",
+                "O open",
+                "s save",
+                "o show",
+                "e note",
+                "d remove",
+            ],
+        ),
+        (
+            "link row",
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\t"),
+            &[
+                "a add", "f attach", "r edit", "d remove", "e note", "o open",
+            ],
+        ),
+    ];
+    for (name, scene, listed) in cases {
+        let frame = text(&scene);
+        let footer = frame
+            .lines()
+            .find(|line| line.contains("? help"))
+            .unwrap_or_else(|| panic!("{name}\n{frame}"));
+        let entries: Vec<&str> = footer.split(" · ").map(str::trim).collect();
+        for want in listed {
+            assert!(entries.contains(want), "{name}: {want}\n{footer}");
+        }
+        // Every key of the footer is one that `offers` accepts and Help lists.
+        let offered = available(&scene.state);
+        for entry in &entries {
+            let key = entry.split(' ').next().unwrap();
+            if matches!(key, ":" | "?" | "tab") {
+                continue;
+            }
+            assert!(
+                offered
+                    .iter()
+                    .any(|binding| binding.keys.split(' ').any(|k| k == key)),
+                "{name}: {entry} is in the footer but not offered\n{footer}"
+            );
+        }
+    }
 }
 
 #[test]

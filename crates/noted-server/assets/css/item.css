@@ -56,7 +56,7 @@
   .resource-actions .pop > summary { border: 1px solid var(--line); background: var(--card); min-height: 28px; font-size: 13px; color: var(--fg); font-weight: 600; cursor: pointer; }
   .resource-actions .pop:has(form[action$="/delete"]) > summary { color: var(--bad); }
   .resource-actions .pop > summary:hover, .resource-actions .pop[open] > summary { background: var(--hover); }
-  .resource-actions .pop-panel { inset-inline: 0 auto; width: min(100%, 360px); min-width: 0; }
+  .resource-actions .pop-panel { inset-inline: 0 auto; width: min(100%, 40rem); min-width: 0; max-width: none; }
   :is(.resource-actions, .resource-add) .pop-panel form { display: grid; gap: var(--s2); margin: 0; }
   :is(.resource-actions, .resource-add) .pop-panel label { display: grid; gap: var(--s1); }
   :is(.resource-actions, .resource-add) .pop-panel input:not([type=checkbox]) { width: 100%; }
