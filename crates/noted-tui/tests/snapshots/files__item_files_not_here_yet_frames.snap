@@ -1,0 +1,181 @@
+---
+source: crates/noted-tui/tests/files.rs
+expression: out
+---
+described 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 2 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › report.pdf (file PDF 15 bytes, not here yet)                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+no description 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 2 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││   [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            │ › report.pdf (file, not here yet)                               │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+described 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 2 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › report.pdf (file PDF 15 bytes, not here yet) │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · O open · s save · o show · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+no description 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 2 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     │ › report.pdf (file, not here yet)              │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f attach · r title · d remove · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace

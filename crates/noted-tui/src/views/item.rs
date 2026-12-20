@@ -941,16 +941,9 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             item.pending = Some(Pending::File(file));
         }
         Action::OpenFile => {
-            let (blob, media, size) = item.described_file()?;
-            if crate::worker::viewer_extension(media).is_none() {
-                let message = format!(
-                    "{}, {}: s saves a copy",
-                    type_label(media),
-                    size_label(size)
-                );
-                state.shared.message = Some(Message::info(message));
-                return Some(vec![]);
-            }
+            let (blob, media, _) = item.described_file()?;
+            // Not offered for another type: `o` says "s saves a copy" for it.
+            crate::worker::viewer_extension(media)?;
             return Some(vec![Effect::OpenFile(blob)]);
         }
         Action::SetStatus if item.file().is_some() => {
@@ -1701,19 +1694,18 @@ fn file_row(
         .as_deref()
         .or(held.and_then(|f| f.file_name.as_deref()))
         .unwrap_or("file");
-    let mut facts = match held.and_then(|f| f.description.as_ref()) {
-        Some((media, size)) => format!("{} {}", type_label(media), size_label(*size)),
-        None => String::new(),
+    let facts = held
+        .and_then(|f| f.description.as_ref())
+        .map(|(media, size)| format!("{} {}", type_label(media), size_label(*size)));
+    let (head, tail) = if held.is_some_and(|f| f.here) {
+        (
+            "file  ".to_owned(),
+            facts.map(|f| format!("  {f}")).unwrap_or_default(),
+        )
+    } else {
+        let kind = facts.map_or("file".to_owned(), |f| format!("file {f}"));
+        (String::new(), format!(" ({kind}, not here yet)"))
     };
-    if !held.is_some_and(|f| f.here) {
-        facts.push_str(if facts.is_empty() {
-            "not here yet"
-        } else {
-            ", not here yet"
-        });
-    }
-    let head = "file  ";
-    let tail = format!("  {facts}");
     let room = width.saturating_sub(head.width() + tail.width());
     if room < 4 {
         return Line::from(theme.truncate(&format!("{head}{title}{tail}"), width));

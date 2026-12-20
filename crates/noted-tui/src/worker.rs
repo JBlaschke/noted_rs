@@ -771,6 +771,24 @@ mod tests {
     }
 
     #[test]
+    fn the_copies_guard_removes_the_private_directories_while_the_worker_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let jobs = StoreJobs::new(store, "fixture");
+        let kept = tempfile::Builder::new()
+            .prefix("noted-open-")
+            .tempdir()
+            .unwrap();
+        let path = kept.path().to_path_buf();
+        jobs.copies.0.lock().unwrap().push(kept);
+        let guard = jobs.copies_guard();
+        assert!(path.exists());
+        drop(guard);
+        assert!(!path.exists());
+        drop(jobs);
+    }
+
+    #[test]
     fn failed_read_retries_without_another_notification() {
         let (tx, jobs) = mpsc::channel();
         let (results, rx) = mpsc::channel();
