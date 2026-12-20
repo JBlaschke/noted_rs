@@ -312,7 +312,7 @@ pub const BINDINGS: &[Binding] = &[
         "r",
         Action::Rename,
         Scope::Views(ITEM),
-        "rename the selected stage, or edit the selected link or file",
+        "rename the selected stage, or edit a link or file",
     ),
     bind(
         "f",
@@ -349,7 +349,7 @@ pub const BINDINGS: &[Binding] = &[
         "s",
         Action::SetStatus,
         Scope::Views(ITEM),
-        "choose a stage status, or save a copy of the selected file",
+        "choose a stage status, or save the selected file",
     ),
     bind(
         "m",

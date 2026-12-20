@@ -244,8 +244,8 @@ impl ItemState {
                 ];
             }
             return &[
-                (Action::AttachFile, "attach"),
                 (Action::AddStage, "add"),
+                (Action::AttachFile, "attach"),
                 (Action::Rename, "edit"),
                 (Action::Delete, "remove"),
                 (Action::Edit, "note"),
@@ -275,7 +275,6 @@ impl ItemState {
             Action::AddStage => {
                 self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
             }
-            Action::AttachFile | Action::OpenFile => self.on_resources() && self.detail.is_some(),
             Action::SetStatus if self.file().is_some() => true,
             Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds

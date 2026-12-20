@@ -469,7 +469,7 @@ linked_on_resources colour 160x45
 
 
 
- a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 linked_on_resources plain 160x45
@@ -516,7 +516,7 @@ linked_on_resources plain 160x45
 
 
 
- a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 linked_on_resources ascii 160x45
@@ -563,7 +563,7 @@ linked_on_resources ascii 160x45
 
 
 
- a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 linked_on_resources plain 120x40
@@ -605,7 +605,7 @@ linked_on_resources plain 120x40
 
 
 
- a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 linked_on_resources ascii 120x40
@@ -647,7 +647,7 @@ linked_on_resources ascii 120x40
 
 
 
- a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 linked_on_resources plain 200x50
@@ -699,7 +699,7 @@ linked_on_resources plain 200x50
 
 
 
- a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 linked_on_resources ascii 200x50
@@ -751,7 +751,7 @@ linked_on_resources ascii 200x50
 
 
 
- a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 archived colour 160x45
@@ -798,7 +798,7 @@ archived colour 160x45
 
 
 
- a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
 
 archived plain 160x45
@@ -845,7 +845,7 @@ archived plain 160x45
 
 
 
- a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
 
 archived ascii 160x45
@@ -892,7 +892,7 @@ archived ascii 160x45
 
 
 
- a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
  noted  Cluster notes  Item | Onboard new user: A. Lovelace
 
 archived plain 120x40
@@ -934,7 +934,7 @@ archived plain 120x40
 
 
 
- a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
 
 archived ascii 120x40
@@ -976,7 +976,7 @@ archived ascii 120x40
 
 
 
- a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
  noted  Cluster notes  Item | Onboard new user: A. Lovelace
 
 archived plain 200x50
@@ -1028,7 +1028,7 @@ archived plain 200x50
 
 
 
- a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ a add · f attach · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
 
 archived ascii 200x50
@@ -1080,7 +1080,7 @@ archived ascii 200x50
 
 
 
- a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ a add | f attach | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
  noted  Cluster notes  Item | Onboard new user: A. Lovelace
 
 without colour 160x45
