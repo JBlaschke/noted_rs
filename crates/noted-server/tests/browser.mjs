@@ -2414,7 +2414,12 @@ await check('resource.card-with-rendered-note-and-a-working-archive-link', async
   const card = q('#resource-r8c1dn');
   const bad = collect();
   bad.ok(await t.js(`!!${card}`), 'the resource card #resource-r8c1dn exists');
-  bad.ok(await t.js(`${card}?.querySelector('a[href^="https://slurm.schedmd.com"]')?.textContent.includes('sacctmgr') ?? false`), 'the title links to the URL');
+  // v1.3 (§10.2 "Resources"): the card names the link and its row of buttons starts with "Open", the address in a new tab
+  // with `rel="noopener noreferrer"` (v1.2 made the title the link).
+  bad.ok(await t.js(`${card}?.textContent.includes('sacctmgr') ?? false`), 'the card names the link');
+  const open = await t.js(`(() => { const a = [...(${card}?.querySelectorAll('a[href]') ?? [])].find(x => x.textContent.trim() === 'Open'); return a ? {href: a.getAttribute('href'), rel: a.rel, target: a.target} : null; })()`);
+  bad.ok(open?.href?.startsWith('https://slurm.schedmd.com'), `"Open" links to the URL: ${j(open)}`);
+  bad.ok(/noopener/.test(open?.rel ?? '') && /noreferrer/.test(open?.rel ?? '') && open?.target === '_blank', `"Open" opens a new tab without opener or referrer: ${j(open)}`);
   const archive = `${card}?.querySelector('a[href^="/blobs/"]')`;
   bad.ok(await t.js(`!!${archive}`), 'the card offers the archived copy');
   if (await t.js(`!!${archive}`)) {
