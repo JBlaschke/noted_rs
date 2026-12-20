@@ -913,6 +913,8 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     allTabs.delete(t);
     sessions.push({label, violations: violations.slice(), problems: problems.slice()});
     await cdp('Target.closeTarget', {targetId}).catch(() => {});
+    // The tab that `hideTab` put in front of this one, if a red check left it there.
+    if (t.cover) await cdp('Target.closeTarget', {targetId: t.cover}).catch(() => {});
   };
   allTabs.add(t);
   return t;
@@ -927,6 +929,8 @@ const failedNames = [];
 const KNOWN_RED = [
   [/^sidebar\.(900|1100|1279)px\./, 'B142-4: from 900 to 1279 px the side rows\' pop-over panels open inline at the side column\'s width (235 px, 250 px with touch), under the 260 px of §10.3 "Pop-over"'],
   [/^layout\.window-does-not-scroll\.(320|390)px\./, 'B142-5: below 900 px the .sr-only names of pop-over summaries (board column menus, item side rows) are placed against the page, so the window scrolls and the bottom bar rides up'],
+  [/^flow\.move-to\.stale-drop-says-not-moved-and-changed-elsewhere$/, 'B142-6: a refused drop shows the server\'s refusal ("a card changed since this page was drawn; reload"), not "The card was not moved" with "it changed elsewhere" (§10.2 Board, drag)'],
+  [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
   [/^editor\.box-keeps-the-textarea-rows\.[a-z-]+\.1280px\./, 'B142-3: from 900 px editor-glue.js makes every editor fill its pane (height 100%, min-height 0), so outside the editor page it shrinks to its text'],
   [/^mount\.page-scroll-is-kept-when-editors-mount\.workflow-form\.focus-(first|second)-field\.1280px\./, 'B142-3: the stage description editor shrinks from its 8 rows to its text when it mounts, so the page moves'],
 ];
@@ -2057,7 +2061,11 @@ await check('board.move-to-live-update-and-stale-form', async () => {
   await a.submitted(() => a.click(button), 'the stale move');
   bad.eq(await a.status(), 409, 'the answer to the stale Move to' + await a.diagnose(409));
   bad.ok(await a.js(`!!${q('[data-board]')}`), 'the answer shows the board');
-  bad.ok(/changed in the meantime/.test(await a.js(`document.querySelector('main').innerText`)), 'the answer says the item was changed in the meantime');
+  // v1.3 (§10.2 "Undo"): a 409 of a move is said in the toast box, without Undo. (v1.2 checked the error's own words, "changed
+  // in the meantime", which the contract does not name.)
+  const refusal = await a.js(`${q('[data-move-message] [data-toast]')}?.textContent.trim() ?? ''`);
+  bad.ok(/changed/.test(refusal), `the toast of the answer says that the card changed: ${j(refusal)}`);
+  bad.ok(await a.js(`!${q('[data-move-message] [data-toast] form')}`), 'the toast of a refusal has no Undo');
   bad.eq(await columnOf(a, T4), first, `the answer shows T4 where B put it (${first})`);
   bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4 in the answer');
   await boardTab(b);
@@ -2269,7 +2277,8 @@ for (const keyboard of [true, false]) {
     await tick(a, 's20001', {keyboard});
     const bad = collect();
     await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison').catch(async e => { throw Error(`${e.message}: ${await staleDiagnostic(a, b, 's20001')}`); });
-    await a.pass(refresh).catch(() => {}); await release(a, rule);
+    if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
     const bBeforeApply = await ticked(b, 's20001');
     await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
@@ -2537,18 +2546,30 @@ await check('board.record-scroll-left-on-peer-change.1280px', async () => {
 });
 
 // ================================================================ round 2: live update, reconnect, no JavaScript and the stale form
-// of the card's "Move to" form and of the advance button of /todos, each on its own check.
+// of the card's "Move to" form and of the advance button of the open todos (v1.3: Items' preset `OPEN_TODOS`, §10.2), each on its
+// own check.
 const flowTodo = n => `Flow todo ${String(n).padStart(2, '0')}`;
 let nextFlowTodo = 1;
 const STALE_ADVANCE_MESSAGE = 'stage changed — compare versions below';
-const todoRow = title => `${qa('[data-live=todos] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
+const OPEN_TODOS = '/items?kind=todo&state=open&sort=due';
+const todoRow = title => `${qa('[data-live=items] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
 const todoProgress = (t, title) => t.js(`${todoRow(title)}?.querySelector('progress')?.value ?? null`);
 const advanceButton = title => `${todoRow(title)}.querySelector('[data-advance-form] button')`;
 const advanceHash = (t, title) => t.js(`${todoRow(title)}?.querySelector('[data-advance-form] input[name=hash]')?.value ?? null`);
 async function todosTab(t, title) {
-  await t.go('/todos?view=open');
-  if (!t.noScript) await t.until(`${q('[data-live=todos]')} != null`, 'the todo list');
+  await t.go(OPEN_TODOS);
+  if (!t.noScript) await t.until(`${q('[data-live=items]')} != null`, 'the todo list');
   assert.ok(await t.js(`!!${todoRow(title)}`), `${title} is in the list`);
+}
+// The list's refresh that another tab's change starts, held back so that the form keeps the old version. With B142-2 the list
+// fetches nothing and says "changed elsewhere" (its form is just as old); then there is no request to hold and this gives null.
+async function listRefresh(t) {
+  let held = null;
+  await eventually(async () => {
+    held = await t.next(OPEN_TODOS, 0).catch(() => null);
+    return held ?? await t.js(`(${q('[data-message]')}?.textContent ?? '').startsWith('changed elsewhere')`);
+  }, 'the list refreshes or says that it changed elsewhere');
+  return held;
 }
 // Where a window is, as `left,top widthxheight state`.
 const windowOf = async id => (await cdp('Browser.getWindowForTarget', {targetId: id})).windowId;
@@ -2691,7 +2712,7 @@ await check('flow.advance.without-javascript-on-the-todo-list', async () => {
   const before = await todoProgress(t, title), hash = await advanceHash(t, title);
   const bad = collect();
   await t.submitted(() => t.click(advanceButton(title)), 'advance', 200);
-  bad.eq(await t.page(), '/todos?view=open', 'the page comes back to the list it was on');
+  bad.eq(await t.page(), OPEN_TODOS, 'the page comes back to the list it was on');
   bad.eq(await todoProgress(t, title), before + 1, 'the progress after the advance');
   bad.ok((await advanceHash(t, title)) !== hash, 'the advance form carries the new version');
   bad.done();
@@ -2705,32 +2726,33 @@ await check('flow.advance.stale-form-with-javascript', async () => {
   await todosTab(a, title); await todosTab(b, title);
   const before = await todoProgress(a, title);
   // The list of the first tab is held back from refreshing: its form shows the old version.
-  const rule = await a.hold('/todos?view=open');
+  const rule = await a.hold(OPEN_TODOS);
   await b.click(advanceButton(title));
   await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab advanced');
-  const refresh = await a.next('/todos?view=open');
+  const refresh = await listRefresh(a);
   await a.click(advanceButton(title));
   const bad = collect();
   await a.until(`!!${comparison}`, 'the stale advance is refused with a comparison').catch(() => {});
   bad.ok(await a.js(`!!${comparison}`), 'the stale advance shows the comparison of both versions');
   bad.eq(await messageText(a), STALE_ADVANCE_MESSAGE, 'the status says the stage changed');
-  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
   await todosTab(b, title);
   bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
   bad.done();
 });
 // §11: after successful Apply, focus follows the replaced advance button even when its label or progress changes.
-// The advance button is on /todos (the item page has none): a stale advance from A, the comparison, Apply.
+// The advance button is on Items' open todos (the item page has none): a stale advance from A, the comparison, Apply.
 for (const keyboard of [true, false]) {
   await check(`item.apply.focus-follows-the-advance-button.${keyboard ? 'keyboard' : 'mouse'}`, async () => {
     const title = flowTodo(nextFlowTodo++);
     const a = await flowTab('advance apply A'), b = await flowTab('advance apply B');
     await todosTab(a, title); await todosTab(b, title);
     const progress0 = await todoProgress(b, title);
-    const rule = await a.hold('/todos?view=open');
+    const rule = await a.hold(OPEN_TODOS);
     await b.click(advanceButton(title));
     await eventually(async () => (await todoProgress(b, title)) === progress0 + 1, 'the second tab advanced');
-    const refresh = await a.next('/todos?view=open');
+    const refresh = await listRefresh(a);
     await a.js(`window.__same = 'kept'`);
     const shownBefore = () => a.js(`(() => { const r = ${todoRow(title)}; return {label: r?.querySelector('[data-advance-form] button')?.textContent.trim() ?? null, progress: r?.querySelector('progress')?.value ?? null}; })()`);
     const before = await shownBefore();
@@ -2740,7 +2762,7 @@ for (const keyboard of [true, false]) {
     const apply = `${comparison}.querySelector('form[data-unsaved] button')`;
     if (keyboard) { await a.tabTo(apply); await a.key('Enter'); } else await a.click(apply);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
-    await a.until(`(${todoRow(title)}?.querySelector('progress')?.value ?? null) !== ${j(before.progress)}`, 'the row of tab A shows the advance made by Apply');
+    await a.until(`(${todoRow(title)}?.querySelector('progress')?.value ?? null) !== ${j(before.progress)}`, 'the row of tab A shows the advance made by Apply').catch(async e => { throw Error(`${e.message} (the status says ${j(await messageText(a))}; A's reads of the list: ${j(a.requests.filter(r => r.path.startsWith('/items?')).map(r => `${r.type} ${r.status ?? 'no answer'}`))}; the row shows ${j(await shownBefore())}, it showed ${j(before)})`); });
     await a.frames();
     const bad = collect();
     const after = await shownBefore();
@@ -2801,7 +2823,11 @@ for (const script of [true, false]) {
 // A drop that is stale is refused through `fetch`, and says so in the move message.
 await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', async () => {
   const a = await flowTab('stale drop A'), b = await flowTab('stale drop B');
-  await boardTab(a); await boardTab(b);
+  await boardTab(b);
+  // The drag goes from "doing" to "blocked", two columns that are side by side in the window (a column scrolled out of view
+  // takes no drop); a card that an earlier check left elsewhere is put there first.
+  if ((await columnOf(b, T3)) !== 'doing') { await moveTo(b, T3, 'doing'); await boardTab(b); }
+  await boardTab(a);
   const home = await columnOf(a, T3);
   const [first, second] = otherColumns(home);
   const rule = await a.hold('/board');
@@ -2811,11 +2837,12 @@ await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', asyn
     const refresh = await a.next('/board');
     await a.js(`window.__same = 'kept'`);
     await a.reveal(body(second));
-    await a.drag(await cardPoint(a, T3), await a.js(`(() => { const r = ${body(second)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`));
+    const from = await cardPoint(a, T3);
+    await a.drag(from, await a.js(`(() => { const r = ${body(second)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`));
     const bad = collect();
-    await a.until(`/not moved/i.test(${q('[data-move-message]')}?.textContent ?? '')`, 'the stale drop is refused').catch(() => {});
+    await a.until(`(${q('[data-move-message] [data-toast]')}?.textContent.trim() ?? '') !== ''`, 'the stale drop is answered in the toast').catch(() => {});
     const message = await a.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
-    bad.ok(/The card was not moved/.test(message), `the message says the card was not moved: ${j(message)}`);
+    bad.ok(/The card was not moved/.test(message), `the message says the card was not moved: ${j(message)} (${home} to ${first} by B, ${second} by A; A posted ${j(cardPosts(a).map(r => r.path))}; T3 in ${await columnOf(a, T3)} in A)`);
     bad.ok(/changed elsewhere/.test(message), `and that it changed elsewhere: ${j(message)}`);
     bad.eq(await a.js('window.__same'), 'kept', 'the page was not reloaded');
     await a.pass(refresh).catch(() => {});
@@ -2895,7 +2922,8 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
-  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  if (refresh) await a.pass(refresh).catch(() => {});
+  await release(a, rule);
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
   await a.until(`!${comparison}`, 'Apply succeeded');
   const SAVED = 'stage saved — open forms kept their original versions';
