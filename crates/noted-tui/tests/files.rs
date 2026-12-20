@@ -765,6 +765,44 @@ fn saved(worker: &mut StoreJobs, blob: Hash, typed: &str) -> Result<(), String> 
 }
 
 #[test]
+fn r_on_a_file_asks_for_its_title_and_refuses_an_empty_one_in_words_before_sending() {
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    assert!(keys(&mut scene, "r").is_empty());
+    let frame = text(&scene);
+    assert!(frame.contains("file title"), "{frame}");
+    assert!(!frame.contains("empty: none"), "{frame}");
+    assert!(frame.contains("› report.pdf"), "{frame}");
+    let before = documents(&scene.store);
+    for _ in 0.."report.pdf".len() {
+        drive(
+            &mut scene.state,
+            &scene.store,
+            [Msg::Key(KeyEvent::new(
+                KeyCode::Backspace,
+                KeyModifiers::NONE,
+            ))],
+        );
+    }
+    assert!(keys(&mut scene, "\n").is_empty(), "nothing is sent");
+    assert_eq!(message(&scene), (true, "a file needs a title".into()));
+    let frame = text(&scene);
+    assert!(!frame.contains("resources["), "{frame}");
+    assert!(
+        frame.contains("file title"),
+        "the prompt stays open\n{frame}"
+    );
+    assert_eq!(documents(&scene.store), before);
+    // The same prompt takes a title; `drive` carries out the op on the store.
+    keys(&mut scene, "Quarterly report\n");
+    let titles: Vec<_> = resources_of(&scene)
+        .into_iter()
+        .filter(|r| r.file.is_some())
+        .map(|r| r.title)
+        .collect();
+    assert_eq!(titles, [Some("Quarterly report".to_owned())]);
+}
+
+#[test]
 fn s_expands_the_home_like_f_and_saves_there() {
     let scene = scene(&[("report.pdf", PDF)], (160, 45), "");
     let blob = blob_of(&scene, "report.pdf");

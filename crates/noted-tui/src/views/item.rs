@@ -545,6 +545,13 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 Answer::Text(text),
             ) => {
                 let title = text.trim().to_owned();
+                if title.is_empty() {
+                    state.shared.message = Some(Message::error("a file needs a title"));
+                    state.prompt =
+                        Some(Prompt::line(OWNER, "file_title_edit", FILE_TITLE_LABEL, ""));
+                    state.item.pending = Some(Pending::FileTitle(id, hash, resource, old));
+                    return Some(vec![]);
+                }
                 if title == old {
                     state.shared.message = Some(Message::info("nothing changed"));
                     return Some(vec![]);
@@ -554,7 +561,7 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     resource: resource.clone(),
                     patch: ResourcePatch {
                         url: None,
-                        title: Some(Some(title.clone()).filter(|t| !t.is_empty())),
+                        title: Some(Some(title.clone())),
                     },
                     expect: Expect::Hash(hash),
                 };
@@ -728,7 +735,7 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
     }
 }
 
-const FILE_TITLE_LABEL: &str = "file title (empty: none)";
+const FILE_TITLE_LABEL: &str = "file title";
 
 fn file_path_prompt(file: &FilePrompt) -> Prompt {
     Prompt::line(
