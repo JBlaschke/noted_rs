@@ -159,9 +159,10 @@ pub struct UploadFields {
 ///
 /// The body limit is that of the route (`DefaultBodyLimit`), which the multipart reader obeys.
 /// What the reader holds before and between parts is bounded by `MAX_FORM_BYTES` (see
-/// [`Metered`]). The whole request is under one deadline, `BLOB_UPLOAD_TIMEOUT` from the moment
-/// the extractor starts reading: the extractor answers 408 itself when the token has not arrived
-/// by then, and the handler takes the same instant from [`CsrfMultipart::deadline`].
+/// `Metered`, the body that the reader is given). The whole request is under one deadline,
+/// `BLOB_UPLOAD_TIMEOUT` from the moment the extractor starts reading: the extractor answers 408
+/// itself when the token has not arrived by then, and the handler takes the same instant from
+/// `deadline`.
 #[derive(Debug)]
 pub struct CsrfMultipart {
     multipart: axum::extract::Multipart,
