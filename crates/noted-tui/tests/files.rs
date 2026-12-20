@@ -473,7 +473,7 @@ fn o_says_so_for_bytes_that_do_not_verify_and_starts_nothing() {
     };
     assert!(said.contains("do not verify"), "{said}");
     drive(&mut scene.state, &scene.store, [answer]);
-    assert_eq!(message(&scene).0, true);
+    assert!(message(&scene).0);
     assert!(launches.lock().unwrap().is_empty());
 }
 
@@ -943,6 +943,23 @@ fn update_does_not_touch_the_file_system_for_f_o_or_s() {
     assert_eq!(home_before, after);
 }
 
+/// The Details panel says when the item changed, which is when the test attached the files.
+fn stable(frame: &str) -> String {
+    let mut out = String::new();
+    for line in frame.lines() {
+        match line.find("Changed  ") {
+            Some(at) if line.len() >= at + 9 + 16 && line.is_char_boundary(at + 9 + 16) => {
+                out.push_str(&line[..at + 9]);
+                out.push_str("YYYY-MM-DD HH:MM");
+                out.push_str(&line[at + 9 + 16..]);
+            }
+            _ => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn frames(name: &str, files: &[(&str, &[u8])], script: &str, out: &mut String) {
     for (w, h) in [(160, 45), (120, 40)] {
         for mode in ["colour", "plain", "ascii"] {
@@ -977,7 +994,7 @@ fn frames(name: &str, files: &[(&str, &[u8])], script: &str, out: &mut String) {
                     .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(w)),
                 "{context}\n{frame}"
             );
-            out.push_str(&format!("{context}\n{frame}\n\n"));
+            out.push_str(&format!("{context}\n{}\n", stable(&frame)));
         }
     }
 }
@@ -1013,7 +1030,7 @@ fn item_files_not_here_yet_frames() {
         let (mut scene, blob) = missing_bytes_scene((w, h));
         out.push_str(&format!(
             "described {w}x{h}\n{}\n\n",
-            render_to_string(&scene.state, w, h)
+            stable(&render_to_string(&scene.state, w, h))
         ));
         let meta = scene.store.dir().join(DocPath::blob_meta(&blob).as_str());
         std::fs::remove_file(meta).unwrap();
@@ -1026,7 +1043,7 @@ fn item_files_not_here_yet_frames() {
         );
         out.push_str(&format!(
             "no description {w}x{h}\n{}\n\n",
-            render_to_string(&scene.state, w, h)
+            stable(&render_to_string(&scene.state, w, h))
         ));
     }
     insta::assert_snapshot!("item_files_not_here_yet_frames", out);

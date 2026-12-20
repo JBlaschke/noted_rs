@@ -10,7 +10,7 @@ described 160x45
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 2 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -49,6 +49,7 @@ described 160x45
  f attach · r title · O open · s save · o show · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
+
 no description 160x45
  Onboard new user: A. Lovelace
  ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
@@ -57,7 +58,7 @@ no description 160x45
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 2 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -96,6 +97,7 @@ no description 160x45
  f attach · r title · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
+
 described 120x40
  Onboard new user: A. Lovelace
  ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
@@ -104,7 +106,7 @@ described 120x40
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 2 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -138,6 +140,7 @@ described 120x40
  f attach · r title · O open · s save · o show · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
+
 no description 120x40
  Onboard new user: A. Lovelace
  ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
@@ -146,7 +149,7 @@ no description 120x40
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 2 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │

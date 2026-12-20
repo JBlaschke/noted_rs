@@ -10,7 +10,7 @@ resources 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -57,7 +57,7 @@ resources 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -104,7 +104,7 @@ resources 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -151,7 +151,7 @@ resources 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -193,7 +193,7 @@ text row 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -240,7 +240,7 @@ text row 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -287,7 +287,7 @@ text row 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -334,7 +334,7 @@ text row 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -376,7 +376,7 @@ path prompt 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -423,7 +423,7 @@ path prompt 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -470,7 +470,7 @@ path prompt 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -517,7 +517,7 @@ path prompt 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -559,7 +559,7 @@ title prompt 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -606,7 +606,7 @@ title prompt 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -653,7 +653,7 @@ title prompt 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -700,7 +700,7 @@ title prompt 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -742,7 +742,7 @@ save prompt 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -789,7 +789,7 @@ save prompt 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -836,7 +836,7 @@ save prompt 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -883,7 +883,7 @@ save prompt 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -925,7 +925,7 @@ remove prompt 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -972,7 +972,7 @@ remove prompt 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -1019,7 +1019,7 @@ remove prompt 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -1066,7 +1066,7 @@ remove prompt 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -1108,7 +1108,7 @@ pdf message 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -1155,7 +1155,7 @@ pdf message 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -1202,7 +1202,7 @@ pdf message 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -1249,7 +1249,7 @@ pdf message 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
@@ -1291,7 +1291,7 @@ binary message 160x45 colour
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -1338,7 +1338,7 @@ binary message 160x45 plain
  │                                                                                         ││   Workflow onboarding                                           │
  │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
  │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-20 00:16                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  YYYY-MM-DD HH:MM                                     │
  │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 4 ────────────────────────────────────────────────────╮
  │   account                                                                               ││   [not archived] Sample account guide                           │
@@ -1385,7 +1385,7 @@ binary message 160x45 ascii
  |                                                                                         ||   Workflow onboarding                                           |
  |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
  |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
- |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-20 00:16                                     |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  YYYY-MM-DD HH:MM                                     |
  |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 4 ----------------------------------------------------+
  |   account                                                                               ||   [not archived] Sample account guide                           |
@@ -1432,7 +1432,7 @@ binary message 120x40 colour
  │                                                                  ││   Workflow onboarding                          │
  │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
  │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
- │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-20 00:16                    │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  YYYY-MM-DD HH:MM                    │
  │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 4 ───────────────────────────────────╮
  │   OPA, Provision Slurm account                                   ││   [not archived] Sample account guide          │
