@@ -4,9 +4,7 @@
 .item-editor textarea { font-family: ui-monospace, monospace; font-weight: normal; }
 .editor-buttons [hidden] { display: none; }
 .editor-secondary { display: inline-flex; gap: .6rem; }
-.markdown { max-width: var(--measure); overflow: auto; }
-.item-main > .markdown { max-width: none; }
-.item-main > .markdown > * { max-width: var(--measure); }
+.markdown { overflow: auto; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .table-scroll { overflow-x: auto; }
