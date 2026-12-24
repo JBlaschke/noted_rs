@@ -18,7 +18,7 @@ use maud::{Html, html};
 use noted_core::graph::{self, Node};
 use noted_core::limits::GRAPH_MAX_NODES;
 use noted_core::ops::{self, OpError, StageDraft};
-use noted_core::{Expect, Hash, Item, ItemId, Stage, StageStatus, Todo};
+use noted_core::{Expect, Hash, Item, ItemId, Problem, Stage, StageStatus, Todo};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -104,6 +104,8 @@ struct Row {
     elsewhere: bool,
     /// What the item holds now for a stage whose draft differs (a stale save).
     now: Option<String>,
+    /// The field that a refused save names (`name` or `needs`).
+    invalid: Option<&'static str>,
 }
 
 impl Row {
@@ -116,6 +118,7 @@ impl Row {
             has: ALL,
             elsewhere: false,
             now: None,
+            invalid: None,
         }
     }
 
@@ -312,6 +315,7 @@ impl StageForm {
                 },
                 elsewhere: false,
                 now: None,
+                invalid: None,
             };
             // The blank card keeps its key for the next blank card: a named one gets its own.
             let taken = submitted == ADD_KEY && row.named();
@@ -545,6 +549,7 @@ impl Draft {
                 has: ALL,
                 elsewhere: true,
                 now: None,
+                invalid: None,
             });
             back.push(stage.id.clone());
         }
@@ -659,6 +664,46 @@ impl Draft {
         count
     }
 
+    /// The refusal of the op in the page's words, with the field that it names marked on its
+    /// card. The op names a stage by its place in the write (`todo.stages[N].FIELD`), which is
+    /// the Nth card with a name; the page calls it by the number on the card.
+    fn explain(&mut self, problems: &[Problem]) -> String {
+        let mut said = Vec::new();
+        for problem in problems {
+            let Some((place, field)) = stage_field(&problem.key) else {
+                said.push(problem.to_string());
+                continue;
+            };
+            let Some(at) = (0..self.rows.len())
+                .filter(|&i| self.rows[i].named())
+                .nth(place)
+            else {
+                said.push(problem.message.clone());
+                continue;
+            };
+            let row = &mut self.rows[at];
+            let shown: String = row.name.split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown = if shown.chars().count() > 40 {
+                format!("{}…", shown.chars().take(40).collect::<String>())
+            } else {
+                shown
+            };
+            let lead = format!("Stage {} ({shown}): ", at + 1);
+            match field {
+                "name" => {
+                    row.invalid = Some("name");
+                    said.push(format!("{lead}name: {}", problem.message));
+                }
+                "needs" => {
+                    row.invalid = Some("needs");
+                    said.push(format!("{lead}{}", problem.message));
+                }
+                _ => said.push(format!("{lead}{}", problem.message)),
+            }
+        }
+        said.join("; ")
+    }
+
     /// The write that the draft asks for: one draft per stage with a name.
     fn drafts(&self) -> Vec<StageDraft> {
         let live: HashSet<&str> = self.live().map(|r| r.key.as_str()).collect();
@@ -733,6 +778,12 @@ impl Draft {
         }
         lines
     }
+}
+
+/// `todo.stages[3].needs` is the fourth stage of a write and its field `needs`.
+fn stage_field(key: &str) -> Option<(usize, &str)> {
+    let (place, field) = key.strip_prefix("todo.stages[")?.split_once("].")?;
+    Some((place.parse().ok()?, field))
 }
 
 fn chip_label(row: &Row, number: usize) -> String {
@@ -906,9 +957,9 @@ fn stage_card(card: &Card<'_>) -> Html {
                 p.stage-now { strong { "In the item now: " } (now) }
             }
             @if keep(has.name) {
-                label.stage-name { "Name" input name="stage_name" value=(&row.name) autocomplete="off"; }
+                label.stage-name { "Name" input name="stage_name" value=(&row.name) autocomplete="off" aria-invalid=[(row.invalid == Some("name")).then_some("true")]; }
             }
-            fieldset.stage-needs {
+            fieldset.stage-needs aria-invalid=[(row.invalid == Some("needs")).then_some("true")] {
                 legend { "Needs" }
                 @if !card.chips {
                     span.page-muted { "Not shown while the form holds too many stages; the needs are kept" }
@@ -1185,6 +1236,9 @@ enum Done {
         status: StatusCode,
         /// `None` for a stale save: the page words it.
         sentence: Option<String>,
+        /// The problems of the op, which name stages by their place in the write; the page
+        /// words them by card once it has the draft.
+        problems: Vec<Problem>,
         loaded: Box<Loaded>,
     },
 }
@@ -1193,6 +1247,7 @@ fn refuse(status: StatusCode, sentence: impl ToString, loaded: Loaded) -> Done {
     Done::Refused {
         status,
         sentence: Some(sentence.to_string()),
+        problems: Vec::new(),
         loaded: Box::new(loaded),
     }
 }
@@ -1201,6 +1256,7 @@ fn stale(loaded: Loaded) -> Done {
     Done::Refused {
         status: StatusCode::CONFLICT,
         sentence: None,
+        problems: Vec::new(),
         loaded: Box::new(loaded),
     }
 }
@@ -1245,6 +1301,15 @@ fn save_stages(
         &user.actor,
     ) {
         Ok(_) => Ok(Done::Saved),
+        Err(OpError::Invalid(problems)) => {
+            let sentence = OpError::Invalid(problems.clone()).to_string();
+            Ok(Done::Refused {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                sentence: Some(sentence),
+                problems,
+                loaded: Box::new(loaded),
+            })
+        }
         Err(e) => match Issue::op(e)? {
             Issue(StatusCode::CONFLICT, _) => Ok(stale(look(store, id)?)),
             Issue(status, sentence) => Ok(refuse(status, sentence, loaded)),
@@ -1291,6 +1356,7 @@ pub async fn save(
         Done::Refused {
             status,
             sentence,
+            problems,
             loaded,
         } => {
             let Loaded { item, hash, origin } = *loaded;
@@ -1300,6 +1366,9 @@ pub async fn save(
             let mut draft = form.draft(Some(todo));
             let mut was = form.was.clone();
             let mut sentence = sentence;
+            if !problems.is_empty() {
+                sentence = Some(draft.explain(&problems));
+            }
             if status == StatusCode::CONFLICT {
                 let gone = draft.leave_out(todo);
                 was.retain(|stage| todo.stage(stage).is_some());

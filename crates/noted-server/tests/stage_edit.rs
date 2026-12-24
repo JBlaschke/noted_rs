@@ -921,6 +921,92 @@ async fn a_cycle_is_422_with_the_sentence_and_the_draft() {
 }
 
 #[tokio::test]
+async fn a_refusal_names_the_card_and_not_the_key_of_the_op() {
+    // A name that is too long, on the second card, with a blank first card that saving drops:
+    // the op calls it `todo.stages[0].name` and the page calls it by its card.
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+    post.set("stage_name", 0, "");
+    post.push("drop", "s30001");
+    post.set("stage_name", 1, &"x".repeat(201));
+    let before = snapshot(&b);
+    let page = document(send(&b, &post, 422).await).await;
+    assert_eq!(snapshot(&b), before);
+    let said = alert(&page);
+    assert!(!said.contains("todo.stages["), "{said}");
+    assert_eq!(
+        said,
+        format!(
+            "Stage 2 ({}…): name: expected 1 to 200 characters",
+            "x".repeat(40)
+        )
+    );
+    assert!(
+        page.select("#stage-1 input[name=stage_name]")
+            .is("[aria-invalid=true]")
+    );
+    assert_eq!(page.select("[aria-invalid]").length(), 1);
+    assert_eq!(values_of(&page, "stage_name")[1], "x".repeat(201));
+    assert!(page.select("main form[data-draft][data-unsaved]").exists());
+
+    // More prerequisites than a stage may have: the third of 34 cards, and its needs.
+    let b = Browser::new("store-v12", true).await;
+    let drafts: Vec<StageDraft> = (0..34)
+        .map(|i| StageDraft {
+            key: format!("k{i}"),
+            id: (i == 0).then(|| "s60001".to_owned()),
+            name: format!("Step {i}"),
+            needs: vec![],
+        })
+        .collect();
+    ops::replace_stages(
+        &b.store,
+        &item_id(T5),
+        drafts,
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+    let (shown, mut post) = editor(&b, T5, Order::Rendered).await;
+    let keys = values_of(&shown, "stage_key");
+    assert_eq!(keys.len(), 35, "34 cards and the blank one");
+    for (i, other) in keys.iter().enumerate().take(34) {
+        if i != 2 {
+            post.push("need", &format!("{}:{other}", keys[2]));
+        }
+    }
+    let before = snapshot(&b);
+    let page = document(send(&b, &post, 422).await).await;
+    assert_eq!(snapshot(&b), before);
+    assert_eq!(
+        alert(&page),
+        "Stage 3 (Step 2): at most 32 distinct prerequisites are allowed"
+    );
+    assert!(
+        page.select("#stage-2 fieldset.stage-needs")
+            .is("[aria-invalid=true]")
+    );
+    assert_eq!(page.select("[aria-invalid]").length(), 1);
+    assert_eq!(
+        page.select("#stage-2 input[name=need][checked]").length(),
+        33
+    );
+
+    // The last stage and a cycle keep their own sentences and mark no card.
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T5, Order::Rendered).await;
+    post.set("stage_name", 0, "");
+    let page = document(send(&b, &post, 422).await).await;
+    assert!(!alert(&page).contains("todo.stages["));
+    assert!(!page.select("[aria-invalid]").exists());
+    let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+    post.push("need", "s30001:s30003");
+    let page = document(send(&b, &post, 422).await).await;
+    assert!(alert(&page).starts_with("stage cycle"));
+    assert!(!page.select("[aria-invalid]").exists());
+}
+
+#[tokio::test]
 async fn the_last_stage_stays() {
     for order in ORDERS {
         let b = Browser::new("store-v12", true).await;
