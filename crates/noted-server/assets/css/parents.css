@@ -39,7 +39,8 @@
 .ptree-row > input { flex: none; margin: .3rem 0 0; }
 .ptree-text { display: grid; min-width: 0; flex: 1 1 auto; }
 .ptree-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s1); min-width: 0; }
-.ptree-line > .kind { flex: none; font-size: .85rem; }
+.ptree-name { display: flex; align-items: baseline; gap: var(--s1); min-width: 0; }
+.ptree-name > .kind { flex: none; font-size: .85rem; }
 .ptree-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .ptree-now, .ptree-note { flex: none; padding: 0 .4rem; border: 1px solid currentcolor; border-radius: 999px;
@@ -63,6 +64,8 @@
 .ptree-form .button-row { margin-block: 0; }
 .ptree-subject { margin: 0 0 var(--s3); overflow-wrap: anywhere; }
 .ptree:not(.ptree-wide) { max-width: 360px; }
+/* On a phone the open panel gets the whole row, as it does from 900 px, so it does not squeeze the value. */
+.side-edit:has(> .pop[open] .ptree) { grid-column: 1 / -1; }
 /* desktop */
 @media (min-width: 900px) {
   /* In the editor's Details column the open pop-over's summary rides on the value line, as it does in the
@@ -70,7 +73,8 @@
   .editor-details .side-row:has(> .side-edit > .pop[open]) { position: relative; }
   .editor-details .side-edit > .pop[open] { position: static; }
   .editor-details .side-edit:has(> .pop[open]) > .pop > summary { inset-block-start: calc(.86rem * 1.5); }
-  .editor-details .side-row:has(> .side-edit > .pop[open]) > .side-value { min-height: var(--control-h); }
+  .editor-details .side-row:has(> .side-edit > .pop[open]) > .side-value { min-height: var(--control-h);
+    padding-inline-end: 6rem; overflow-wrap: anywhere; }
 }
 @media (min-width: 1280px) {
   .ptree-list { max-height: 22rem; }

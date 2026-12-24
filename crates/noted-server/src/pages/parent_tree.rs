@@ -429,8 +429,10 @@ fn item_label(
             (radio(model.tree, &entry.id.to_string(), ticked))
             span.ptree-text {
                 span.ptree-line {
-                    (todo_mark(entry))
-                    span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
+                    span.ptree-name {
+                        (todo_mark(entry))
+                        span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
+                    }
                     @if now { span.ptree-now { "now" } }
                 }
                 @if let Some(parent) = deep_parent {
@@ -448,8 +450,10 @@ fn this_row(model: &Model<'_>, cand: &Cand<'_>) -> Html {
         span.ptree-row.ptree-this {
             span.ptree-text {
                 span.ptree-line {
-                    (todo_mark(cand.entry))
-                    span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
+                    span.ptree-name {
+                        (todo_mark(cand.entry))
+                        span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
+                    }
                     span.ptree-note { "this item" }
                 }
                 @if below > 0 { span.ptree-in { "and " (below) " below it" } }
