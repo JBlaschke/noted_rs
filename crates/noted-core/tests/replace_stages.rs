@@ -62,6 +62,18 @@ fn fixture(name: &str) -> (TempDir, Store) {
     (dir, store)
 }
 
+/// A copy of a fixture in which the text of one item is changed by hand before the store opens.
+fn fixture_edited(name: &str, item: &str, change: impl FnOnce(&str) -> String) -> (TempDir, Store) {
+    let dir = copy(name);
+    let path = dir.path().join(DocPath::item(&id_of(item)).as_str());
+    let text = fs::read_to_string(&path).unwrap();
+    let edited = change(&text);
+    assert_ne!(edited, text, "the edit found nothing to change");
+    fs::write(path, edited).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    (dir, store)
+}
+
 fn id_of(id: &str) -> ItemId {
     id.parse().unwrap()
 }
@@ -408,7 +420,8 @@ fn a_refused_draft_writes_nothing_and_says_why() {
     let error = refused(&s, &id, with(&|d| d[1].needs.push("ghost".into())), expect);
     assert_eq!(invalid_keys(&error), ["todo.stages[1].needs"]);
 
-    // The shared checks of `edit_stages`: a cycle and a need on itself.
+    // The shared checks of `edit_stages`: a cycle, and a need on itself, which names the row of
+    // the draft (a stage that is new has no id to name).
     let error = refused(
         &s,
         &id,
@@ -427,8 +440,9 @@ fn a_refused_draft_writes_nothing_and_says_why() {
         with(&|d| d[0].needs = vec!["s20001".into()]),
         expect,
     );
-    assert_eq!(invalid_keys(&error), ["todo.stages[s20001].needs"]);
+    assert_eq!(invalid_keys(&error), ["todo.stages[0].needs"]);
 
+    // Three stages of the item, then MAX + 1 new ones and the hub that needs them all.
     let error = refused(
         &s,
         &id,
@@ -442,8 +456,10 @@ fn a_refused_draft_writes_nothing_and_says_why() {
         }),
         expect,
     );
-    let keys = invalid_keys(&error);
-    assert!(keys.len() == 1 && keys[0].starts_with("todo.stages[") && keys[0].ends_with("].needs"));
+    assert_eq!(
+        invalid_keys(&error),
+        [format!("todo.stages[{}].needs", 3 + MAX_STAGE_NEEDS + 1)]
+    );
     assert!(
         error.to_string().contains(&MAX_STAGE_NEEDS.to_string()),
         "{error}"
@@ -468,6 +484,305 @@ fn a_refused_draft_writes_nothing_and_says_why() {
     )
     .unwrap()
     .unwrap();
+}
+
+fn messages(error: &OpError) -> Vec<&str> {
+    match error {
+        OpError::Invalid(problems) => problems.iter().map(|p| p.message.as_str()).collect(),
+        other => panic!("not an Invalid: {other:?}"),
+    }
+}
+
+#[test]
+fn a_need_on_itself_or_too_many_needs_name_the_row_of_the_draft_and_no_id() {
+    let (_dir, s) = fixture("store-v12");
+    let id = id_of(LOVELACE);
+    let (item, hash) = item_of(&s, &id);
+    let base = current(&item);
+    let expect = Expect::Hash(hash);
+
+    // A new stage that needs itself by its own key: the row of the draft, and a sentence with
+    // the name, where the fresh id is not known to anyone.
+    let mut drafts = base.clone();
+    drafts.push(draft("me", None, "  Archive ", &["me"]));
+    let error = refused(&s, &id, drafts, expect);
+    assert_eq!(invalid_keys(&error), ["todo.stages[3].needs"]);
+    assert_eq!(
+        messages(&error),
+        ["the stage \"Archive\" cannot need itself"]
+    );
+
+    // A kept stage that needs itself: the same refusal. `check_stages` would have refused it
+    // as `todo.stages[s20001].needs`; it is the same row of the draft now, also under a key
+    // that is not the id.
+    let mut drafts = base.clone();
+    drafts[0].needs = vec!["s20001".into()];
+    let error = refused(&s, &id, drafts, expect);
+    assert_eq!(invalid_keys(&error), ["todo.stages[0].needs"]);
+    assert_eq!(
+        messages(&error),
+        ["the stage \"Request Okta PAM OPA\" cannot need itself"]
+    );
+    let mut drafts = base.clone();
+    drafts[2].key = "last".into();
+    drafts[2].needs = vec!["s20001".into(), "last".into()];
+    drafts[0].key = "s20001".into();
+    drafts[1].needs = vec!["s20001".into()];
+    let error = refused(&s, &id, drafts, expect);
+    assert_eq!(invalid_keys(&error), ["todo.stages[2].needs"]);
+
+    // More than MAX_STAGE_NEEDS distinct needs on a new stage.
+    let keys: Vec<String> = (0..=MAX_STAGE_NEEDS).map(|n| format!("n{n}")).collect();
+    let with_hub = |needs: Vec<String>| {
+        let mut drafts = base.clone();
+        drafts.extend(keys.iter().map(|key| draft(key, None, key, &[])));
+        drafts.push(StageDraft {
+            needs,
+            ..draft("hub", None, "Hub", &[])
+        });
+        drafts
+    };
+    let error = refused(&s, &id, with_hub(keys.clone()), expect);
+    assert_eq!(
+        invalid_keys(&error),
+        [format!("todo.stages[{}].needs", 3 + keys.len())]
+    );
+    assert_eq!(
+        messages(&error),
+        [format!(
+            "at most {MAX_STAGE_NEEDS} distinct prerequisites are allowed"
+        )]
+    );
+
+    // The limit counts distinct needs: MAX of them, given twice, are fine.
+    let mut twice = keys[..MAX_STAGE_NEEDS].to_vec();
+    twice.extend_from_within(..);
+    replace(&s, &id, with_hub(twice), expect).unwrap().unwrap();
+    let (after, _) = item_of(&s, &id);
+    assert_eq!(
+        stages_of(&after).last().unwrap().needs.len(),
+        MAX_STAGE_NEEDS
+    );
+}
+
+#[test]
+fn a_kept_stage_that_already_needs_itself_is_not_refused_for_it() {
+    let (_dir, s) = fixture_edited("store-v12", HOPPER, |text| {
+        text.replace(
+            "needs = [\"s30001\"]\n",
+            "needs = [\"s30001\", \"s30002\"]\n",
+        )
+    });
+    let id = id_of(HOPPER);
+    let (before, hash) = item_of(&s, &id);
+    assert_eq!(stages_of(&before)[1].needs, ["s30001", "s30002"]);
+
+    let mut drafts = current(&before);
+    drafts[0].name = "Ask for the account".into();
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (after, hash) = item_of(&s, &id);
+    assert_eq!(stages_of(&after)[1], stages_of(&before)[1]);
+
+    // A second stage that comes to need itself is refused, as the first one would be new.
+    let mut drafts = current(&after);
+    drafts[2].needs.push("s30003".into());
+    let error = refused(&s, &id, drafts, Expect::Hash(hash));
+    assert_eq!(invalid_keys(&error), ["todo.stages[2].needs"]);
+}
+
+#[test]
+fn a_kept_stage_over_the_needs_limit_is_refused_only_when_it_grows() {
+    let (_dir, s) = fixture("store-v12");
+    let id = id_of(LOVELACE);
+    let mut item = item_of(&s, &id).0;
+    let ids: Vec<String> = (0..MAX_STAGE_NEEDS + 3)
+        .map(|n| format!("x{n:05}"))
+        .collect();
+    let todo = item.todo.as_mut().unwrap();
+    for stage_id in &ids {
+        let mut stage = Stage::new("step");
+        stage.id.clone_from(stage_id);
+        todo.stages.push(stage);
+    }
+    todo.stages[0].needs = ids[..MAX_STAGE_NEEDS + 2].to_vec();
+    fs::write(s.dir().join(DocPath::item(&id).as_str()), item.to_bytes()).unwrap();
+    s.reconcile().unwrap();
+    let (item, hash) = item_of(&s, &id);
+    assert_eq!(stages_of(&item)[0].needs.len(), MAX_STAGE_NEEDS + 2);
+    let base = current(&item);
+    let expect = Expect::Hash(hash);
+
+    // It grows by one: refused, with the row of the draft.
+    let mut drafts = base.clone();
+    drafts[0].needs = ids[..MAX_STAGE_NEEDS + 3].to_vec();
+    let error = refused(&s, &id, drafts, expect);
+    assert_eq!(invalid_keys(&error), ["todo.stages[0].needs"]);
+
+    // A draft that leaves it alone is written; stored damage is no reason to refuse.
+    let mut drafts = base.clone();
+    drafts[1].name = "Provision the account".into();
+    replace(&s, &id, drafts, expect).unwrap().unwrap();
+    let (after, hash) = item_of(&s, &id);
+    assert_eq!(stages_of(&after)[0], stages_of(&item)[0]);
+    assert_eq!(stages_of(&after)[1].name, "Provision the account");
+
+    // It shrinks and is still over the limit: accepted, and the time of the stage is set.
+    let mut drafts = current(&after);
+    drafts[0].needs = ids[..MAX_STAGE_NEEDS + 1].to_vec();
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (after, _) = item_of(&s, &id);
+    assert_eq!(stages_of(&after)[0].needs, ids[..MAX_STAGE_NEEDS + 1]);
+    assert_eq!(stages_of(&after)[0].updated, Some(after.updated));
+}
+
+#[test]
+fn a_kept_stage_keeps_the_keys_that_this_version_does_not_know() {
+    let (_dir, s) = fixture_edited("store-v12", HOPPER, |text| {
+        text.replace(
+            "id = \"s30002\"\n",
+            "id = \"s30002\"\nfuture_key = \"kept\"\n",
+        )
+    });
+    let id = id_of(HOPPER);
+    let (before, hash) = item_of(&s, &id);
+    let stored = stages_of(&before)[1].clone();
+    assert_eq!(
+        stored.extra.get("future_key").unwrap().as_str(),
+        Some("kept")
+    );
+
+    // The stage is renamed, loses its need and goes first, all in one draft.
+    let mut drafts = current(&before);
+    drafts[1].name = "Provision the Slurm account".into();
+    drafts[1].needs = vec![];
+    drafts.swap(0, 1);
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (after, hash) = item_of(&s, &id);
+    let kept = &stages_of(&after)[0];
+    assert_eq!(kept.id, "s30002");
+    assert_eq!(kept.name, "Provision the Slurm account");
+    assert!(kept.needs.is_empty());
+    assert_eq!(kept.note, stored.note);
+    assert_eq!(kept.extra, stored.extra);
+    assert!(read(&s, &DocPath::item(&id)).contains("future_key = \"kept\"\n"));
+
+    // Another stage is renamed and this one is left alone.
+    let mut drafts = current(&after);
+    drafts[1].name = "Request the account".into();
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (last, _) = item_of(&s, &id);
+    assert_eq!(stages_of(&last)[0], *kept);
+    assert!(read(&s, &DocPath::item(&id)).contains("future_key = \"kept\"\n"));
+}
+
+#[test]
+fn a_removed_stage_that_others_need_moves_no_time_of_theirs() {
+    let by_steps = fixture("store-v12");
+    let by_draft = fixture("store-v12");
+    let id = id_of(LOVELACE);
+    let (before, hash) = item_of(&by_draft.1, &id);
+    assert_eq!(stages_of(&before)[2].needs, ["s20001", "s20002"]);
+    assert_eq!(stages_of(&before)[2].updated, None);
+
+    ops::edit_stages(
+        &by_steps.1,
+        &id,
+        StagesEdit::Remove {
+            stage: "s20002".into(),
+        },
+        seen(&by_steps.1, &id),
+        ACTOR,
+    )
+    .unwrap();
+    let drafts = vec![
+        draft("a", Some("s20001"), "Request Okta PAM OPA", &[]),
+        draft("c", Some("s20003"), "Send welcome mail", &["a"]),
+    ];
+    replace(&by_draft.1, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+
+    let (stepped, _) = item_of(&by_steps.1, &id);
+    let (drafted, _) = item_of(&by_draft.1, &id);
+    assert_eq!(stages_of(&drafted)[1].needs, ["s20001"]);
+    assert_eq!(
+        stages_of(&drafted)[1].updated,
+        None,
+        "the dependent's time did not move"
+    );
+    assert_eq!(stages_of(&drafted), stages_of(&stepped));
+    assert_eq!(stages_of(&drafted)[0], stages_of(&before)[0]);
+
+    // A need that is also set differently in the same draft is an edit.
+    let (dir, s) = fixture("store-v12");
+    let _keep = dir;
+    let (before, hash) = item_of(&s, &id);
+    let drafts = vec![
+        draft("a", Some("s20001"), "Request Okta PAM OPA", &[]),
+        draft("c", Some("s20003"), "Send welcome mail", &[]),
+    ];
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (after, _) = item_of(&s, &id);
+    assert!(stages_of(&after)[1].needs.is_empty());
+    assert_eq!(stages_of(&after)[1].updated, Some(after.updated));
+    assert_eq!(stages_of(&after)[0], stages_of(&before)[0]);
+}
+
+#[test]
+fn a_list_equal_to_the_stored_one_in_normal_form_is_none_when_the_stored_bytes_are_not() {
+    // Stored needs out of order and given twice, and a stored name with padding.
+    let (_dir, s) = fixture_edited("store-v12", HOPPER, |text| {
+        text.replace(
+            "needs = [\"s30001\", \"s30002\"]",
+            "needs = [\"s30002\", \"s30001\", \"s30002\"]",
+        )
+        .replace(
+            "name = \"Send welcome mail\"",
+            "name = \" Send welcome mail \"",
+        )
+    });
+    let id = id_of(HOPPER);
+    let (before, hash) = item_of(&s, &id);
+    assert_eq!(stages_of(&before)[2].needs, ["s30002", "s30001", "s30002"]);
+    assert_eq!(stages_of(&before)[2].name, " Send welcome mail ");
+    let head = s.plan_head().unwrap();
+    let files_before = files(s.dir());
+
+    // The draft as stored, and the same list in normal form.
+    let as_stored = current(&before);
+    assert_eq!(
+        replace(&s, &id, as_stored, Expect::Hash(hash)).unwrap(),
+        None
+    );
+    let mut normal = current(&before);
+    normal[2].name = "Send welcome mail".into();
+    normal[2].needs = vec!["s30001".into(), "s30002".into()];
+    assert_eq!(replace(&s, &id, normal, Expect::Hash(hash)).unwrap(), None);
+    assert_eq!(files(s.dir()), files_before);
+    assert_eq!(s.plan_head().unwrap(), head);
+
+    // A draft that changes something else writes the list in normal form, and that is no edit
+    // of the stage: its time stays as it was.
+    let mut drafts = current(&before);
+    drafts[0].name = "Ask for the account".into();
+    replace(&s, &id, drafts, Expect::Hash(hash))
+        .unwrap()
+        .unwrap();
+    let (after, _) = item_of(&s, &id);
+    assert_eq!(stages_of(&after)[2].name, "Send welcome mail");
+    assert_eq!(stages_of(&after)[2].needs, ["s30001", "s30002"]);
+    assert_eq!(stages_of(&after)[2].updated, None);
+    assert_eq!(stages_of(&after)[0].updated, Some(after.updated));
 }
 
 #[test]
@@ -650,12 +965,16 @@ fn a_new_need_raises_the_schema_in_the_same_batch_and_a_plain_stage_does_not() {
 }
 
 // What `replace_stages` leaves is what the steps of `edit_stages` leave, up to the things
-// that differ by nature: the ids of new stages (replaced by their place), the times (a stage
-// is "touched" or has the old time) and the item's own time.
-fn shape(original: &Item, item: &Item) -> Vec<u8> {
+// that differ by nature: the ids of new stages (replaced by their place), the item's own time
+// and the value of a stage's time. A time is only read as "touched" (it is not the one that
+// `original` has) or "as stored"; the values are the clock's, which differs between two stores
+// that were set up a second apart. `original` is the item as the same store held it before.
+// `forgiven` names the stages whose steps touched them and left them as they were; a draft
+// sees only the net result and touches none of those.
+fn shape(original: &Item, item: &Item, forgiven: &BTreeSet<String>) -> Vec<u8> {
     let was = stages_of(original);
     let mut item = item.clone();
-    item.updated = original.updated;
+    item.updated = "2000-01-01T00:00:00Z".parse().unwrap();
     let todo = item.todo.as_mut().unwrap();
     let mut renamed = BTreeMap::new();
     for stage in &todo.stages {
@@ -664,6 +983,7 @@ fn shape(original: &Item, item: &Item) -> Vec<u8> {
         }
     }
     let touched: jiff::Timestamp = "2000-01-01T00:00:00Z".parse().unwrap();
+    let as_stored: jiff::Timestamp = "1999-01-01T00:00:00Z".parse().unwrap();
     for stage in &mut todo.stages {
         let old = was.iter().find(|old| old.id == stage.id);
         if let Some(id) = renamed.get(&stage.id) {
@@ -676,7 +996,9 @@ fn shape(original: &Item, item: &Item) -> Vec<u8> {
         }
         stage.needs.sort();
         stage.updated = match old {
-            Some(old) if old.name == stage.name && old.needs == stage.needs => old.updated,
+            Some(old) if old.updated == stage.updated || forgiven.contains(&stage.id) => {
+                old.updated.map(|_| as_stored)
+            }
             _ => Some(touched),
         };
     }
@@ -720,22 +1042,8 @@ fn apply(s: &Store, id: &ItemId, step: &Step) {
             stage: at(*stage),
             to: to % stages.len(),
         }),
-        Step::Remove { stage } => {
-            // A draft names the needs that stay, so the needs on the removed stage go first.
-            let gone = at(*stage);
-            for dependent in stages.iter().filter(|stage| stage.needs.contains(&gone)) {
-                edit(StagesEdit::SetNeeds {
-                    stage: dependent.id.clone(),
-                    needs: dependent
-                        .needs
-                        .iter()
-                        .filter(|n| **n != gone)
-                        .cloned()
-                        .collect(),
-                });
-            }
-            edit(StagesEdit::Remove { stage: gone });
-        }
+        // Stages that need the removed one lose that need in the shared write path.
+        Step::Remove { stage } => edit(StagesEdit::Remove { stage: at(*stage) }),
     }
 }
 
@@ -764,9 +1072,48 @@ fn equivalent(steps: &[Step]) {
     let drafts = draft_of(&original, &last);
     replace(&s2, &id, drafts, Expect::Hash(hash))
         .unwrap_or_else(|error| panic!("the draft of {steps:?} is refused: {error}"));
+    let by_draft = item_of(&s2, &id).0;
+
+    // A draft touches no stage that the steps left alone. It does not touch one whose steps
+    // came back to the start (a name set back, a need set and dropped): its name and its needs,
+    // less the stages that are gone, are what they were.
+    let was = stages_of(&original);
+    let gone: BTreeSet<_> = was
+        .iter()
+        .map(|stage| stage.id.as_str())
+        .filter(|id| stages_of(&last).iter().all(|stage| stage.id != *id))
+        .collect();
+    let mut forgiven = BTreeSet::new();
+    for new in stages_of(&by_draft) {
+        let Some(old) = was.iter().find(|old| old.id == new.id) else {
+            continue;
+        };
+        let by_steps = stages_of(&last).iter().find(|s| s.id == new.id).unwrap();
+        let (drafted, stepped) = (new.updated != old.updated, by_steps.updated != old.updated);
+        assert!(
+            !drafted || stepped,
+            "the draft touched {} and the steps did not: {steps:?}",
+            new.id
+        );
+        if stepped && !drafted {
+            let mut needs: Vec<_> = old
+                .needs
+                .iter()
+                .filter(|n| !gone.contains(n.as_str()))
+                .collect();
+            needs.sort();
+            assert_eq!(by_steps.name, old.name, "{steps:?}");
+            assert_eq!(
+                by_steps.needs.iter().collect::<Vec<_>>(),
+                needs,
+                "{steps:?}"
+            );
+            forgiven.insert(new.id.clone());
+        }
+    }
     assert_eq!(
-        shape(&original, &last),
-        shape(&original, &item_of(&s2, &id).0),
+        shape(&original, &last, &forgiven),
+        shape(&original, &by_draft, &BTreeSet::new()),
         "{steps:?}"
     );
 }
@@ -790,6 +1137,9 @@ fn a_draft_gives_the_item_that_the_steps_of_edit_stages_give() {
             name: 2,
         },
     ]);
+    // A bare Remove of a stage that others need: s20002 (needed by s20003), s20001 (by both).
+    equivalent(&[Step::Remove { stage: 1 }]);
+    equivalent(&[Step::Remove { stage: 0 }]);
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -861,6 +1211,7 @@ fn a_draft_writes_the_net_state_change_where_the_steps_write_a_state_and_its_opp
 
     // The same in one write: the todo stays open and the log is not touched.
     let (_by_draft, s2, id) = setup();
+    let (original_here, _) = item_of(&s2, &id);
     let drafts = vec![
         draft("a", Some("s20001"), "Request Okta PAM OPA", &[]),
         draft("b", Some("s20002"), "Provision Slurm account", &["a"]),
@@ -871,9 +1222,10 @@ fn a_draft_writes_the_net_state_change_where_the_steps_write_a_state_and_its_opp
     assert_eq!(written, paths(&[&DocPath::item(&id)]));
     assert_eq!(events_of(&s2, &id).len(), logged);
 
+    let none = BTreeSet::new();
     assert_eq!(
-        shape(&original, &item_of(&s1, &id).0),
-        shape(&original, &item_of(&s2, &id).0)
+        shape(&original, &item_of(&s1, &id).0, &none),
+        shape(&original_here, &item_of(&s2, &id).0, &none)
     );
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::limits::MAX_STAGE_NEEDS;
 
 /// One stage of the list that `replace_stages` writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,12 @@ fn apply_drafts(
         .zip(ids.iter().map(String::as_str))
         .collect();
     let t = todo(item)?;
+    let removed: BTreeSet<String> = t
+        .stages
+        .iter()
+        .filter(|old| !ids.contains(&old.id))
+        .map(|old| old.id.clone())
+        .collect();
     let mut stages = Vec::with_capacity(drafts.len());
     for (draft, id) in drafts.iter().zip(&ids) {
         let mut needs: Vec<String> = draft
@@ -73,7 +80,7 @@ fn apply_drafts(
         let name = draft.name.trim().to_owned();
         stages.push(match draft.id.as_deref().and_then(|id| t.stage(id)) {
             Some(old) => {
-                let edited = old.name != name || sorted(&old.needs) != needs;
+                let edited = old.name.trim() != name || normal_needs(old, &removed) != needs;
                 Stage {
                     name,
                     needs,
@@ -95,7 +102,8 @@ fn apply_drafts(
     let unchanged = t.stages.len() == stages.len()
         && t.stages.iter().zip(&stages).all(|(old, new)| {
             Stage {
-                needs: sorted(&old.needs),
+                name: old.name.trim().to_owned(),
+                needs: normal_needs(old, &removed),
                 ..old.clone()
             } == *new
         });
@@ -105,15 +113,25 @@ fn apply_drafts(
     Ok(!unchanged)
 }
 
-fn sorted(needs: &[String]) -> Vec<String> {
-    let mut needs = needs.to_vec();
+// The needs of a stored stage as the op writes them: sorted, without repeats, and without the
+// stages that the draft removes (the shared write path drops those).
+fn normal_needs(stage: &Stage, removed: &BTreeSet<String>) -> Vec<String> {
+    let mut needs: Vec<String> = stage
+        .needs
+        .iter()
+        .filter(|need| !removed.contains(*need))
+        .cloned()
+        .collect();
     needs.sort_unstable();
     needs.dedup();
     needs
 }
 
-// The refusals that need no write path: the item is a todo, the list is not empty, every key
-// is there once, every id is a stage of the item and named once, every need is a key.
+// The refusals that need no write path, in the order of DESIGN.md §5.4: the item is a todo, the
+// list is not empty, every key is there once, every id is a stage of the item and named once,
+// and then, row by row, every need is a key, no need is the stage itself and the needs do not
+// grow past the limit. A key names the row of the draft (`todo.stages[n]`), because a new stage
+// has no id yet; the shared checks of `check_stages` name a stage by its id and never see a draft.
 fn check_drafts(item: &mut Item, drafts: &[StageDraft]) -> Result<(), OpError> {
     let item_id = item.id;
     let t = todo(item)?;
@@ -149,10 +167,34 @@ fn check_drafts(item: &mut Item, drafts: &[StageDraft]) -> Result<(), OpError> {
         }
     }
     for (n, draft) in drafts.iter().enumerate() {
+        let key = format!("todo.stages[{n}].needs");
         if let Some(need) = draft.needs.iter().find(|n| !keys.contains(n.as_str())) {
             return Err(invalid(
-                &format!("todo.stages[{n}].needs"),
+                &key,
                 format!("the prerequisite {need:?} is not a stage of the list"),
+            ));
+        }
+        // What the stage already needs is not a refusal, as in `graph::check_change`: stored
+        // damage is never a reason to refuse a write (§4.3 "The lock").
+        let stored = draft.id.as_deref().and_then(|id| t.stage(id));
+        let stored_needs: BTreeSet<&str> = stored
+            .map(|old| old.needs.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        if draft.needs.contains(&draft.key)
+            && !stored.is_some_and(|old| stored_needs.contains(old.id.as_str()))
+        {
+            let name = draft.name.trim();
+            let name = if name.is_empty() { &draft.key } else { name };
+            return Err(invalid(
+                &key,
+                format!("the stage {name:?} cannot need itself"),
+            ));
+        }
+        let distinct: BTreeSet<&str> = draft.needs.iter().map(String::as_str).collect();
+        if distinct.len() > MAX_STAGE_NEEDS && distinct.len() > stored_needs.len() {
+            return Err(invalid(
+                &key,
+                format!("at most {MAX_STAGE_NEEDS} distinct prerequisites are allowed"),
             ));
         }
     }
