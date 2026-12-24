@@ -7283,7 +7283,7 @@ the wireframes).**
   marked "added elsewhere", a kept card whose name, needs or place differ from the item now
   marked "In the item now: named X · needs A, B · place n" (the differing parts only; the sentence
   says how many cards are marked and that saving again writes the draft over them) and a stage
-  in `was` that is gone left out and named in the sentence; refused (422): the op's sentence in plain words with the draft kept; no script: the
+  in `was` that is gone left out and named in the sentence; refused (422): the op's sentence in plain words with the draft kept; at `GRAPH_MAX_NODES` (200) stages the page draws no blank card and "Add stage" is off with the reason beside the cards, a post of more than 200 rows (a script can still add one) is 422 with the form drawn again and every typed text in it (the needs as hidden fields, no graph), and a todo that already holds more has no form, only the sentence that points to `noted todo stage`; no script: the
   workflow editor's no-script form (each action posts the form and the server draws it again),
   Save the last button. **Reached from** the item page's Stages section (a "Stages" header line
   with the origin, "Started from workflow NAME" or, for a todo with no workflow, "Own stages",
