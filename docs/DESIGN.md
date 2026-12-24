@@ -1623,6 +1623,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 // v1.3 (D44): MAX_FILE_NAME_BYTES (120; usize), MAX_FILE_EXT_BYTES (16; usize) and
 //   FILE_HEAD_BYTES (8 KiB; usize: what `media_type_for` and the magic-byte check read, §4.6)
+// M11 (D49): MAX_GIT_ADDRESS_BYTES (1024; usize), MAX_GIT_REF_BYTES (255; usize) and
+//   MAX_GIT_PATH_BYTES (1024; usize): the bounds of a repository's address, ref and folder (§4.2)
 ```
 
 ### 5.2 `noted-core`: model
@@ -1641,6 +1643,8 @@ pub struct Item {                         // PartialEq
 pub struct Resource {                     // PartialEq
     pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
     pub file: Option<Hash>,               // v1.3 (D44): a file resource; `url` is then "" (the reader sets it so)
+    pub git: Option<String>,              // M11 (D48): a repository's address; `url` is then "" (the reader sets it so)
+    pub git_ref: Option<String>, pub git_path: Option<String>, pub git_web: Option<String>,   // M11: the parts (§4.2)
     pub archive: Option<Hash>,            // stored as "sha256:<64 hex>"
     pub archived_at: Option<jiff::Timestamp>,
     pub extra: toml::Table,               // unknown keys of this [[resources]] table
@@ -1789,7 +1793,11 @@ impl Todo {
     pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
     pub fn is_waiting(&self, stage: &str) -> bool;        // = !graph::waiting_for(..).is_empty()
 }
-impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, a note with a line break (§4.7)
+impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, a note with a line break (§4.7); v1.3: a file; M11: a repository
+impl Resource {                           // M11 (D48): the one place that tells the kinds apart
+    pub fn kind(&self) -> ResourceKind;                   // file, else repository, else link (§4.2 rule 1)
+    pub fn repository(&self) -> Option<Repository>;       // Some when `git` is set (repository.rs, §5.4)
+}
 // `Stage::note` keeps its type; it is Markdown and may have several lines (D30).
 // `Item::normalize` also sorts and dedupes every `needs`, removes the final line breaks of
 // every stage and resource note and drops a note that is empty or only white space.
@@ -2813,6 +2821,103 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
 | `import_file` | none | as `seal_file` | n/a |
 | `attach_file` | the item's hash | the item, `noted.toml` when raised | the blob and description, unreferenced |
 | `remove_resource` | the item's hash | the item | nothing; the blob stays |
+
+**Repositories and a todo's stages (M11; D47 to D49; WP-153 declares `replace_stages`,
+WP-157 the rest).** Every op takes the version its author saw and refuses a stale one
+(`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can
+fix is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
+
+```rust
+// ops/stages.rs (WP-153)
+pub struct StageDraft {                   // Debug, Clone, PartialEq, Eq
+    pub key: String,                      // unique in the list, not empty: the form's `stage_key`
+    pub id: Option<String>,               // Some: a stage that the item has; None: a new stage
+    pub name: String,
+    pub needs: Vec<String>,               // the `key`s of other drafts
+}
+pub fn replace_stages(store: &Store, id: &ItemId, drafts: Vec<StageDraft>, expect: Expect, actor: &str)
+    -> Result<Option<Change>, OpError>;   // Ok(None): the result is what is stored, nothing is written
+
+// repository.rs (WP-157; pure, no I/O)
+pub struct Repository {                   // Debug, Clone, PartialEq, Eq; what `Resource::repository()` assembles
+    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
+}
+pub fn check_address(address: &str) -> Result<(), String>;    // D49; Err is a plain sentence, lower-case, no full stop
+pub fn check_ref(reference: &str) -> Result<(), String>;      // §4.2 rule 2
+pub fn check_folder(path: &str) -> Result<String, String>;    // §4.2 rule 2; Ok is the folder with one trailing `/` dropped
+impl Repository {
+    pub fn clone_command(&self) -> String;                    // below
+    pub fn directory(&self) -> Option<String>;                // the directory `git clone` makes: the last part of the address's path without `.git`
+    pub fn open_url(&self) -> Option<String>;                 // `web`, else `address` when it starts with `http://` or `https://`, else None
+}
+
+// item.rs (WP-157)
+pub enum ResourceKind { Link, File, Repository }              // Copy; `Resource::kind()` (§4.2 rule 1)
+
+// ops.rs (WP-157)
+pub struct NewRepository {                // Default
+    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
+    pub title: Option<String>, pub note: Option<String>,
+}
+pub struct RepositoryEdit {               // Default; the four parts are replaced together
+    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
+}
+// ResourcePatch (above) gains one field:
+//     pub repository: Option<RepositoryEdit>,    // None: unchanged; refused (Invalid) for a link or a file
+pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Expect, actor: &str)
+    -> Result<(String, Change), OpError>;         // the new resource's id, as add_resource
+```
+
+* **`replace_stages`** (D47) is one item write through the shared write path. In this order:
+  `expect` is checked as for every item write; the item must be a todo (`NotATodo`); an empty
+  list is `LastStage`; a `key` that is empty or repeated, an `id` that the item lacks
+  (`UnknownStage`) or that two drafts name, and a need that names no draft are `Invalid` with the
+  key `todo.stages[n].…` (n is the row of the draft); a name is trimmed and checked by
+  `Item::validate` in the shared write path, which refuses it when it is empty, has a line
+  break or is over `MAX_STAGE_NAME_CHARS` (key `todo.stages[n].name`; `edit_stages` has no
+  check of its own either). The new list is the drafts in their order: a stage with an `id`
+  keeps its `status` and `note` and takes the draft's `name` and `needs` (mapped from keys to
+  ids, then sorted and deduplicated as `Item::normalize` does), and its `updated` is set to now
+  only when its name or needs changed, as `Rename` and `SetNeeds` set it; a stage with no `id`
+  is `not_started`, with no note, a fresh id and `updated` now, as `Add` makes it. The list
+  goes through `check_stages` and so `graph::check_change(Some(old),
+  new)` (§5.2): a need on itself or on an unknown stage, more than `MAX_STAGE_NEEDS` needs and
+  a cycle are refused exactly as `edit_stages` refuses them (`check_stages` maps an unknown need
+  and too many needs to `Invalid`, key `todo.stages[ID].needs`, and a cycle to
+  `OpError::StageCycle`); no status changes, so nothing is `Waiting`. A stage that is
+  removed takes its status and note with it, and every need that named it is dropped by the
+  shared write path (`clear_removed_stage_needs`). `todo.workflow` is not touched, `todo.state`
+  is derived as always, no `stage` event is written (§4.4), and `Ok(None)` is returned when the
+  new item has the stored bytes. **The page asks the author before a stage that has a status
+  other than `not_started` or a note goes (the box `drop`, D47); the op does not, as
+  `edit_stages` `Remove` does not.** Nothing is saved partly: a refusal anywhere writes nothing.
+* **`add_repository`** is one item write that checks `expect`: it adds a resource with `git`
+  and the parts set, `title` and `note` as given, no `url`, no `file`, and raises `noted.toml`
+  to schema 2 in the same batch when needed (the shared write path, §4.7). White space at
+  both ends of every text is trimmed and a blank part is absent; then `check_address`,
+  `check_ref`, `check_folder` and, for `web`, the check that a link's address gets (`Invalid`,
+  keys `resources[n].git`, `.git_ref`, `.git_path`, `.git_web`); a title is one line of at most
+  `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`). A repository
+  that equals one already on the item is added again: the author may want two titles, and the
+  op does not guess.
+* **`edit_resource`** with `repository: Some(..)` replaces the four parts together in one write
+  that checks `expect`, with the checks above; a `url` for a repository is refused (`Invalid`,
+  key `resources[n].url`, "a repository has no link address") as is a `repository` for a link or
+  a file ("a link is not a repository"); a title of a repository may be removed. A patch that
+  equals the stored values writes nothing and returns `Ok(None)`. `set_archive` refuses a
+  repository as it does a file. `remove_resource` and `set_resource_note` work unchanged.
+* **`Repository::clone_command()`** is `git clone ADDRESS`, and, when the repository has a
+  `reference` and `directory()` is `Some`, ` && git -C DIR checkout REF` (so a branch, a tag
+  and a commit all work). An argument that has a character outside `A-Za-z0-9@%+=:,./_-` is put
+  in single quotes with an inner `'` written `'\''`. The folder is not in the command; a page
+  shows it beside it. The address and the reference cannot start with `-`, so neither can
+  become an option. The function is pure, and the browser, the TUI and the CLI print its text.
+
+| Op | Version it checks | Writes | A stale `expect` leaves |
+|---|---|---|---|
+| `replace_stages` | the item's hash | the item | nothing |
+| `add_repository` | the item's hash | the item, `noted.toml` when raised | nothing |
+| `edit_resource` (a repository) | the item's hash | the item | nothing |
 
 ### 5.5 `noted-sync`
 
