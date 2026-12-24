@@ -2265,3 +2265,69 @@ fn an_edit_that_changes_no_address_in_meaning_says_the_link_is_unchanged() {
     let message = state.shared.message.as_ref().expect("a message");
     assert_eq!(message.text, "nothing written; the link is unchanged");
 }
+
+#[test]
+fn a_todo_with_its_own_stages_is_the_last_entry_of_the_chooser() {
+    use noted_tui::app::OpRequest;
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "t");
+    let frame = render_to_string(&state, 120, 40);
+    let slugs: Vec<String> = state
+        .shared
+        .workflows
+        .iter()
+        .map(|(slug, _)| slug.clone())
+        .collect();
+    assert!(!slugs.is_empty());
+    let last = frame
+        .find("None, my own stages")
+        .expect("the entry is drawn");
+    assert!(
+        slugs
+            .iter()
+            .all(|slug| frame.find(slug.as_str()).is_some_and(|at| at < last))
+    );
+    keys(&mut state, &store, &"j".repeat(slugs.len()));
+    keys(&mut state, &store, "\n");
+    keys(&mut state, &store, "My own plan");
+    let effects = noted_tui::update(
+        &mut state,
+        Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    let [Effect::Op { request, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let OpRequest::Create(_, new) = request.as_ref() else {
+        panic!("{request:?}")
+    };
+    assert_eq!((new.kind, new.title.as_str()), (Kind::Todo, "My own plan"));
+    assert!(new.own_stages);
+    assert_eq!(new.workflow, None);
+    // The op writes a todo with no workflow and the one stage "Done".
+    let reply = noted_tui::app::perform(
+        &store,
+        "test",
+        &Effect::Op {
+            owner: noted_tui::ViewId::Item,
+            request: request.clone(),
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(&reply, Msg::OpDone(done) if done.result.is_ok()),
+        "{reply:?}"
+    );
+    drive(&mut state, &store, [reload(&store)]);
+    let index = &state.shared.index;
+    let made = index
+        .entries()
+        .into_iter()
+        .find(|e| e.title == "My own plan")
+        .unwrap()
+        .id;
+    let todo = ops::load_item(&store, &made).unwrap().0.todo.unwrap();
+    assert_eq!(todo.workflow, None);
+    assert_eq!(todo.stages.len(), 1);
+    assert_eq!(todo.stages[0].name, "Done");
+}

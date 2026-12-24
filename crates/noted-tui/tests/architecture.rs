@@ -1521,7 +1521,13 @@ fn docked_commands_leave_room_for_the_notice_and_status() {
 fn parent_choice_filters_by_a_literal_case_insensitive_substring() {
     use noted_tui::app::render_to_string;
     let (mut state, store, _dir) = common::fixture("store-v12");
-    for (filter, matches) in [("disk Order", false), ("DER sPaRe", true)] {
+    // The rows are the outline's, filtered as drawn: the indent is part of the row, and the
+    // heading of the prompt is not.
+    for (filter, matches) in [
+        ("disk Order", false),
+        ("  DER sPaRe", false),
+        ("DER sPaRe", true),
+    ] {
         drive(
             &mut state,
             &store,
@@ -1529,6 +1535,7 @@ fn parent_choice_filters_by_a_literal_case_insensitive_substring() {
         );
         let frame = render_to_string(&state, 80, 24);
         let (_, prompt) = frame.split_once("new parent").unwrap();
+        let (_, prompt) = prompt.split_once('\n').unwrap();
         assert!(prompt.contains(filter));
         assert_eq!(prompt.contains("Order spare disks"), matches);
         assert_eq!(prompt.contains("no matches"), !matches);
