@@ -2,11 +2,12 @@
 //! moved here from `item.rs` unchanged (WP-131).
 
 use super::item::{
-    Issue, current_version, expected, id, load, page, parent, parent_select, redirect, unavailable,
+    Issue, current_version, expected, id, load, page, parent, redirect, unavailable,
 };
 use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
 use crate::pages::layout::{self, PageError, escape_nuls, lf};
+use crate::pages::parent_tree::{ParentTree, Place, chosen_text, parent_tree};
 use crate::render::{RenderCtx, render_markdown};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -150,51 +151,6 @@ fn workflow_name(options: &WorkflowOptions, slug: Option<&str>) -> String {
         .map_or_else(|| slug.to_owned(), |(_, w)| w.name.clone())
 }
 
-/// One parent that an item can be placed under: the value, the depth in the tree, the title
-/// and whether it is the present one.
-type ParentChoice = (String, usize, String, bool);
-
-/// The parents an item can be placed under, as the Parent `<select>` lists them.
-fn parent_choices(index: &Index, selected: &str, exclude: Option<ItemId>) -> Vec<ParentChoice> {
-    let selected_id: Option<ItemId> = selected.parse().ok();
-    let mut pending: Vec<_> = index
-        .roots()
-        .iter()
-        .chain(index.lost())
-        .rev()
-        .map(|id| (id, 0usize))
-        .collect();
-    let mut choices = vec![(String::new(), 0, "Root".to_owned(), selected.is_empty())];
-    let mut listed = false;
-    while let Some((id, depth)) = pending.pop() {
-        if Some(*id) == exclude {
-            continue;
-        }
-        if let Some(entry) = index.get(id) {
-            listed |= Some(entry.id) == selected_id;
-            choices.push((
-                entry.id.to_string(),
-                depth.min(16),
-                entry.title.clone(),
-                Some(entry.id) == selected_id,
-            ));
-        }
-        pending.extend(index.children(id).iter().rev().map(|id| (id, depth + 1)));
-    }
-    if !selected.is_empty() && !listed {
-        choices.insert(
-            1,
-            (
-                selected.to_owned(),
-                0,
-                "Unavailable parent".to_owned(),
-                true,
-            ),
-        );
-    }
-    choices
-}
-
 /// The title of a parent for a sentence, or what stands in for one that the index lacks.
 fn parent_title(index: &Index, parent: ItemId) -> String {
     index
@@ -302,19 +258,18 @@ fn details(
             picked: typed.contains(name),
         })
         .collect();
-    let parents = parent_choices(index, parent, current.map(|(i, _)| i.id));
-    // The indent is decoration (`aria-hidden`): the summary shows the row without it.
-    let parent_options: Vec<_> = parents
-        .iter()
-        .map(|(value, depth, title, picked)| layout::PickOption {
-            value,
-            label: html! {
-                @if *depth > 0 { span aria-hidden="true" { ("— ".repeat(*depth)) } }
-                (title)
-            },
-            picked: *picked,
-        })
-        .collect();
+    let tree = ParentTree {
+        index,
+        name: "parent",
+        chosen: parent,
+        exclude: current.map(|(i, _)| i.id),
+        query: "",
+        place: if current.is_some() {
+            Place::Editor
+        } else {
+            Place::New
+        },
+    };
     // The checked radio comes last: a reader that takes the last value of a name (the tests'
     // harness) then reads the kind the page shows, and the stylesheet puts Note before Todo.
     let kinds = if kind == "todo" {
@@ -351,10 +306,18 @@ fn details(
             label { "Due" input type="date" name="due" value=(&form.due); }
             @if !form.due.is_empty() && form.due.parse::<jiff::civil::Date>().is_err() { p.errors { "Submitted date: " (&form.due) } }
         }
-        div.editor-row {
-            label { "Parent" (parent_select(index, parent, current.map(|(i, _)| i.id))) }
-            (pick_pop("Choose parent", layout::picker("parent", &parent_options, false, layout::PickKind::Into), cancel))
-        }
+        (layout::side_row(
+            "Parent",
+            html! { span data-tree-chosen { (chosen_text(&tree)) } },
+            Some(layout::pop(
+                html! { "Choose…" },
+                html! {
+                    (parent_tree(&tree))
+                    (layout::button_row(vec![html! { a.btn.secondary data-cancel hidden href=(cancel) { "Cancel" } }]))
+                },
+                false,
+            )),
+        ))
         @if let Some(note) = parent_note { p.editor-hint { (note) } }
         @if form.escaped_body || form.body.contains('\0') {
             input type="hidden" name="escaped_body" value="true";
