@@ -782,6 +782,48 @@ async fn a_store_with_nothing_to_move_under_says_so_and_disables_move() {
 }
 
 #[tokio::test]
+async fn the_two_path_lines_are_one_line_each_and_chosen_is_hidden_while_it_is_now_under() {
+    let b = Browser::new("store-v12", false).await;
+    // The item page: nothing chosen yet, so "Chosen" is drawn and `hidden`; both carry the whole path.
+    let page = b.get(&format!("/items/{T1}")).await;
+    let lines = page.select("aside p.ptree-state");
+    assert_eq!(lines.length(), 2);
+    let now = lines.first();
+    assert!(now.select(".ptree-key").text().contains("Now under"));
+    assert!(now.attr("hidden").is_none());
+    assert_eq!(
+        now.select(".ptree-path bdi").attr("title").as_deref(),
+        Some("Operations")
+    );
+    let chosen = lines.last();
+    assert!(chosen.select(".ptree-key").text().contains("Chosen"));
+    assert!(chosen.attr("hidden").is_some(), "equal to the other line");
+    assert!(chosen.select("bdi[data-tree-chosen]").exists());
+    assert!(!now.select("bdi[data-tree-chosen]").exists());
+    // The new-item page has no "Now under", so its "Chosen" line is the one that shows.
+    let page = b.get(&format!("/items/new?parent={N1}")).await;
+    let lines = page.select("p.ptree-state");
+    assert_eq!(lines.length(), 1);
+    assert!(lines.attr("hidden").is_none());
+    // The wider view: the panel holds the subject, the Find field, the lines and the buttons; the
+    // list and its sentences are one body beside it.
+    let page = b.get(&format!("/items/{T1}/move")).await;
+    let panel = page.select("form.ptree-form .ptree-panel");
+    assert_eq!(panel.length(), 1);
+    assert!(panel.select(".ptree-subject").exists());
+    assert!(panel.select("input[data-tree-search]").exists());
+    assert_eq!(panel.select("p.ptree-state").length(), 2);
+    assert_eq!(panel.select("button[value=to]").length(), 1);
+    assert!(!panel.select("[data-tree]").exists());
+    assert_eq!(page.select(".ptree-body > [data-tree]").length(), 1);
+    // The editor's Parent field: the parent's own title, the whole path as its `title`.
+    let page = b.get(&format!("/items/{T1}/edit")).await;
+    let value = page.select("span.ptree-value[data-tree-chosen=title]");
+    assert_eq!(value.text().trim(), "Operations");
+    assert_eq!(value.attr("title").as_deref(), Some("Operations"));
+}
+
+#[tokio::test]
 async fn the_wider_view_is_a_page_with_a_find_form_that_posts_to_the_move_route() {
     let b = Browser::new("store-v12", false).await;
     let page = b.get(&format!("/items/{T1}/move")).await;
