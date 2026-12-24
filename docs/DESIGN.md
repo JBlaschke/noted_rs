@@ -409,8 +409,9 @@ and the CLI commands of (4) and (5). **Not lifted:** no dependency is added, no 
 `store-basic`), no Node runs in a Cargo build, the CodeMirror bundle is not rebuilt,
 `js/core.js` and `window.noted` are not touched, "Vim and input" of §10.3 is not edited, and no
 other declaration, route, hook, `Cargo.toml` or `Cargo.lock` changes. WP-151 (big and raw links)
-and WP-152 (the stage graph in the TUI's preview) are dispatched before this design is merged
-and write their own sentences; M11 relies only on what PLAN.md M11 says it needs of them.
+is dispatched before this design is merged and writes its own sentences, and WP-152 (the stage
+graph in the TUI's preview) is merged (`8b0cf49`) and wrote the sentence of §9 "Items"; M11
+relies only on what PLAN.md M11 says it needs of them.
 **Compatibility adapters (v1.2).** A `todo!()` body is safe only where no v1.1 path reaches it.
 Where a rename or a changed signature of §5 puts a new item on a v1.1 path, the skeleton gives
 it a working body that does what v1.1 did, so every v1.1 test passes; the package that
@@ -6261,10 +6262,11 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   graph, the arrow keys and `hjkl` walk to the nearest node along the edges (`graph_step`,
   moved from `views/workflows.rs` to `widgets/graph.rs` with its tests), and the list's keys
   (add after, rename, remove with its confirmation, the needs picker, move) apply to the
-  focused node. The graph is drawn whenever the pane is wide enough and the todo has a stage
-  with a need or a parent or a child (the rule of v1.3 is widened: today only with a parent,
-  a child or a need, `views/item.rs`); `offers` for the new keys is false in compact mode,
-  which keeps v1.2's list. `ops::replace_stages` has no TUI request: each edit here is one
+  focused node. The graph is drawn by the rule of §9 "Items" for the preview (WP-152, merged):
+  whenever the todo has an edge to draw and the drawing fits the pane's width; the Item view
+  already draws it by that rule (`views/item.rs`), so WP-160 changes no drawing rule, and where
+  no graph is drawn there is no graph focus and the keys do what they do today; `offers` for the
+  new keys is false in compact mode, which keeps v1.2's list. `ops::replace_stages` has no TUI request: each edit here is one
   complete, valid gesture, so there is no draft to save (Q40 lets the owner drop this part
   without changing anything else).
 * **Repositories (D48; WP-159).** In the Resources panel a repository is a row and two lines:
@@ -9261,8 +9263,8 @@ weaken it. Each case below names the package and the file it goes in.
   `noted/tests/repo_commands.rs` (new). *Stage graph* (WP-160): `Tab` moves the focus between the
   list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the
   tests of `graph_step` move with it to `widgets/graph.rs` and keep their assertions), a list
-  key acts on the focused node, the graph is drawn when the pane is wide enough and a stage
-  has a need; `noted todo stage add|rename|mv|rm` (WP-153; `noted/tests/todo_stage_commands.rs`,
+  key acts on the focused node, no graph focus where no graph is drawn (the rule of §9 "Items");
+  `noted todo stage add|rename|mv|rm` (WP-153; `noted/tests/todo_stage_commands.rs`,
   new): each is one `edit_stages` call, a stale hash and the last stage are exit 1 with the
   op's message and nothing written.
 * **What changes in the present tests (M11).** Only the tests that read the parent control

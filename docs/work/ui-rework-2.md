@@ -15,7 +15,7 @@ could not see it. The look wanted is in the wireframes; each package looks at wh
 | Owner's point | Becomes | Where | Packages |
 |---|---|---|---|
 | Fix 2: a very big link (753 characters with a JSON query) cannot be added | An address with such characters is stored percent-encoded; no length limit is added; all three front ends | WP-151 (dispatched; §5) | WP-151 |
-| Feature 2: the stage graph in the TUI's todo preview | The preview draws the graph for every todo that has stages and room for it | WP-152 (dispatched; §5) | WP-152 |
+| Feature 2: the stage graph in the TUI's todo preview | The preview draws the graph whenever the todo has an edge to draw and the drawing fits the pane (else a list) | WP-152 (merged, `8b0cf49`; §5) | WP-152 |
 | Fix 1: changing the parent is "janky"; mangled for long titles and deep nesting | A **tree browser**: nested lists with radios, search, the current place shown, a wider view as a page; in the TUI the same tree as an outline | §2, D46 | WP-154, WP-155 |
 | Feature 3: an "ad-hoc workflow" in the todo editor | A **todo's own stages**: one page with the graph editor of the Workflows page, saved in one write by one new op; the CLI learns to add, rename, remove and move a todo's stages; the TUI keeps its Stages panel and gets the graph as a focus | §3, D47 | WP-153, WP-156, WP-160 |
 | Feature 1: git repositories as a third kind of resource | A **repository resource**, by reference only: an address, an optional branch, tag or commit, an optional folder, an optional web address; `noted` never runs `git` and never contacts the address | §4, D48, D49 | WP-157, WP-158, WP-159 |
@@ -191,7 +191,7 @@ page route, five hooks.
 ### 2.6 TUI
 
 The Items view is already an outline, so the move prompt becomes that outline (WP-155; the file is
-`views/items.rs`, which WP-152 owns until it is merged).
+`views/items.rs`, in which WP-152 (merged, `8b0cf49`) changed the preview's lines).
 
 ```
  Move “Prepare the launch checklist for the autumn campaign” under
@@ -358,9 +358,11 @@ step is valid by itself); the stage is "its id, its 1-based number or a unique p
 hash. What it gets is the **graph as a focus**: Tab moves the panel's focus between the list and the graph
 (as the Workflows view moves between its panes), the arrow keys and `hjkl` walk to the nearest node along the
 edges (`graph_step` of `views/workflows.rs`, moved to `widgets/graph.rs`), and the list's keys (add after,
-rename, remove with its confirmation, needs picker, move) apply to the focused node. The graph is drawn
-whenever the pane is wide enough and a stage has a need (today only with a parent, a child or a need,
-`views/item.rs:1460-1463`). The browser's one-write draft and live preview are exempt (D43's "live previews");
+rename, remove with its confirmation, needs picker, move) apply to the focused node. The graph is drawn by the
+rule that WP-152 merged for the preview (`DESIGN.md` §9 "Items"): whenever the todo has an edge to draw (a `needs`
+that names a stage of the todo, or a tracker link) and the drawing fits the pane's width; the Item view already
+draws it so (`views/item.rs:1460-1500`), WP-160 changes no drawing rule, and where no graph is drawn there is no
+graph focus. The browser's one-write draft and live preview are exempt (D43's "live previews");
 each TUI edit is complete and valid, so there is no half-saved graph to fear there.
 
 ### 3.3 The op, and why it is one
@@ -571,11 +573,15 @@ and the reading validator unchanged, in all three front ends, and writes its own
 needs only this of it: it merges **before** WP-153, WP-154 and WP-157 start, because it owns the link lines of
 `ops.rs`, `item.rs` and `pages/item.rs`; and `git_web` goes through the same address function as a link.
 
-**WP-152, the stage graph in the TUI's todo preview (tier M).** Finding (checked): the graph is drawn only when
-`wide && (links.parent.is_some() || links.child_count > 0)` and the layout has edges, else a plain list
-(`views/items.rs:1927-1951`). WP-152 draws it for every todo with stages when the pane is wide enough, the list
-as the fallback. M11 needs only this of it: it merges before WP-155 and WP-159 start, which edit other lines of the
-same file.
+**WP-152, the stage graph in the TUI's todo preview (tier M): merged on `main` (`8b0cf49`).** Finding (checked at
+`83e90c0`): the graph was drawn only when `wide && (links.parent.is_some() || links.child_count > 0)` and the layout
+had edges, else a plain list (`views/items.rs:1927-1951`; those lines have moved). Its rule, as merged and written in
+`DESIGN.md` §9 "Items": a todo's stages are drawn as the Item view's graph (statuses, names, `needs` edges, tracker
+links, and a dim `Cycle: X needs Y` line under it for each dependency that closes a cycle) whenever the todo has an
+edge to draw (a `needs` that names a stage of the todo, or a tracker link) and the drawing fits the pane's width, a
+stage name shortened down to 12 columns; otherwise as a list, one stage to a row; a Compact frame's preview obeys
+the same rule; the scroll range counts the graph's rows. WP-160 refers to that sentence and has no rule of its own.
+M11 needs nothing else of it.
 
 ## 6. Underneath
 
@@ -659,12 +665,12 @@ test of sync's wire form, no snapshot outside `items__*` and `item__*` changes.
 Six waves, never more than two packages at once (PLAN.md M11). The owner's fixes come first.
 
 ```
-fixes   WP-151 | WP-152 (running) → WP-154 → WP-155
+fixes   WP-151 | WP-152 (merged) → WP-154 → WP-155
 stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
 repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
 last    WP-154 + WP-156 + WP-158 → WP-161
         WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
-waves   1. WP-151 | WP-152 (running)
+waves   1. WP-151 | WP-152 (merged)
         2. WP-153 | WP-154
         3. WP-155 | WP-156
         4. WP-157 | WP-160

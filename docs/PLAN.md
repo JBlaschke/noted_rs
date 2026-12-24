@@ -108,7 +108,7 @@ M10 WP-122 → WP-131 | WP-132
     WP-135 + WP-145 → WP-135b
     WP-135b + WP-146 → WP-147
     WP-140 + WP-146 → WP-148
-M11 WP-143 → WP-151 | WP-152 | WP-153      (WP-151 and WP-152 were dispatched on their own; M11 starts at WP-153)
+M11 WP-143 → WP-151 | WP-152 | WP-153      (WP-151 and WP-152 were dispatched on their own, WP-152 is merged; M11 starts at WP-153)
     WP-151 | WP-152 → WP-154 → WP-155
     WP-153 → WP-156 (also WP-154) | WP-160 (also WP-155)
     WP-151 + WP-153 → WP-157 → WP-158 (also WP-156) | WP-159 (also WP-160 and WP-152)
@@ -2479,7 +2479,7 @@ items name `DESIGN.md` §3 "what D43 to D45 lift"); the orchestrator keeps them.
 ### M11 — the owner's second round: a parent tree, a todo's own stages, repositories
 
 The reason is the owner's feedback of 2026-12-24 (`docs/work/ui-feedback-2.md`: five points, among
-them two fixes that are dispatched on their own, WP-151 and WP-152). The design, with a
+them two fixes that were dispatched on their own, WP-151 and WP-152, the second merged). The design, with a
 wireframe, the controls and the hooks of every page and view, is `docs/work/ui-rework-2.md`:
 **read it first**. The contract is D46–D49 and the parts of §3, §4.2, §4.7 (one bullet), §5, §6,
 §9, §10, §11 and §12 (Q30–Q42) marked "M11" or "**Changed (M11)**". The rules of §2 hold, and
@@ -2555,17 +2555,18 @@ WP of this milestone:
 
 **Order.** At most two WPs run at once and those of one wave own disjoint files (the
 orchestrator checks it as for M10). WP-151 and WP-152 were dispatched before this design and
-are wave 1; M11 relies only on their order: both are merged before the packages that name
-them in "After", because they own lines of `ops.rs`, `item.rs`, `pages/item.rs` and
-`views/items.rs`.
+are wave 1: WP-152 is merged (`8b0cf49`), WP-151 is in its review round. M11 relies only on
+their order: WP-151 is merged before the packages that name it in "After", because it owns
+lines of `ops.rs`, `item.rs` and `pages/item.rs`; WP-152's lines of `views/items.rs` are on
+`main`.
 
 ```
-fixes   WP-151 | WP-152 (running) → WP-154 → WP-155
+fixes   WP-151 | WP-152 (merged) → WP-154 → WP-155
 stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
 repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
 last    WP-154 + WP-156 + WP-158 → WP-161
         WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
-waves   1. WP-151 | WP-152 (running)
+waves   1. WP-151 | WP-152 (merged)
         2. WP-153 | WP-154
         3. WP-155 | WP-156
         4. WP-157 | WP-160
@@ -2601,7 +2602,7 @@ address in the old front ends for that window, and no release is made inside it.
 | `noted-core/src/ops/stages.rs`, `tests/replace_stages.rs` | WP-153 alone |
 | `noted-core/src/{item,limits,lib}.rs`, `repository.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (one test literal each), `tests/{item_format,repository,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157 alone |
 | `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
-| `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
+| `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph; merged) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
 | `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-155 (the one entry of the workflow chooser) → WP-160 (the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
 | `noted-tui/src/widgets/graph.rs`, `views/workflows.rs` | WP-160 (`graph_step` moves from `workflows.rs` to `graph.rs` with its tests; the Workflows view calls it there) |
 | `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`; `cli.rs` also `AddArgs::own_stages`, and the one line of `cmd/items.rs` `add` that reads it) |
@@ -2616,10 +2617,12 @@ orchestrator is its entry; the finding is in `ui-rework-2.md` §5) · wave 1, ru
 * Size: its own.
 
 **WP-152 — The stage graph in the TUI's todo preview** · Tier **M** · dispatched before this
-design · wave 1, running
-* Owns: what its prompt says (`views/items.rs` lines 1927–1951 and the snapshots of the
-  preview). M11 relies only on this: it merges **before** WP-155 and WP-159 start.
-* Size: its own.
+design · wave 1, **merged** (`8b0cf49`)
+* Owns: nothing now. It changed the preview's lines of `views/items.rs` and its snapshots, and
+  wrote the sentence of `DESIGN.md` §9 "Items" (a todo's stages are the Item view's graph
+  whenever the todo has an edge to draw and the drawing fits the pane's width, else a list).
+  WP-155, WP-159 and WP-160 start from `main` with it, and WP-160 refers to that sentence.
+* Size: its own, spent.
 
 **WP-153 — A todo's stages in one write, and `noted todo stage`** · Tier **H** · second review
 (a write that replaces whole lists and so can drop history; the version it checks) · wave 2 ·
@@ -2696,7 +2699,7 @@ path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link l
   the "in PARENT" line.
 * Size: **8 h**.
 
-**WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-152 and WP-154 merged
+**WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-154 merged (WP-152 is on `main`)
 * Owns: `noted-tui/src/views/items.rs` (the arm `Action::Move` and a pure row builder in the same
   file, and the workflow chooser's one entry "None, my own stages", Q42), the same one entry in
   the chooser of `views/item.rs` (the `Pending::Workflow` arm), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
@@ -2830,8 +2833,8 @@ WP-157 and WP-156 merged
   1100 px, 390 and 320 px only that every action is reachable.
 * Size: **7 h**.
 
-**WP-159 — Repositories in the TUI and the CLI** · Tier **M** · wave 5 · After: WP-157, WP-160 and
-WP-152 merged (and WP-153: `cli.rs` and the README block)
+**WP-159 — Repositories in the TUI and the CLI** · Tier **M** · wave 5 · After: WP-157, WP-160 merged
+(and WP-153: `cli.rs` and the README block)
 * Owns: the files that the table gives to WP-159: `noted-tui/src/{app,keymap,worker}.rs` (the
   lines of `OpRequest::AddRepository`, its arm and the keys), `views/item.rs` (the Resources
   panel), `views/items.rs` (`links()` only), `views/editor.rs` (line 218), `tests/{item,items,
@@ -2867,8 +2870,9 @@ WP-155 merged · droppable (Q40)
   Stages panel.
 * Do: `ui-rework-2.md` §3.2 (TUI), `DESIGN.md` §9 "M11" (the second bullet). `Tab` moves between
   the list and the graph, the arrows and `hjkl` walk along the edges, and the list's keys act on
-  the focused node; the graph is drawn when the pane is wide enough and the todo has a stage with a
-  need or a parent or a child. Every edit stays one `edit_stages` request with the hash as drawn;
+  the focused node; the graph is drawn by the rule of `DESIGN.md` §9 "Items" (WP-152, merged:
+  an edge to draw and a drawing that fits the width), which the Item view already follows, so
+  where none is drawn there is no focus. Every edit stays one `edit_stages` request with the hash as drawn;
   the compact view is v1.2's.
 * Accept: the case "Stage graph" of §11, each line by a test; the moved `graph_step` tests keep
   their assertions and pass in `widgets/graph.rs`; snapshots at 160×45 and 120×40; the three
@@ -2918,10 +2922,10 @@ WP-158, WP-159 and WP-160 merged
 
 **Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed time:
 WP-153 5, WP-154 8, WP-155 4, WP-156 9, WP-157 10, WP-158 7, WP-159 7, WP-160 5, WP-161 9,
-WP-162 4: **68 hours** of work in all (WP-151 and WP-152 are sized by their own prompts), of which **5
+WP-162 4: **68 hours** of work in all (WP-151 is sized by its own prompt; WP-152 is merged), of which **5
 are the stage graph in the TUI** (WP-160, droppable) and **24 the repositories** (WP-157,
 WP-158 and WP-159). With two workers and the order above, the longer package of each wave sets
-the time: about 8 hours for wave 2 (the rest of batch 1 once WP-151 and WP-152 are merged), 19 for
+the time: about 8 hours for wave 2 (the rest of batch 1 once WP-151 is merged), 19 for
 batch 2 (waves 3 and 4: 9 and 10) and 16 for batch 3 (waves 5 and 6: 7 and 9), 43 in all, plus
 the orchestrator's review between waves. Phone and small terminal are not in it.
 
