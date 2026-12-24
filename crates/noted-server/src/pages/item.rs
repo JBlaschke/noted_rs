@@ -1844,7 +1844,7 @@ mod tests {
             .unwrap();
             assert_eq!(response.status(), status);
             let page = Document::from(text(response).await);
-            let open = page.select("[data-side] details[open]");
+            let open = page.select("[data-side] details[data-pop][open]");
             assert_eq!(open.length(), 1);
             let form = open.select("form[data-unsaved]");
             assert_eq!(form.select("[role=alert]").text().as_ref(), reason);
@@ -1884,7 +1884,12 @@ mod tests {
                 );
             }
             assert!(!ordinary.select("form[data-unsaved]").exists());
-            assert_eq!(ordinary.select("[data-side] details[open]").length(), 0);
+            assert_eq!(
+                ordinary
+                    .select("[data-side] details[data-pop][open]")
+                    .length(),
+                0
+            );
         }
     }
 

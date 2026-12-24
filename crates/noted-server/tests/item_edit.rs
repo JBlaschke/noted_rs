@@ -513,7 +513,7 @@ async fn a_refused_parent_is_422_with_the_typed_fields_and_writes_nothing() {
             .map(|radio| radio.attr("value").unwrap().to_string())
             .collect();
         if reason == "unknown" {
-            assert_eq!(ticked, [parent.clone()], "{reason}");
+            assert_eq!(ticked, std::slice::from_ref(&parent), "{reason}");
         } else {
             assert!(ticked.is_empty(), "{reason}: {ticked:?}");
             assert!(
