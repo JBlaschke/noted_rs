@@ -105,8 +105,10 @@
   .stage-edit .stage-needs label:has(input:checked) { order: -1; white-space: normal; }
   .stage-edit .stage-needs input { scroll-margin-block: 10px; }
 
-  /* Save and Cancel stay in view at the foot of the stages column, over the cards that scroll by. */
-  .stage-edit > .button-row { position: sticky; inset-block-end: 0; z-index: 3; margin: 0; padding-block: var(--s3); border-top: 1px solid var(--line); background: var(--bg); }
+  /* Save and Cancel stay in view at the foot of the stages column, over the cards that scroll by.
+     The page scrolls inside main, and a sticky box keeps off the padding of its scroller: the
+     negative offset puts the row on the edge of the window, where no card shows under it. */
+  .stage-edit > .button-row { position: sticky; inset-block-end: calc(-1 * var(--s5)); z-index: 3; margin: 0; padding-block: var(--s3); border-top: 1px solid var(--line); background: var(--bg); }
 }
 
 @media (min-width: 1280px) {

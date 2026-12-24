@@ -2040,7 +2040,7 @@ async fn the_short_cards_and_the_save_row_belong_to_the_stage_page_only() {
         ".stage-edit > .button-row",
         &[
             "position: sticky",
-            "inset-block-end: 0",
+            "inset-block-end: calc(-1 * var(--s5))",
             "background: var(--bg)",
         ],
     );
