@@ -7036,7 +7036,7 @@ form post without JavaScript.
   `(pointer: coarse)`.
 * **Tokens (`base.css`).** Space `--s1` … `--s6` = 4, 8, 12, 16, 24, 32 px. `--gutter` 16 px,
   24 px from 900 px, 32 px from 1280 px. `--header-h` 52 px. `--control-h` 32 px (44 px where
-  the pointer is coarse). `--measure` 76 ch (rendered Markdown and descriptions). `--side` the
+  the pointer is coarse). `--measure` 76 ch (a token that no rule uses since the owner's `a6e8465`, below). `--side` the
   side column: 300 px, 340 px from 1280 px, 360 px from 1920 px (the item page's side column, the
   editor page's details column and its drawer). `--col-min` 264 px and
   `--col-max` 380 px (the board's columns). Added to the colour tokens, light and dark:
@@ -7049,7 +7049,7 @@ form post without JavaScript.
   preview use the same sizes.
 * **Page grid.** The content has no maximum width from 900 px (v1.2's 1280 px cap is dropped);
   between the gutters each page uses its own grid: Board, Items and the editor pages the full
-  width, the item page a main column and `--side`. Prose is capped at `--measure`.
+  width, the item page a main column and `--side`. Prose is not capped (the owner's change `a6e8465`, 2026-12-21: rendered Markdown uses the width of its column; before it was capped at `--measure`).
 * **Controls.** A text field, search field, `<select>`, date field and `<textarea>` row share
   `--control-h`, a 6 px radius and the same padding. The focus ring is 2 px in `--accent` with
   a 2 px offset, never removed. Buttons are `btn` (primary), `btn secondary`, `btn quiet`
