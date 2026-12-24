@@ -294,6 +294,51 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
   * **Report.** As M9's: every changed test and snapshot with its reason and the invariant that
     now holds, every environment skipped, the browser or terminal looked at, and for a package
     that adds a hook, route or file, where it is declared.
+* **M11 (WP-151 … WP-162).** `docs/PLAN.md` M11 has the milestone's rules, `docs/work/ui-rework-2.md`
+  the design, and the contract is D46–D49, Q30–Q42 and the parts of `DESIGN.md` marked "M11" or
+  "**Changed (M11)**". For these WPs the bullet "M10" holds, with the changes below; "M9" and
+  "Frozen declarations" do not apply.
+  * **Unfrozen, and only this** (`DESIGN.md` §3 "Changed (M11): what M11 unfreezes and lifts"
+    lists it). Five routes (`GET /items/{id}/move`, `GET` and `POST /items/{id}/workflow`,
+    `POST /items/{id}/workflow/preview`, `POST /items/{id}/repositories`) and the field `then` of
+    `POST /items`; the value `-` of its field `workflow`; the fields `was`, `drop` and `git*`;
+    the modules `pages/{parent_tree,stage_edit,repositories}.rs` and
+    `noted-core/src/repository.rs`; `css/parents.css` and `js/parents.js` with their lines in
+    `ASSETS` and the two `concat!`; the hooks of §10.3 "Hooks of M11"; the
+    TUI's `OpRequest::AddRepository`, the repository fields of `OpRequest::EditResource`, the keys of
+    §9 "M11" and the entry "None, my own stages" of the two workflow choosers; `noted repo`,
+    `noted todo stage` and the flag `--own-stages` of `noted add`; the value `parent` of `data-pick` is
+    gone. Each page WP adds its `pub mod` line, its route lines and, for WP-154, its asset
+    lines in the first commit and changes nothing else of `lib.rs`, `app.rs` and `assets.rs`.
+    Every other declaration, dependency, `Cargo.toml`, `Cargo.lock`, route, hook, fixture and
+    `js/core.js` stays frozen, and the CodeMirror bundle is not rebuilt.
+  * **Lifted, item by item** (the pattern of D43 to D45; the owner of each is the WP named):
+    (WP-153) `ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of
+    `create_item` that read it (Q42); (WP-157a) the keys `git`, `git_ref`, `git_path` and
+    `git_web` of `[[resources]]` (a stored format), `Item::needs_schema_2` and the
+    classifier of `store::required_schema`, the merge of the four keys, `Resource`'s fields,
+    `ResourceKind` and `repository.rs` as an empty stub; (WP-157b) `repository.rs`, three
+    constants of `limits`, `ops::add_repository` and `ResourcePatch::repository`; the one bullet "Git resources (M11, D48)" of §4.7, which WP-150
+    wrote and no package edits again; (WP-153, WP-155, WP-159, WP-160) the TUI request, keys and
+    chooser entry, the two CLI commands and the flag `--own-stages`. `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited otherwise,
+    and the three example blocks that `item_format.rs` and `config.rs` read from §4 keep their
+    marker lines. A package that needs more than its list stops and reports it.
+  * **What stays.** What M10 says stays, and: a stale save keeps the typed text and the stage
+    page and the Parent pop-over redraw with it (409, 422, `data-unsaved`); every write carries
+    the version its author saw (an item's `hash`; for the stage page also the item's `hash` with
+    one `was` per stage drawn); a script only adds a gesture to a form; no front end gets a
+    second path to the store; a repository is a reference, `noted` never runs `git` and never
+    contacts its address (Q30), and no address starts with `-`; readable damage is never a
+    reason to refuse a write or a transfer; every `noted serve` and syncing device runs an M11
+    build before the first repository is added (Q31; a build before M11 stops sync at that item
+    and nothing fences it); "Stages" is a todo's own list and "workflow" the
+    ready-made ones (Q34).
+  * **Look at it and report.** As M10: the browser at 1280 and 1920 px (and 900 and 1100) with
+    the pop-overs and the new page's controls open, and the terminal at 160×45 and 120×40, on a
+    copy of `store-v12`; the phone and 80×24 only still work; Safari and Firefox are not run
+    (Q13). The report adds the old and the new invariant of every test of `DESIGN.md` §11
+    "What changes in the present tests (M11)" that the package changed, and says which step it
+    could not run.
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use
