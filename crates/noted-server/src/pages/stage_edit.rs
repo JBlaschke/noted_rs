@@ -797,6 +797,29 @@ impl Draft {
                 }
             })
             .collect();
+        // A stored need on a stage that is not in the list cannot be drawn, so a save as drawn
+        // does not write it.
+        for row in self.live() {
+            let Some(stage) = todo.stage(&row.id) else {
+                continue;
+            };
+            let lost = stage
+                .needs
+                .iter()
+                .filter(|need| todo.stage(need).is_none())
+                .count();
+            match lost {
+                0 => {}
+                1 => lines.push(format!(
+                    "{} needs a stage that is no longer in the list; saving drops that need.",
+                    called(stage)
+                )),
+                n => lines.push(format!(
+                    "{} needs {n} stages that are no longer in the list; saving drops those needs.",
+                    called(stage)
+                )),
+            }
+        }
         let live: HashMap<&str, &Row> = self.live().map(|r| (r.key.as_str(), r)).collect();
         for row in self.live() {
             let Some(stage) = todo.stage(&row.id) else {

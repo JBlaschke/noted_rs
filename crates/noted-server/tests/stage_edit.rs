@@ -1495,6 +1495,19 @@ async fn stored_damage_is_drawn_and_never_blocks_a_save_and_the_page_can_repair_
         "both edges of the stored cycle"
     );
     assert!(page.select("p.workflow-cycle").exists());
+    // The list says in one line that the need that cannot be drawn is dropped by this save.
+    let effects = page.select("[data-effects]").text().to_string();
+    assert!(
+        effects
+            .contains("Drain needs a stage that is no longer in the list; saving drops that need."),
+        "{effects}"
+    );
+    assert_eq!(
+        effects.matches("no longer in the list").count(),
+        1,
+        "{effects}"
+    );
+    assert!(!effects.contains("Nothing is removed"), "{effects}");
     // A save of the draft as drawn is not refused for damage that was already stored: the
     // need that cannot be drawn goes, the cycle stays, one write.
     let seq = b.store.head_seq();

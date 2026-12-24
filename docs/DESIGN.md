@@ -7279,7 +7279,8 @@ the wireframes).**
   stage:** a card whose name is empty (typed so, or stored so) is a stage that saving removes; a
   stored one carries the line "This stage has no name: type one, or saving removes it", "What
   saving does" and the box `drop` call it "the stage with no name", and "Nothing is removed" is
-  said only when no stage is left out. **States:** a todo with one
+  said only when no stage is left out; a stored need on a stage that is no longer in the list is
+  not drawn, and "What saving does" says in one line per stage that saving drops it. **States:** a todo with one
   stage: the stage's "✕" is disabled and the server answers `LastStage` as 422 "a todo needs at
   least one stage"; a note: 404 with the sentence "only a todo has stages"; stale (409): the
   page again with the typed draft, the current status of every kept stage, the current hash
@@ -7287,7 +7288,7 @@ the wireframes).**
   marked "added elsewhere", a kept card whose name, needs or place differ from the item now
   marked "In the item now: named X · needs A, B · place n" (the differing parts only; the sentence
   says how many cards are marked and that saving again writes the draft over them) and a stage
-  in `was` that is gone left out and named in the sentence; refused (422): the op's sentence in plain words with the draft kept; at `GRAPH_MAX_NODES` (200) stages the page draws no blank card and "Add stage" is off with the reason beside the cards, a post of more than 200 rows (a script can still add one) is 422 with the form drawn again and every typed text in it (the needs as hidden fields, no graph), and a todo that already holds more has no form, only the sentence that points to `noted todo stage`; no script: the
+  in `was` that is gone left out and named in the sentence; refused (422): the op's sentence in plain words with the draft kept, a stage named as "Stage N (NAME)" by its card number and never by the op's `todo.stages[N]`, and `aria-invalid` on the field of that card that it names; `drop` carries stage ids only, and a form that no page of ours drew (a `stage_key` that two cards share, a `need` that names a key no card has) is 422 with the draft drawn again, as on the Workflows page ("repeated stage key", "unknown stage key in need"); at `GRAPH_MAX_NODES` (200) stages the page draws no blank card and "Add stage" is off with the reason beside the cards, a post of more than 200 rows (a script can still add one) is 422 with the form drawn again and every typed text in it (the needs as hidden fields, no graph), and a todo that already holds more has no form, only the sentence that points to `noted todo stage`; no script: the
   workflow editor's no-script form (each action posts the form and the server draws it again),
   Save the last button. **Reached from** the item page's Stages section (a "Stages" header line
   with the origin, "Started from workflow NAME" or, for a todo with no workflow, "Own stages",
