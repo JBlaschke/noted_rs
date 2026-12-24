@@ -1907,3 +1907,571 @@ fn the_due_column_shows_the_date_and_turns_red_when_overdue() {
     keys(&mut other, &other_store, "2");
     assert!(!render_to_string(&other, 160, 45).contains(" Dec"));
 }
+
+// WP-155: the move prompt is an outline (D46) and the workflow chooser has its last entry (Q42).
+
+const OPERATIONS: &str = "01M8RQKRF80000000000000001";
+const LOVELACE_ID: &str = "01M8RQKSEG0000000000000002";
+const HOPPER: &str = "01M8RQKTDR0000000000000003";
+
+fn id(text: &str) -> noted_core::ItemId {
+    text.parse().unwrap()
+}
+
+/// The rows of the open `Choice` prompt, as the view built them.
+fn outline(state: &State) -> Vec<String> {
+    match &state.prompt.as_ref().expect("a prompt is open").kind {
+        noted_tui::widgets::prompt::PromptKind::Choice { options, .. } => options.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn selected_row(state: &State) -> usize {
+    match &state.prompt.as_ref().unwrap().kind {
+        noted_tui::widgets::prompt::PromptKind::Choice { selected, .. } => *selected,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The text below the prompt's heading.
+fn prompt_text(frame: &str) -> &str {
+    let (_, below) = frame
+        .split_once("new parent of")
+        .expect("the prompt is drawn");
+    below.split_once('\n').map_or("", |(_, rows)| rows)
+}
+
+fn select_by_keys(state: &mut State, store: &Store, wanted: noted_core::ItemId) {
+    keys(state, store, "g");
+    for _ in 0..60 {
+        if selected(state, store) == wanted {
+            return;
+        }
+        keys(state, store, "j");
+    }
+    panic!("{wanted} was not reached");
+}
+
+/// Asks for the new parent of Hopper, a child of the first root.
+fn ask_to_move_hopper(state: &mut State, store: &Store) {
+    keys(state, store, "l");
+    select_by_keys(state, store, id(HOPPER));
+    keys(state, store, "m");
+}
+
+fn reload(state: &mut State, store: &Store) {
+    drive(
+        state,
+        store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(store).unwrap(),
+        ))],
+    );
+}
+
+#[test]
+fn the_move_outline_lists_the_whole_tree_without_the_item_and_its_subtree() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    ask_to_move_hopper(&mut state, &store);
+    let rows = [
+        "Top level",
+        "Operations (now)",
+        "  Onboard new user: A. Lovelace",
+        "  Rebuild the login node",
+        "Order spare disks",
+        "Renew the TLS certificate",
+        "Retire the old scratch file system",
+        "Order a replacement PSU",
+        "Runbook: Slurm",
+    ];
+    assert_eq!(outline(&state), rows);
+    assert_eq!(selected_row(&state), 1, "the current parent is selected");
+    for (width, height) in [(160, 45), (120, 40), (80, 24)] {
+        resize(&mut state, &store, width, height);
+        let frame = render_to_string(&state, width, height);
+        let text = prompt_text(&frame);
+        for row in rows {
+            assert!(text.contains(row), "{width}x{height}: {row}\n{frame}");
+        }
+        assert!(
+            !text.contains("G. Hopper"),
+            "the item itself is not offered"
+        );
+        assert!(frame.contains("new parent of “Onboard new user: G. Hopper”"));
+        assert!(
+            frame
+                .lines()
+                .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(width))
+        );
+    }
+    // A root item: "Top level" is where it is now, and its subtree is not listed.
+    keys(&mut state, &store, "\x1b");
+    select_by_keys(&mut state, &store, id(OPERATIONS));
+    keys(&mut state, &store, "m");
+    let rows = outline(&state);
+    assert_eq!(rows[0], "Top level (now)");
+    assert_eq!(selected_row(&state), 0);
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|r| !r.contains("Onboard") && !r.starts_with(' '))
+    );
+}
+
+#[test]
+fn the_outline_frames_of_store_v12_are_the_snapshots() {
+    for (width, height) in [(160, 45), (120, 40)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        ask_to_move_hopper(&mut state, &store);
+        insta::assert_snapshot!(
+            format!("move_outline_{width}x{height}"),
+            render_to_string(&state, width, height)
+        );
+    }
+}
+
+/// A copy of `store-v12` with a branch nine levels deep, titles of 120 columns, two items that
+/// share a title and one more item, "Mover", at the third level of the branch.
+struct Deep {
+    state: State,
+    store: Store,
+    _dir: tempfile::TempDir,
+    chain: Vec<noted_core::ItemId>,
+    mover: noted_core::ItemId,
+    twins: [noted_core::ItemId; 2],
+}
+
+fn long_title(level: usize) -> String {
+    format!("Level {level}: {}", "a very long title ".repeat(7))[..120].to_owned()
+}
+
+fn deep() -> Deep {
+    let (mut state, store, dir) = fixture("store-v12", 160, 45);
+    let create = |state: &State, title: String, place| {
+        noted_core::ops::create_item(
+            &store,
+            &state.shared.index,
+            noted_core::ops::NewItem {
+                kind: Kind::Note,
+                title,
+                place,
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap()
+        .0
+    };
+    let mut chain: Vec<noted_core::ItemId> = vec![];
+    for level in 0..9 {
+        let place = match chain.last() {
+            Some(parent) => noted_core::ops::Placement::Last(Some(*parent)),
+            None => noted_core::ops::Placement::Last(None),
+        };
+        let made = create(&state, long_title(level), place);
+        chain.push(made);
+        reload(&mut state, &store);
+    }
+    let mover = create(
+        &state,
+        "Mover".into(),
+        noted_core::ops::Placement::Last(Some(chain[3])),
+    );
+    reload(&mut state, &store);
+    let first = create(
+        &state,
+        "Twin".into(),
+        noted_core::ops::Placement::Last(None),
+    );
+    reload(&mut state, &store);
+    let second = create(
+        &state,
+        "Twin".into(),
+        noted_core::ops::Placement::Last(Some(chain[1])),
+    );
+    reload(&mut state, &store);
+    Deep {
+        state,
+        store,
+        _dir: dir,
+        chain,
+        mover,
+        twins: [first, second],
+    }
+}
+
+/// Opens the branch down to `Mover` in the list and asks for its new parent.
+fn open_outline(deep: &mut Deep) {
+    for id in deep.chain.iter().take(4) {
+        select_by_keys(&mut deep.state, &deep.store, *id);
+        keys(&mut deep.state, &deep.store, "l");
+    }
+    select_by_keys(&mut deep.state, &deep.store, deep.mover);
+    keys(&mut deep.state, &deep.store, "m");
+}
+
+#[test]
+fn a_deep_branch_with_long_titles_keeps_its_place_and_cuts_every_title() {
+    let mut deep = deep();
+    open_outline(&mut deep);
+    let rows = outline(&deep.state);
+    let first = rows
+        .iter()
+        .position(|r| r.starts_with("Level 0:"))
+        .expect("level 0 is listed");
+    for level in 0..9usize {
+        let row = &rows[first + level];
+        let indent = row.len() - row.trim_start().len();
+        assert_eq!(indent, (level * 2).min(12), "{row:?}");
+        let title = row.trim_start();
+        assert!(title.starts_with(&format!("Level {level}:")), "{row:?}");
+        // Sixty columns for the title, then the marks.
+        let shown = title.split("  in ").next().unwrap();
+        let shown = shown.strip_suffix(" (now)").unwrap_or(shown);
+        assert!(
+            unicode_width::UnicodeWidthStr::width(shown) <= 60,
+            "{row:?}"
+        );
+        assert!(shown.ends_with('…'), "{row:?}");
+        if level < 7 {
+            assert!(!row.contains("  in "), "{row:?}");
+        } else {
+            let parent = long_title(level - 1);
+            let cut: String = parent.chars().take(23).collect();
+            assert!(row.ends_with(&format!("  in {cut}…")), "{row:?}");
+        }
+    }
+    // `Mover` is at the third level of the branch, and it is not offered to itself.
+    assert!(rows.iter().all(|r| !r.contains("Mover")));
+    // The current parent is the selected row, and it carries "(now)".
+    let selected = selected_row(&deep.state);
+    assert!(rows[selected].contains("Level 3:") && rows[selected].ends_with(" (now)"));
+    assert_eq!(selected, first + 3);
+    // Two rows share a title: both, and only both, carry an id of six characters.
+    let twins: Vec<&String> = rows
+        .iter()
+        .filter(|r| r.trim_start().starts_with("Twin"))
+        .collect();
+    assert_eq!(twins.len(), 2, "{rows:?}");
+    // The list order is the tree's: the twin below the branch comes before the one at the top.
+    for (row, id) in twins.iter().zip([deep.twins[1], deep.twins[0]]) {
+        let tail: String = id
+            .to_string()
+            .chars()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        assert!(row.ends_with(&format!(" ({tail})")), "{row:?}");
+    }
+    let ids = rows
+        .iter()
+        .filter(|r| r.ends_with(')') && !r.ends_with("(now)"))
+        .count();
+    assert_eq!(ids, 2, "{rows:?}");
+    // The frame holds the same rows at 160×45 and 120×40, cut by the panel, never wrapped.
+    for (width, height) in [(160, 45), (120, 40)] {
+        resize(&mut deep.state, &deep.store, width, height);
+        let frame = render_to_string(&deep.state, width, height);
+        assert_eq!(frame.lines().count(), usize::from(height));
+        assert!(
+            frame
+                .lines()
+                .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(width))
+        );
+        assert!(frame.contains("  Level 6: a very long title"), "{frame}");
+    }
+}
+
+#[test]
+fn typing_filters_the_row_as_drawn_and_a_parents_name_lists_its_deep_children() {
+    let mut deep = deep();
+    open_outline(&mut deep);
+    // Level 8 is drawn "… in Level 7: a very long titl…": the parent's name finds it.
+    paste(&mut deep.state, &deep.store, "IN LEVEL 7: A VERY");
+    let frame = render_to_string(&deep.state, 160, 45);
+    let text = prompt_text(&frame);
+    assert!(text.contains("Level 8:"), "{frame}");
+    assert!(
+        !text.contains("Level 7: a very long title a very"),
+        "Level 7's own row does not match: {frame}"
+    );
+    assert!(
+        !text.contains("Level 6:"),
+        "an ancestor that does not match is not shown"
+    );
+    // Typing a parent's own name lists it and the deep child, each at its own indent.
+    keys(&mut deep.state, &deep.store, "\x1b");
+    open_outline(&mut deep);
+    paste(&mut deep.state, &deep.store, "level 7: a very");
+    let frame = render_to_string(&deep.state, 160, 45);
+    let text = prompt_text(&frame);
+    assert!(
+        text.contains("            Level 7:") && text.contains("            Level 8:"),
+        "{frame}"
+    );
+    let starts = |title: &str| {
+        text.lines()
+            .map(|l| l.trim_start_matches([' ', '│', '›']))
+            .any(|l| l.starts_with(title))
+    };
+    assert!(!starts("Level 5:") && !starts("Level 6:"), "{frame}");
+    assert!(!text.contains("no matches"));
+}
+
+#[test]
+fn the_filter_keeps_the_indent_and_drops_an_ancestor_that_does_not_match() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    ask_to_move_hopper(&mut state, &store);
+    paste(&mut state, &store, "LOVELACE");
+    let frame = render_to_string(&state, 160, 45);
+    let text = prompt_text(&frame);
+    assert!(text.contains("  Onboard new user: A. Lovelace"), "{frame}");
+    assert!(
+        !text.contains("Operations (now)") && !text.contains("Top level"),
+        "{frame}"
+    );
+    // Enter answers the row that is shown, not the first row of the list.
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    let [Effect::Op { request, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let noted_tui::app::OpRequest::Move { to, id: moved, .. } = request.as_ref() else {
+        panic!("{request:?}")
+    };
+    assert_eq!(
+        (*moved, *to),
+        (
+            id(HOPPER),
+            noted_core::ops::Placement::Last(Some(id(LOVELACE_ID)))
+        )
+    );
+    // A filter that matches nothing answers nothing.
+    keys(&mut state, &store, "m");
+    paste(&mut state, &store, "zzzz");
+    assert!(
+        effects_of(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        )
+        .is_empty()
+    );
+    assert!(state.prompt.is_some());
+}
+
+#[test]
+fn enter_sends_the_move_with_the_index_and_the_hash_as_drawn() {
+    use noted_tui::app::{ObservedIndex, OpRequest};
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "l");
+    select_by_keys(&mut state, &store, id(HOPPER));
+    let drawn = state.shared.index.clone();
+    let hash = drawn.get(&id(HOPPER)).unwrap().hash;
+    keys(&mut state, &store, "m");
+    // The item changes while the prompt is open: the request still carries what was drawn.
+    noted_core::ops::update_item(
+        &store,
+        &id(HOPPER),
+        noted_core::ops::ItemPatch {
+            title: Some("Changed meanwhile".into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    assert!(state.prompt.is_some());
+    paste(&mut state, &store, "Runbook");
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    let [Effect::Op { request, owner }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let runbook = state
+        .shared
+        .index
+        .entries()
+        .into_iter()
+        .find(|e| e.title == "Runbook: Slurm")
+        .unwrap()
+        .id;
+    assert_eq!(*owner, ViewId::Items);
+    assert_eq!(
+        **request,
+        OpRequest::Move {
+            observed: ObservedIndex(drawn),
+            id: id(HOPPER),
+            to: noted_core::ops::Placement::Last(Some(runbook)),
+            expect: noted_core::Expect::Hash(hash),
+        }
+    );
+    // The op refuses the stale version and writes nothing.
+    let before = store.list().unwrap();
+    let reply = noted_tui::app::perform(&store, "test", &effects[0]).unwrap();
+    assert!(matches!(&reply, Msg::OpDone(done) if done.result.is_err()));
+    assert_eq!(store.list().unwrap(), before);
+}
+
+#[test]
+fn j_and_k_still_reorder_and_top_level_moves_to_the_root() {
+    use noted_tui::app::OpRequest;
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    ask_to_move_hopper(&mut state, &store);
+    keys(&mut state, &store, "\x1b");
+    let effects = effects_of(&mut state, plain('K'));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Op { request, .. }] if matches!(request.as_ref(), OpRequest::Move { to: noted_core::ops::Placement::Before(_), .. })
+    ));
+    keys(&mut state, &store, "m");
+    let effects = effects_of(&mut state, KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    assert!(effects.is_empty());
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Op { request, .. }] if matches!(request.as_ref(), OpRequest::Move { to: noted_core::ops::Placement::Last(None), .. })
+    ));
+}
+
+#[test]
+fn the_outline_has_no_colour_the_theme_does_not_give_and_no_unicode_in_ascii() {
+    for (width, height) in [(160, 45), (120, 40), (80, 24)] {
+        for (ascii, no_color) in [(false, false), (true, false), (false, true)] {
+            let (mut state, store, _dir) = fixture("store-v12", width, height);
+            state.shared.theme.ascii = ascii;
+            state.shared.theme.no_color = no_color;
+            ask_to_move_hopper(&mut state, &store);
+            let text = render_to_string(&state, width, height);
+            let styles = render_styled(&state, width, height);
+            let context = format!("{width}x{height} ascii:{ascii} mono:{no_color}");
+            assert!(!ascii || text.is_ascii(), "{context}\n{text}");
+            assert!(
+                prompt_text(&text).contains("  Rebuild the login node"),
+                "{context}\n{text}"
+            );
+            assert!(!styles.contains("REVERSED"), "{context}");
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset")),
+                "{context}: a cell has a background"
+            );
+            assert!(
+                !no_color || styles.lines().all(|l| l.contains(" Reset/Reset ")),
+                "{context}"
+            );
+        }
+    }
+}
+
+#[test]
+fn at_80_by_24_every_row_is_reachable_narrower() {
+    let mut deep = deep();
+    open_outline(&mut deep);
+    resize(&mut deep.state, &deep.store, 80, 24);
+    let rows = outline(&deep.state);
+    let mut seen = std::collections::BTreeSet::new();
+    effects_of(
+        &mut deep.state,
+        KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+    );
+    for _ in 0..rows.len() {
+        let frame = render_to_string(&deep.state, 80, 24);
+        assert!(
+            frame
+                .lines()
+                .all(|l| unicode_width::UnicodeWidthStr::width(l) <= 80)
+        );
+        let row = prompt_text(&frame)
+            .lines()
+            .find(|l| l.contains('›'))
+            .unwrap_or_else(|| panic!("{frame}"));
+        seen.insert(row.to_owned());
+        keys(&mut deep.state, &deep.store, "j");
+    }
+    assert_eq!(seen.len(), rows.len(), "{seen:?}");
+    assert!(seen.iter().any(|row| row.contains("Level 8:")), "{seen:?}");
+}
+
+#[test]
+fn the_workflow_chooser_lists_none_my_own_stages_last_and_sends_own_stages() {
+    use noted_tui::app::OpRequest;
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "t");
+    let slugs = ["onboarding", "simple"];
+    let mut expected: Vec<String> = slugs.iter().map(ToString::to_string).collect();
+    expected.push("None, my own stages".into());
+    assert_eq!(outline(&state), expected);
+    keys(&mut state, &store, "jj\n");
+    assert!(state.prompt.as_ref().is_some_and(|p| p.tag == "create"));
+    paste(&mut state, &store, "Plan the move");
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    let [Effect::Op { request, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let OpRequest::Create(_, new) = request.as_ref() else {
+        panic!("{request:?}")
+    };
+    assert_eq!(new.kind, Kind::Todo);
+    assert_eq!(new.title, "Plan the move");
+    assert!(new.own_stages);
+    assert_eq!(new.workflow, None);
+    // The op writes a todo with no workflow and the one stage "Done".
+    let reply = noted_tui::app::perform(&store, "test", &effects[0]).unwrap();
+    assert!(
+        matches!(&reply, Msg::OpDone(done) if done.result.is_ok()),
+        "{reply:?}"
+    );
+    reload(&mut state, &store);
+    let made = state
+        .shared
+        .index
+        .entries()
+        .into_iter()
+        .find(|e| e.title == "Plan the move")
+        .unwrap()
+        .id;
+    let todo = noted_core::ops::load_item(&store, &made)
+        .unwrap()
+        .0
+        .todo
+        .unwrap();
+    assert_eq!(todo.workflow, None);
+    assert_eq!(todo.stages.len(), 1);
+    assert_eq!(todo.stages[0].name, "Done");
+    // A named workflow sends `workflow` and no `own_stages`, as before.
+    keys(&mut state, &store, "t");
+    keys(&mut state, &store, "\n");
+    paste(&mut state, &store, "Plan the next one");
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    let [Effect::Op { request, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let OpRequest::Create(_, new) = request.as_ref() else {
+        panic!("{request:?}")
+    };
+    assert!(!new.own_stages && new.workflow.is_some());
+    // The chooser is the same in the child form and filters like any prompt.
+    keys(&mut state, &store, "T");
+    paste(&mut state, &store, "own");
+    assert_eq!(selected_row(&state), 0);
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.contains("None, my own stages") && !frame.contains("onboarding\n"));
+}

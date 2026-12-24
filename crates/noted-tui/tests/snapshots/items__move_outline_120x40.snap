@@ -1,0 +1,44 @@
+---
+source: crates/noted-tui/tests/items.rs
+expression: "render_to_string(&state, width, height)"
+---
+ ╭ Filter ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ / text  kind:todo  state:open  #label  due:week  sort:due                                                   9 of 9 │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Items 9 ──────────────────────────────────────────────────────╮╭ Onboard new user: G. Hopper ──────────────────────╮
+ │   ▾ • Operations            ▰▱▱▱▱ 2/9                         ││ ○ not started · onboarding                        │
+ │       ◐ Onboard new user:…  ▰▱▱▱▱ 1/3    doing      #doing #… ││ #hpc #todo                                        │
+ │ ›     ○ Onboard new user:…  ▱▱▱▱▱ 0/3    todo       #hpc #to… ││                                                   │
+ │       ◐ Rebuild the login…  ▰▱▱▱▱ 1/3    doing      #blocke…  ││   ○ Request O…─┬─▶  ○ Provision…─┬─▶  ○ Send wel… │
+ │     ⊘ Order spare disks     ▱▱▱▱▱ 0/2    blocked    #blocke…  ││                ╰─────────────────╯                │
+ │     ○ Renew the TLS certi…  ▱▱▱▱▱ 0/1    todo                 ││                                                   │
+ │     ● Retire the old scra…  ▰▰▰▰▰ 2/2    done       #done     ││                                                   │
+ │     ⊖ Order a replacement…  ▱▱▱▱▱ 0/1    cancelled  #todo     ││                                                   │
+ │     • Runbook: Slurm                                #hpc #re… ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ │                                                               ││                                                   │
+ ╰───────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────╯
+ ╭ new parent of “Onboard new user: G. Hopper” ───────────────────────────────────────────────────────────────────────╮
+ │   Top level                                                                                                        │
+ │ › Operations (now)                                                                                                 │
+ │     Onboard new user: A. Lovelace                                                                                  │
+ │     Rebuild the login node                                                                                         │
+ │   Order spare disks                                                                                                │
+ │   Renew the TLS certificate                                                                                        │
+ │   Retire the old scratch file system                                                                               │
+ │   Order a replacement PSU                                                                                          │
+ │   Runbook: Slurm                                                                                                   │
+ │ ›                                                                                                                  │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────enter accept · esc cancel╯
+ noted  Cluster board  Items

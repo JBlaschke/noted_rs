@@ -637,7 +637,13 @@ fn parent_outline(index: &noted_core::Index, theme: &Theme, moving: ItemId) -> P
             continue;
         }
         walk.push((id, depth));
-        stack.extend(index.children(&id).iter().rev().map(|child| (*child, depth + 1)));
+        stack.extend(
+            index
+                .children(&id)
+                .iter()
+                .rev()
+                .map(|child| (*child, depth + 1)),
+        );
     }
     let mut titles: BTreeMap<&str, usize> = BTreeMap::new();
     for (id, _) in &walk {
@@ -1085,13 +1091,7 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
                 "new parent of {open}{}{close}",
                 theme.truncate(&entry.title, MOVE_TITLE)
             );
-            let prompt = Prompt::choice(
-                ITEMS,
-                "move",
-                &title,
-                outline.labels,
-                outline.selected,
-            );
+            let prompt = Prompt::choice(ITEMS, "move", &title, outline.labels, outline.selected);
             ask(state, prompt, Pending::Move(observed, id, outline.parents));
         }
         Action::ReorderUp | Action::ReorderDown => {
