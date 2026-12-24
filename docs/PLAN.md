@@ -2625,7 +2625,7 @@ inside it (preview 1 is before the core knows the format; preview 2 is after wav
 | `noted-core/src/{item,lib}.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (the lines that build a `Resource`), `tests/{item_format,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157a alone |
 | `noted-core/src/repository.rs`, `limits.rs`, `tests/repository.rs` | WP-157a (`repository.rs` only, as an empty stub that its `lib.rs` line declares) → WP-157b alone (all of `repository.rs`, the three constants of `limits.rs`) |
 | `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (if it runs; the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
-| `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph; merged) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
+| `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph; merged) → WP-155 (`Action::Move`, its row builder and the chooser's one entry "None, my own stages") → WP-159 (`links()` only) |
 | `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-155 (the one entry of the workflow chooser) → WP-160 (if it runs; the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
 | `noted-tui/src/widgets/graph.rs`, `views/workflows.rs` | WP-160 (`graph_step` moves from `workflows.rs` to `graph.rs` with its tests; the Workflows view calls it there) |
 | `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`; `cli.rs` also `AddArgs::own_stages`, and the one line of `cmd/items.rs` `add` that reads it) |
@@ -2728,7 +2728,8 @@ path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link l
 `NewItem::own_stages`) and WP-154 merged (WP-152 is on `main`)
 * Owns: `noted-tui/src/views/items.rs` (the arm `Action::Move` and a pure row builder in the same
   file, and the workflow chooser's one entry "None, my own stages", Q42), the same one entry in
-  the chooser of `views/item.rs` (the `Pending::Workflow` arm), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
+  the chooser of `views/item.rs` (the `Pending::Workflow` arm), `tests/items.rs`, the lines of `tests/item.rs` that
+  hold the case for that chooser's entry, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
   of `tests/architecture.rs`, and the `items__*` snapshots that show the prompt.
 * Do: `ui-rework-2.md` §2.6, `DESIGN.md` §9 "M11" (the first bullet). The prompt stays a
   `PromptKind::Choice`; the view builds the outline rows; `OpRequest::Move` is unchanged. The
@@ -2870,9 +2871,14 @@ wave 5 · After: WP-157a merged
   with a one-letter host (`C:x`), brackets that do not close and a string over the bound;
   `add_repository` refuses an address with a leading `-`, `file://`, `ext::`, whitespace, a
   credential or a forbidden character with the key of the part; `check_ref`, `check_folder` and
-  `check_web` accept and refuse what §4.2 rule 2 lists; `clone_command()` returns `None` for a
-  stored address `--upload-pack=touch x` and for a stored ref that starts with `-` and otherwise
-  writes `git clone -- ADDRESS` with the quoting of §5.4 (a `'` in a value is `'\''`);
+  `check_web` accept and refuse what §4.2 rule 2 lists; `directory()` is `repo` for
+  `https://host/a/repo.git`, `git@host:group/repo` and `https://host/a/repo/`, and `None` for
+  `https://host/a/repo/.git` and for an address that fails its check; `clone_command()` returns
+  `None` for a stored address `--upload-pack=touch x`, for a stored ref that starts with `-` and
+  for an address whose DIR is `None` when a ref is stored (`https://host/a/repo/.git` with `main`),
+  and otherwise writes, character for character, ``git clone -- 'ADDRESS' 'DIR'`` (with no DIR:
+  ``git clone -- 'ADDRESS'``) and, with a ref, `` && git -C 'DIR' checkout 'REF' -- ``, every value
+  in quotes always (a `'` in a value is `'\''`; a DIR `~jo` and a ref `=x` are quoted, §5.4);
   `open_url()` is `None` for a stored `javascript:…` web address; `add_repository` raises
   `noted.toml` in the same batch and the batch's paths are exactly the item and `noted.toml`, and
   writes nothing when stale; `edit_resource` with `repository` replaces the four parts and refuses
@@ -2902,7 +2908,9 @@ WP-157b and WP-156 merged
   without the script), Open (only with an `open_url()`, `rel="noopener noreferrer"`), Edit (the
   four fields) and Delete; no Archive, no download; a card whose stored address or reference fails
   its check (`clone_command()` is `None`) is drawn with the address as text, "this address fails
-  its check" and the reason, no `code[data-clone]`, no Copy; a web address that fails its check is
+  its check" and the reason, no `code[data-clone]`, no Copy; a card whose command is `None` with
+  both checks passed (a ref and no folder to name) shows "no clone command: the address names no
+  folder to check out in" and no Copy; a web address that fails its check is
   text and not an `href`. The writer of the card tells the kinds apart by
   `Resource::kind()` and by nothing else.
 * Accept: the cases "Repositories, browser" and the kind-counting cases of §11, each line by a
@@ -2929,7 +2937,8 @@ and the README block)
 * Do: `ui-rework-2.md` §4.2, `DESIGN.md` §5.6 "Repositories and the move outline in the TUI", §6
   "M11 commands" (the second block) and §9 "M11" (Repositories). The Resources panel shows a
   repository as a row and two lines with the clone command to select (a stored address that fails
-  its check: the sentence of the check in place of the command); the keys `g` (its address prompt
+  its check: the sentence of the check in place of the command; a ref with no folder to name:
+  "no clone command: the address names no folder to check out in"); the keys `g` (its address prompt
   says "no password or token in the address", D49), `r`, `e`,
   `d`, `o` (the letter of the add key is proposed: if `g` is taken by then, the package chooses
   the nearest free one and says so); `x` and `s` are not offered; each request carries the
@@ -3060,7 +3069,7 @@ what stays, the look and the report, in short; the orchestrator keeps it.
 | The workflow editor writes half a decision | D42: one form, one `hash`, one `ops::save_workflow`; gestures edit the draft only; WP-139's second review. |
 | A tree browser with a script puts hidden state or a stale choice into a form | Without the script the browser is a complete form of radios, the script only folds, finds and restores; a 409 and a 422 draw the choice again and nothing is written (D46); WP-154's second review. |
 | A todo's stages are saved from a draft that the author never saw in full | `replace_stages` checks `expect` (the item's `hash`) first, so a draft made from an older item is a 409 and nothing is written; the page draws the current stages again and asks for the box `drop` before a stage that has a status or a note goes (D47); WP-153's and WP-156's second reviews. |
-| A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential in the user part when the part is written (a token typed into the path cannot be detected, and the three Add forms say so beside the address, D49). Reading is tolerant, so a hand-edited or merged `--upload-pack=…` is stored and shown: `clone_command()` returns `None` for a stored address or reference that fails its check (the front ends show the address as text and no Copy), writes `git clone -- ADDRESS` otherwise, and quotes by the one rule of `DESIGN.md` §5.4; `open_url()` skips a web address that fails its check; `noted` never runs `git` (D48, D49); WP-157b's second review. |
+| A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential in the user part when the part is written (a token typed into the path cannot be detected, and the three Add forms say so beside the address, D49). Reading is tolerant, so a hand-edited or merged `--upload-pack=…` is stored and shown: `clone_command()` returns `None` for a stored address or reference that fails its check (the front ends show the address as text and no Copy) and for a reference with no folder to name, writes ``git clone -- 'ADDRESS' 'DIR'`` (and `&& git -C 'DIR' checkout 'REF' --`) otherwise, and quotes every value by the one rule of `DESIGN.md` §5.4; `open_url()` skips a web address that fails its check; `noted` never runs `git` (D48, D49); WP-157b's second review. |
 | A build before M11 (the owner runs previews, and a `noted serve` of an earlier one) meets a repository item | It reads the item as unreadable, and sync stops at that item in both directions, in every round, until that server or client is upgraded: a 422 ends the whole round (`engine.rs`), the later items and every events document stay behind, nothing local is lost. The four keys still join schema 2 (Q31) and the rule is an order of upgrade that nothing fences: every `noted serve` and every syncing device runs an M11 build before the first repository is added. §4.7 "Git resources" (c) has the detail, WP-157a tests it with a remote that answers 422, WP-162 writes it in the README, and the message that hands over the first preview that can add a repository (preview 2) says it first. The owner reads Q30 and Q31 at preview 1, and WP-157a does not start before he has answered. |
 | A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157a lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |
 | The repositories are built and the owner rejects them or their upgrade order | They come after preview 1: the fixes and a todo's own stages are complete in all three front ends first, the owner answers Q30, Q31 and Q40 on a build he can use, and if he says no to Q30 or to the upgrade order the plan ends with WP-161 (without its `repo.*` cells) and WP-162; nothing built before depends on the repository code (PLAN M11 "Order"). |

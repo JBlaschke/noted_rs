@@ -160,7 +160,7 @@ is why this is a new tool and not an integration.
 | D45 | **A browser upload is a multipart form, streamed to the blob writer and bounded (v1.3, WP-144).** `POST /items/{id}/files` takes `multipart/form-data`, the only encoding in which a plain form (no script) sends a file. The fields come before the file in the document, and the server reads them in that order: `csrf`, `hash`, `title`, then `file`; it refuses (403) when `csrf` is not first or does not match the session's token (constant-time, as `CsrfForm`) and checks the same-site header first, so no byte of a file is read for a forged request. The file part goes chunk by chunk into `Store::blob_writer` (nothing but one chunk is in memory), at most `limits::MAX_BLOB_BYTES`, under `MAX_BLOB_UPLOADS` and `BLOB_UPLOAD_TIMEOUT` as `PUT /api/v1/blobs` has them. **Dependency:** `axum`'s feature `multipart`, which brings `multer 3` (MIT, parser only; its other dependencies are already locked, §3). Rejected: a hand-written multipart parser (about 200 lines of boundary scanning over chunk edges, written for one use; the parser is the part that hostile input reaches); a raw-body `fetch` upload (works only with a script, and every action works without one); `base64` in an urlencoded form (a third more bytes, all in memory, over `MAX_FORM_BYTES`). **What a browser cannot do:** a file input cannot be refilled, so a stale (409) or refused (422, 413) upload shows the page again with the typed title, `data-unsaved` and the words "choose the file again"; the cost is one more choice of the file, and the bytes of a stale upload stay as unreferenced blob. |
 | D46 | **A parent is chosen in a tree (M11, WP-150).** The Move pop-over of the item page, the Parent field of the editor page and of the new-item page, and a page of its own, `GET /items/{id}/move`, draw one component, `parent_tree` (`pages/parent_tree.rs`): nested `<details>` lists in tree order from the index, one radio per row (name `parent`; the value is the item id, `""` is the top level), the branches on the path to the chosen row open and the others closed with the number of items below, the current parent marked with the word "now", the item itself dimmed with no radio and its subtree not listed (nothing that would make a cycle can be chosen), and never more than `limits::MAX_ITEM_ROWS` rows (the path to the current parent first; a sentence says when rows are left out and the wider view's search answers from the whole index). A row wraps to two lines and is cut with "…" (the whole title is its `title` attribute); the indent stops after six levels and a row at depth seven or more has a second line "in PARENT", so that the place stays readable by text; "Now under" and "Chosen" are never clamped. A script adds the Find field (a case-insensitive substring of the title; a row stays when it or a row below it matches), the live "Chosen" line and the scroll to the chosen row; without it the native triangles, radios and Move work and the wider view's `?q=` is the search. In the side column a panel is in the flow and elsewhere it floats, as the merged pop-over rule says; no panel is wider than 360 px, and "wider" is the page. The write is unchanged: `POST /items/{id}/move` with `action=to`, `parent`, `hash` (`ops::move_item`, placed last; ↑ and ↓ stay the reorder), the editor posts `parent` with its form (`ops::save_edited_item`); a 409 draws the item page again with the pop-over open, `data-unsaved` and the chosen radio ticked, a 422 keeps the choice if its row is still offered. The TUI's move prompt becomes an outline of the same tree (a `PromptKind::Choice` whose rows carry their indent; §9). Rejected: a tree fetched lazily (a route and a script for what the index answers in one page), an ARIA `role="tree"` (it needs roving focus in a script), a modal dialog (the pop-over rules), drag in the tree, a position choice in the browser (Q39). |
 | D47 | **A todo's stages are saved in one write, from a page of their own (M11, WP-150).** `ops::replace_stages(store, id, drafts, expect, actor)` replaces the whole stage list of a todo in one item write through the shared write path: `expect` is the item's hash; a stage that the draft names by `id` keeps its status, note and time and takes the draft's name and needs; a new stage is `not_started` with a fresh id; a stage that the draft leaves out goes with its status and note (`clear_removed_stage_needs` drops the needs that named it); the order is the draft's; the result passes `check_stages` and so `graph::check_change` (§4.3: an unknown need, too many needs and a cycle are refused; no status changes, so nothing is "waiting"); an empty list is `LastStage` (D6); an unchanged list writes nothing (`Ok(None)`); **no `stage` event** is written, because a `stage` event is for a status change (§4.4) and the log keeps the earlier ones by stage id; **the `state` event is written when the derived state changes**, exactly as every stage op gets it through `change()` (`ops.rs:516-529`, `state_event`: a draft that removes the last unfinished stage of an open todo writes `state open→done`, as `edit_stages` `Remove` does), and the shared write path's `labels` event is written only when the label set changes, which a stage op never does, so there is none. The page `GET /items/{id}/workflow` and `POST /items/{id}/workflow` (with `…/preview`, which draws the draft and writes nothing) is the workflow editor of D42 for one todo's stages: one form, the item's `hash`, the live graph and the direct editing of `js/dag.js` unchanged, the stage's status shown and not edited (the item page edits it, where the lock explains a refusal), no description editor (a stage has a note, edited on the item page). The form carries `was`, the stage ids that the author saw, and a stage that goes with a status other than `not_started` or with a note needs the box `drop` ticked (native `required`; the server refuses a save without it, 422): "What saving does" lists it. A stale save (409) draws the page again with the draft, the **current** status of every kept stage, the current hash beside the draft and `data-unsaved`; a stage that exists in the item and not in `was` is put back as a card marked "added elsewhere", so that saving cannot drop what the author never saw. **Why one op:** `edit_stages` is one stage per write, each step valid alone, but a stale or refused step in the middle leaves the first k of n written, on this device and then on every other, and the draft neither saved nor unsaved; n batches are n sync changes and n live refreshes of every open page; and turning a draft into steps is a second copy of what the op knows (order, the needs of a removed stage). The TUI and the CLI keep `edit_stages`: each of their edits is one gesture and valid by itself. `todo.workflow` stays the slug the stages were copied from, shown as "Started from"; the Board and the Items filters read it and it is not rewritten. **A todo that starts with its own stages (Q42):** `NewItem::own_stages` (default `false`) makes `create_item` write a todo with **no `workflow` key** and one stage, "Done", from the constant `Workflow::simple()` (`workflow.rs:98`), not from `todo.default_workflow` (which a store can name anything: "simple" is the default only in a store that `Store::init` made, `config.rs:177`) and without reading any workflow document; `workflow: Some(_)` together with `own_stages` is refused (`Invalid`, key `workflow`). The browser's new-item page, `noted add --own-stages` and the TUI's choosers offer it; the stage page of such a todo says "These stages belong to this todo." and never "Started from". A todo made from a ready-made workflow keeps its slug as the record of where it came from, also after its stages differ (D6 holds: the todo has one stage). **Words (Q34):** "Stages" for a todo's own list, "workflow" for the ready-made lists of the Workflows tab; no tab, flag, route or file is renamed. This lifts "no op is added" for this op only (§3 "Changed (M11)"). |
-| D48 | **A repository is a reference, and the third kind of resource (M11, WP-150; Q30, Q31).** A resource is a link, a file or a repository, told apart by one function, `Resource::kind() -> ResourceKind` (`Link`, `File`, `Repository`), and no front end tests `file.is_some()` for it any more. A repository has `git`, the address that `git clone` takes, and optional `git_ref` (a branch, tag or commit), `git_path` (a folder inside the repository) and `git_web` (an `http(s)` address to open); the keys are flat in `[[resources]]` right after `file` (§4.2); `url` is empty and not written; exactly one of `url`, `file` and `git`. **`noted` never runs `git`, never contacts the address, and stores no commit, no local path and no credential in the address's user part (a token typed into the path cannot be told from a path, D49)**; a page shows the address, the parts and the clone command (`Repository::clone_command()`, one pure function, so that the browser, the TUI and the CLI print the same text: `git clone -- ADDRESS …`, and `None`, with no Copy and the diagnostic instead, when the stored address or reference fails its check, because quoting cannot make `--upload-pack=…` safe), with Copy and Open (the stored web address, else the address itself when it is `http(s)`; no list of hosts is kept and nothing is derived from a host name, Q38). It is schema 2 content exactly as `file` is (D44): `Item::needs_schema_2` is true, the byte pre-filter of `required_schema` learns `git`, an op that writes one raises `noted.toml` in the same batch, and a v1.1 binary refuses the store at open (§4.7 "Git resources"); there is no schema 3 (Q31), and the rule that replaces it is an order of upgrade: every `noted serve` and every syncing device runs an M11 build before the first repository is added, because a build before M11 stops sync at that item (§4.7 "Git resources" (c)). Sync and merge: the item travels as any item, there is no blob, and the four keys are merged as scalars by `id` (§7.3). The ops are `ops::add_repository` and the `repository` field of `ResourcePatch` (§5.4). Not done, and why: no `ls-remote`, clone or "last commit" (it needs the `git` binary, the network and the owner's credentials on a server that is another machine than the owner's, and a stored commit is stale when written); no local clone path (it belongs to a device, not to a synced item; Q41); no clone from the TUI. |
+| D48 | **A repository is a reference, and the third kind of resource (M11, WP-150; Q30, Q31).** A resource is a link, a file or a repository, told apart by one function, `Resource::kind() -> ResourceKind` (`Link`, `File`, `Repository`), and no front end tests `file.is_some()` for it any more. A repository has `git`, the address that `git clone` takes, and optional `git_ref` (a branch, tag or commit), `git_path` (a folder inside the repository) and `git_web` (an `http(s)` address to open); the keys are flat in `[[resources]]` right after `file` (§4.2); `url` is empty and not written; exactly one of `url`, `file` and `git`. **`noted` never runs `git`, never contacts the address, and stores no commit, no local path and no credential in the address's user part (a token typed into the path cannot be told from a path, D49)**; a page shows the address, the parts and the clone command (`Repository::clone_command()`, one pure function, so that the browser, the TUI and the CLI print the same text: ``git clone -- 'ADDRESS' 'DIR'`` and, with a reference, `&& git -C 'DIR' checkout 'REF' --`, every value in single quotes (§5.4), and `None`, with no Copy and the diagnostic instead, when the stored address or reference fails its check, because quoting cannot make `--upload-pack=…` safe, or when a reference is stored and the address names no folder to check it out in), with Copy and Open (the stored web address, else the address itself when it is `http(s)`; no list of hosts is kept and nothing is derived from a host name, Q38). It is schema 2 content exactly as `file` is (D44): `Item::needs_schema_2` is true, the byte pre-filter of `required_schema` learns `git`, an op that writes one raises `noted.toml` in the same batch, and a v1.1 binary refuses the store at open (§4.7 "Git resources"); there is no schema 3 (Q31), and the rule that replaces it is an order of upgrade: every `noted serve` and every syncing device runs an M11 build before the first repository is added, because a build before M11 stops sync at that item (§4.7 "Git resources" (c)). Sync and merge: the item travels as any item, there is no blob, and the four keys are merged as scalars by `id` (§7.3). The ops are `ops::add_repository` and the `repository` field of `ResourcePatch` (§5.4). Not done, and why: no `ls-remote`, clone or "last commit" (it needs the `git` binary, the network and the owner's credentials on a server that is another machine than the owner's, and a stored commit is stale when written); no local clone path (it belongs to a device, not to a synced item; Q41); no clone from the TUI. |
 | D49 | **A repository address is checked when it is written, never when it is read, and its user part carries no credential (M11, WP-150; Q33).** `repository::check_address` accepts `https://`, `http://`, `ssh://` and `git://` with `[user@]host[:port]/path`, and the scp-like `[user@]host:path`; nothing else: no local path, no `file://`, no `ext::` or `fd::` helper, and not `git+ssh://` or `ssh+git://` (git reads both as `ssh://`; the refusal names the scheme that was typed and says to write `ssh://`). The host is not empty, is made of ASCII letters, digits, `-`, `.` and `_` or of an IPv6 address in square brackets, and does not start with `-`; **the brackets are accepted** in the URL forms (`ssh://[::1]/path`, `https://[::1]:8443/path`) and in the scp-like form (`[::1]:path`, `git@[::1]:path`) and hold only hexadecimal digits, `:` and `.`; **in the scp-like form a host of one character is refused** ("a one-letter host is read as a drive; use ssh://"), because git on Windows reads `C:path` as a path on a drive. The string has no whitespace or control character and none of `\ < > " ` { } | ^ # ?` (for `#` and `?` the sentence says to put the branch in the Branch field), does not start with `-` (an address must never become an option of `git clone`), and is at most `limits::MAX_GIT_ADDRESS_BYTES` bytes. An `http`, `https` or `git` address with a `user@` or `user:password@` part is refused ("an address with a user name, a password or a token is not stored"); a user name alone is allowed for `ssh://` and scp-like addresses (`git@host:path` is the common form) and a `:` in it is refused. **The check sees only the user part, so "no credential" means that and no more:** a token that is typed into the path (`https://host/<token>/repo.git`) is a string like any other and is not detected, by this check or by any other; each of the three Add forms (the browser's pop-over, the TUI's prompt, `noted repo --help`) says "do not put a password or a token in the address" beside the field (§10.2, §9, §6). Refused, not cleaned, because a cleaned address is not what the owner typed and could name another repository; and because a stored token would be copied to every device and the server by sync and shown in every page. `git_ref`, `git_path` and `git_web` have their own checks (§4.2); `git` is stored byte for byte as typed, with no percent-encoding, while `git_web` is stored as `item::address_as_pasted` makes it and must pass `item::is_http_url` (WP-151's function and the check of a link's address). Reading is tolerant (D21): the check is **not** in `Item::validate` (whose every problem refuses every write); it lives in `repository.rs`, the ops call it on what they write, and a stored address, reference, folder or web address that fails it is a diagnostic of the second class that `noted doctor` lists and the pages show as text, and never a reason to refuse a write or a transfer (§4.2 rule 4). |
 
 ---------------------------------------------------------------------------------------------------
@@ -752,7 +752,7 @@ Three classes of trouble, and who handles each (v1.2):
 | Class | What | Handled by |
 |---|---|---|
 | Unreadable or invalid | bytes that do not parse for their kind, over `MAX_DOC_BYTES`, an id that does not match the path, a problem of `Item::validate`, a workflow or config that its strict parser refuses | refused everywhere a doc is written or received: ops, `Store::write`, `apply_batch`, `install_pull`, the server's PUT, the client's push (as in v1.1); read tolerantly where §4.2 says so |
-| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
+| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels, a stored repository part that fails its check (address, reference, folder or web address: §4.2 rule 4) | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
 | Forbidden transition | an op that would start a waiting stage, add an unknown or self need, grow a stage's needs past 32 or close a cycle | refused by the op that makes the change, by comparing the todo's stages before and after (§4.3 "The lock"); never checked on stored data |
 | Schema order | a doc that needs schema 2 under a schema 1 `noted.toml`; a `noted.toml` that lowers the schema | refused where a doc is installed (§4.7); a file already on disk (a hand edit) is read as it is, listed by doctor and fixed by `doctor --fix`; sync does not push it until then |
 
@@ -2892,8 +2892,8 @@ pub fn check_ref(reference: &str) -> Result<(), String>;      // §4.2 rule 2
 pub fn check_folder(path: &str) -> Result<String, String>;    // §4.2 rule 2; Ok is the folder with one trailing `/` dropped
 pub fn check_web(web: &str) -> Result<String, String>;        // §4.2 rule 2; Ok is the address as `item::address_as_pasted` makes it, when that passes `item::is_http_url`
 impl Repository {
-    pub fn clone_command(&self) -> Option<String>;            // below; None when the stored address or reference fails its check
-    pub fn directory(&self) -> Option<String>;                // the directory `git clone` makes: the last part of the address's path without `.git`
+    pub fn clone_command(&self) -> Option<String>;            // §5.4; None when the stored address or reference fails its check, or a reference is stored and directory() is None
+    pub fn directory(&self) -> Option<String>;                // DIR of the command, derived once in §5.4; None when the address fails check_address or names no folder
     pub fn open_url(&self) -> Option<String>;                 // `web` when it passes `check_web`, else `address` when it passes `check_address` and starts with `http://` or `https://`, else None
 }
 
@@ -2967,16 +2967,34 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
   passed to this function, and quoting would not make it safe: `'--upload-pack=touch x'` is
   still one option of `git clone`. The page, the TUI and the CLI then show the address as text
   with the diagnostic ("this address fails its check", the sentence of the check) and offer no
-  Copy. Otherwise the result is `git clone -- ADDRESS` and, when the repository has a
-  `reference` and `directory()` is `Some`, ` && git -C DIR checkout REF` (so a branch, a tag and
-  a commit all work). **Quoting, stated once:** each of ADDRESS, DIR and REF is written bare when
-  it consists only of `A-Za-z0-9@%+=:,./_-` and otherwise in single quotes with every inner `'`
-  written `'\''` (POSIX quoting, read alike by sh, bash, zsh and fish; PowerShell and cmd are
-  not covered, and the parts are shown beside the line). A `'` is not refused by the checks (it
-  can stand in a path), so this rule is what makes it harmless; the checks refuse white space,
-  control characters and `\`, so a value holds no line break and no backslash. No argument can be
-  read as an option when the result is `Some`: ADDRESS follows `--`, REF cannot start with `-`
-  (`check_ref`), DIR is the value of `-C`. The folder is not in the command; a page shows it
+  Copy. **DIR, derived once** (`Repository::directory()`): it is `None` when the address fails
+  `check_address`. Otherwise take the path of the address (the `/path` of a URL form, the `path`
+  of the scp-like form), take off the `/` characters at its end, take off one `.git` at its end,
+  and DIR is the text after the last `/` of what is left (all of it when there is no `/`); DIR
+  is `None` when that text is empty, `.` or `..`. Three examples: `https://host/a/repo.git`
+  gives `repo`; `git@host:group/repo` gives `repo`; `https://host/a/repo/.git` gives `None`,
+  because taking off `.git` leaves a path that ends in `/` and nothing follows it (git itself
+  would make `repo` there; one rule that does not guess is worth more than that shape). **The
+  result,** for an address and a reference that pass their checks, with Q the quoting below:
+  `git clone -- Q(ADDRESS) Q(DIR)` when DIR is `Some`, and then, when a reference is stored,
+  ` && git -C Q(DIR) checkout Q(REF) --` (a branch, a tag and a commit all work; the closing
+  `--` makes a REF that is no revision fail with "invalid reference" instead of being read as a
+  path, which in a fresh clone succeeds and restores nothing); `git clone -- Q(ADDRESS)` alone
+  when DIR is `None` and no reference is stored; and **`None` when DIR is `None` and a reference
+  is stored**, because the command could not name the folder in which to run `checkout`. In
+  that last case no check failed: the front ends show the address and the parts, say
+  "no clone command: the address names no folder to check out in" where they would give the
+  sentence of a check, and offer no Copy. **Quoting, stated once:** every value of the command
+  (ADDRESS, DIR and REF) is written in single quotes, always and not only when it holds a
+  special character, with every inner `'` written `'\''`; a bare word that starts with `=`
+  (zsh) or `~` is expanded, and one rule needs no list of safe characters. It is POSIX quoting,
+  read alike by sh, bash, zsh and fish (the checks refuse `\`, the one character that fish
+  reads inside quotes; PowerShell and cmd are not covered, and the parts are shown beside the
+  line). A `'` is not refused by the checks (it can stand in a path), so this rule is what makes
+  it harmless; the checks refuse white space, control characters and `\`, so a value holds no
+  line break and no backslash. No argument can be read as an option when the result is `Some`:
+  ADDRESS and DIR follow `--`, REF cannot start with `-` (`check_ref`) and stands before the
+  closing `--`, and DIR is the value of `-C`. The folder is not in the command; a page shows it
   beside it. The function is pure, and the browser, the TUI and the CLI print its text.
   `open_url()` has the same rule for what a page links: it skips a stored web address that fails
   `check_web` and an address that fails `check_address`, so a hand-edited `javascript:…` is never
@@ -4681,7 +4699,8 @@ noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
   `archive` skips a repository as it skips a file. `show` lists a repository as
   `ID repo TITLE ADDRESS [ref REF] [folder DIR]` followed by the line `  clone COMMAND`
   (`Repository::clone_command()`; when that is `None` the line is `  this address fails its check:
-  SENTENCE` and there is no command), and with `--json` as an object with `git`, `git_ref`,
+  SENTENCE` and there is no command, or, when no check failed and a reference has no folder to be
+  checked out in (§5.4), `  no clone command: the address names no folder to check out in`), and with `--json` as an object with `git`, `git_ref`,
   `git_path`, `git_web` as stored and no `url`; `ls --json` is unchanged.
 
 ---------------------------------------------------------------------------------------------------
@@ -6274,11 +6293,12 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   complete, valid gesture, so there is no draft to save (Q40 lets the owner drop this part
   without changing anything else).
 * **Repositories (D48; WP-159).** In the Resources panel a repository is a row and two lines:
-  the kind word `repo`, the title (else the last part of the address without `.git`, else the
+  the kind word `repo`, the title (else `directory()`, else the
   host), the host, the parts (`main  docs/`), the address, and the clone command
   (`Repository::clone_command()`), which the terminal can select; when that is `None` the
-  second line is the sentence of the failed check ("this address fails its check: …") and
-  there is no command. The panel's empty line reads
+  second line is the sentence of the failed check ("this address fails its check: …") or, when
+  no check failed and a reference has no folder to be checked out in (§5.4), "no clone command:
+  the address names no folder to check out in", and there is no command. The panel's empty line reads
   `No resources. a adds a link, g a repository, f attaches a file.` The keys, with the panel
   focused (the routing of this section's "Resources (v1.3)" applies), and each request carries
   the item's hash as drawn:
@@ -7137,7 +7157,7 @@ the wireframes).**
   /items/{id}/repositories`): Address (required, `name=git`; the hint "Do not put a password or a token in the address" stands under it), Title, "Branch, tag or commit"
   (`git_ref`), "Folder in the repository" (`git_path`) and, under a "More" disclosure, "Web
   address" (`git_web`). A repository card (`data-repo`) shows: the label "Repository", the title
-  (else the last part of the address without `.git`, else the host), the host, the address, the
+  (else `directory()`, else the host), the host, the address, the
   parts ("branch main · folder docs/"), the clone command in a `code[data-clone]`
   (`Repository::clone_command()`; selectable without a script), the note, and the buttons
   Copy (`data-copy`: a script gesture that copies the text of the `data-clone` of the same card
@@ -7147,7 +7167,9 @@ the wireframes).**
   no download. A card whose stored address or reference fails the check (a hand edit:
   `clone_command()` is `None`) is drawn with the address as text, the sentence "this address fails
   its check" with the check's reason, no `code[data-clone]`, no Copy, and Edit and Delete as
-  usual; a web address that fails its check is text and not an `href` (`open_url()` skips it). The browser lists an item's resources only
+  usual; a card whose `clone_command()` is `None` with both checks passed (a reference and no
+  folder to name, §5.4) shows the address, the parts and the line "no clone command: the address
+  names no folder to check out in", with no `code[data-clone]` and no Copy; a web address that fails its check is text and not an `href` (`open_url()` skips it). The browser lists an item's resources only
   on the item page (the Items peek shows none), so no other page changes.
 
 ### 10.3 Layout and mobile rules
@@ -9240,14 +9262,23 @@ weaken it. Each case below names the package and the file it goes in.
   scp-like form), and `https://host/0123456789abcdef/repo.git`, which holds a token that no check
   can see (D49: the test documents the limit)**; `check_ref` and
   `check_folder` accept and refuse what §4.2 rule 2 lists (including `..`, `@{`, a trailing
-  `.lock`, a leading `/`); `clone_command` is `git clone -- ADDRESS` for each of the forms with
-  and without a ref (and `&& git -C DIR checkout REF`), quotes an address that has a `'`, a `$`
-  or a `;` by the rule of §5.4, and is **`None` for a stored address `--upload-pack=touch x`,
+  `.lock`, a leading `/`); `clone_command` is, character for character, ``git clone -- 'https://host/a/repo.git' 'repo'``
+  without a ref, ``git clone -- 'https://host/a/repo.git' 'repo' && git -C 'repo' checkout 'main' --``
+  with the ref `main`, ``git clone -- 'git@host:group/repo' 'repo' && git -C 'repo' checkout 'v1.2' --``
+  for the scp-like form, and ``git clone -- 'https://host/a/repo/.git'`` for the address whose DIR
+  is `None` and no ref; **it is `None` for that address with a ref, although both checks pass**
+  (the front ends then say "no clone command: …", §5.4); it quotes every value always, so an
+  address with a `'` (`'https://host/it'\''s'`), a `$` or a `;` and also a DIR `~jo`
+  (`https://host/~jo`) and a ref `=x`, which a bare word would let zsh expand, come out as
+  `'~jo'` and `'=x'`; and is **`None` for a stored address `--upload-pack=touch x`,
   for a stored address `-x`, for a stored `file://` address and for a stored ref `-x`** (the
   item is read, so these values reach it), and never returns an argument that is read as an
   option; `open_url` for a stored web address, an `https` address, an `ssh` address and a
-  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` for
-  `….git`, a trailing `/`, and an address with no path; `add_repository` raises `noted.toml` in
+  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` is `repo` for
+  `https://host/a/repo.git`, `git@host:group/repo`, `https://host/a/repo.git/`,
+  `https://host/a/repo/` and `git@host:repo.git`, is `~jo` for `https://host/~jo`, and is `None`
+  for `https://host/a/repo/.git`, `https://host/a/..`, `https://host/a/.`, an address with no
+  path (`https://host`) and a stored address that fails its check; `add_repository` raises `noted.toml` in
   the same batch (the batch's paths are exactly the item, its log is not touched because no
   event is written, and `noted.toml`), refuses what the checks refuse with the key of each part,
   and writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
@@ -9262,7 +9293,8 @@ weaken it. Each case below names the package and the file it goes in.
   "Add repository" posts to `POST /items/{id}/repositories` with the item's hash and creates the
   card (`data-repo`, title, host, parts, `code[data-clone]` with the text of `clone_command`
   (a stored bad address: the address as text, "this address fails its check", no `data-clone`
-  and no `data-copy`),
+  and no `data-copy`; an address with a ref and no folder, `https://host/a/repo/.git`: the line
+  "no clone command: the address names no folder to check out in", no `data-clone`, no `data-copy`),
   Open only with an `open_url`, no Archive, no download); a 409 and a 422 draw the item page
   with the pop-over open, the typed text and `data-unsaved`; the same for Edit
   (`POST …/resources/{rid}` with the four fields) and Delete; a bad address is refused with the

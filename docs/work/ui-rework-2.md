@@ -435,12 +435,13 @@ unless the kind is one `match`: that is the first rule of the design (D48), `Res
  | Repository   noted_rs · example.org                                              |
  | git@example.org:team/noted_rs.git                              [Copy] [Open]     |
  | branch main · folder docs/                                                       |
- | git clone -- git@example.org:team/noted_rs.git && git -C noted_rs checkout main  |
+ | git clone -- 'git@example.org:team/noted_rs.git' 'noted_rs'                      |
+ |   && git -C 'noted_rs' checkout 'main' --                                        |
  | The design lives here.                                          [Edit] [Delete]  |
  +----------------------------------------------------------------------------------+
 ```
 
-* The name is the title, else the last part of the address without `.git`, then the host.
+* The name is the title, else DIR (`directory()`, below), then the host.
 * "Copy" copies the clone command (a gesture of the script; without it the command is in a `<code>` element
   that can be selected). "Open" appears when there is something to open (below). The note is edited as a link's.
 * "Add repository" is a pop-over beside "Add link" and "Attach file": Address (required), Title, Branch, tag
@@ -450,12 +451,18 @@ unless the kind is one `match`: that is the first rule of the design (D48), `Res
   stages only), so no other page changes.
 
 **The clone command** is one pure function in the core, `Repository::clone_command()`, so that the page, the TUI
-and the CLI show the same text: `git clone -- ADDRESS`, and, when there is a branch, tag or commit and the
-directory git would make can be named (the last part of the path without `.git` and without a trailing `/`),
-` && git -C DIR checkout REF`. Each of ADDRESS, DIR and REF is written bare when it has only characters of
-`A-Za-z0-9@%+=:,./_-` and otherwise in single quotes with an inner `'` written `'\''` (POSIX quoting; a `'` is not
-refused by the checks, so this is what makes it harmless). A folder is shown beside the command, not in it.
-The function returns `Option<String>`: **`None` when the stored address or reference fails its check.** Reading is
+and the CLI show the same text. DIR is derived once (`Repository::directory()`): from the path of the address take
+off the trailing `/`, take off one `.git`, and DIR is the text after the last `/`; it is none when that is empty,
+`.` or `..` (`https://host/a/repo.git` and `git@host:group/repo` give `repo`, `https://host/a/repo/.git` gives none).
+The command is `git clone -- ADDRESS DIR` and, when there is a branch, tag or commit, ` && git -C DIR checkout REF --`
+(the closing `--` makes a REF that is no revision fail with "invalid reference" instead of being read as a path); with
+no DIR it is `git clone -- ADDRESS` alone, and with a ref and no DIR there is no command, because the `checkout` could
+not be placed. **Each of ADDRESS, DIR and REF is always in single quotes**, with an inner `'` written `'\''` (POSIX
+quoting, read alike by sh, bash, zsh and fish; always, because a bare word that starts with `=` (zsh) or `~` is expanded; a
+`'` is not refused by the checks, so this is what makes it harmless). A folder is shown beside the command, not in it.
+The function returns `Option<String>`: **`None` when the stored address or reference fails its check, and when a
+reference is stored and DIR is none** (the front ends then say "no clone command: the address names no folder to check
+out in", not "fails its check"). Reading is
 tolerant, so a hand-edited or merged `git = "--upload-pack=touch x"` is stored, and quoting does not make it safe (it
 is still one option of `git clone`); the front ends then show the address as text with "this address fails its
 check" and the reason, and no Copy (`DESIGN.md` §5.4). `open_url()` skips a web address that fails its check, so a
@@ -471,7 +478,7 @@ check" and the reason, and no Copy (`DESIGN.md` §5.4). `open_url()` skips a web
  Resources
  > repo  noted_rs · example.org            main  docs/
          git@example.org:team/noted_rs.git
-         git clone -- git@example.org:team/noted_rs.git && git -C noted_rs checkout main
+         git clone -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' checkout 'main' --
    link  Slurm sacctmgr manual             slurm.schedmd.com
    file  design.pdf                        1.2 MB
 ```
