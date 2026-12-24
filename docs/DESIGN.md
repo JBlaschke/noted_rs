@@ -4169,6 +4169,21 @@ system would not ask before it ran a `.terminal`, `.command` or `.webloc` file, 
 `.desktop` file (Q25). `update` and `offers` decide from the description's type, so a type that
 is not on the list never reaches the worker.
 
+**Repositories and the move outline in the TUI (M11, D46, D48; WP-159 declares the request,
+WP-155 and WP-160 declare nothing).**
+
+```rust
+pub enum OpRequest { ..,
+    AddRepository { id: ItemId, new: NewRepository, expect: Expect },   // ops::add_repository; Msg::OpDone
+}                                         // EditResource (above) takes `ResourcePatch::repository`
+```
+
+`AddRepository` is performed by `perform` on the worker like `AddResource`: nothing is read
+from the file system, the network or the environment, and `update` only builds the request
+from the typed texts and the item's hash as drawn. The move prompt, `OpRequest::Move` and
+the stage requests are the ones that exist; their declarations do not change (§9 "M11").
+`Effect::OpenUrl` opens a repository's `open_url()` exactly as it opens a link's address.
+
 
 ---------------------------------------------------------------------------------------------------
 
@@ -4567,6 +4582,36 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   without todos it writes only `noted.toml`: the four columns, their four label definitions
   and `schema = 2`, the bytes of the schema 2 example of §4.5 (§4.7). A crash between the two
   leaves a valid schema 1 store, which `noted board init` completes.
+
+**M11 commands (D47, D48; WP-153 adds the first block, WP-159 the second).** Both are one line
+of `cli.rs` each and a function of `cmd/todo.rs` and `cmd/items.rs`; neither prints anything
+new on the schema notice above (a repository is schema 2 content and raises as a file does).
+
+```
+noted todo stage add REF NAME [--after STAGE] | rename REF STAGE NAME | mv REF STAGE TO | rm REF STAGE
+noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
+```
+
+* `todo stage …` closes the gap G7 of §9 "M11" (Parity): a todo's own stages can be added,
+  renamed, moved and removed from the command line, as `noted workflow stage` does for a
+  workflow. Each command reads the item's hash first (as `link` does) and makes one
+  `ops::edit_stages` call (`Add`, `Rename`, `Move`, `Remove`), so each step is valid by itself
+  and a stale hash exits 1 with the op's message and writes nothing; `STAGE` is a stage id, a
+  1-based number or a unique name prefix, as for `todo set`; `TO` is a 1-based place; `add`
+  prints `added STAGEID: NAME` and `rm` of the only stage exits 1 ("a todo keeps at least one
+  stage"). `ops::replace_stages` has no command: it is the browser's one-write save of a
+  draft, and the CLI's steps are single. `todo needs` and `todo note` are the v1.2 commands
+  that set needs and a note.
+* `repo` reads the item's hash first, calls `ops::add_repository` and prints
+  `added RID: TITLE (ADDRESS)`, where `TITLE` is the title given, else the last part of the
+  address without `.git`. It refuses a bad address, ref, folder or web address with the
+  sentence of the check (`noted: error: …`, exit 1) and writes nothing. There is no edit
+  command, as there is none for links; `noted edit` edits the file. `unlink REF RESOURCE`
+  removes a resource of any kind (for a repository it prints only `removed RID`);
+  `archive` skips a repository as it skips a file. `show` lists a repository as
+  `ID repo TITLE ADDRESS [ref REF] [folder DIR]` followed by the line `  clone COMMAND`
+  (`Repository::clone_command()`), and with `--json` as an object with `git`, `git_ref`,
+  `git_path`, `git_web` as stored and no `url`; `ls --json` is unchanged.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -6121,6 +6166,68 @@ says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The
   **Changed (v1.2):** the editor also edits stage texts, resource notes and workflow stage
   descriptions, and `#` edits labels in Item and Board as the key table says.
 
+**M11: the move outline, the stage graph as a focus and repositories (D46 to D49;
+`ui-rework-2.md` §2.6, §3.2 and §4.2 have the pictures).** The routing of "Keys (v1.2)" is
+unchanged; the keys below are added to `keymap::BINDINGS` by the package named, and the table
+"Keys (v1.3)" is not edited.
+
+* **The move prompt is an outline (D46; WP-155).** `m` in the Items view (`Action::Move`,
+  `views/items.rs` line 989; the Item and Board views have no parent prompt, the Board's `m`
+  chooses a column) opens a `PromptKind::Choice` as now (`widgets/prompt.rs`), whose rows are
+  today the flat list "(root)" and "TITLE (ID)" in index order; nothing of the prompt's
+  declaration changes. The view builds one option string per row of the whole tree in outline
+  order, except the item and its subtree: "Top level" first, then each row as two columns of
+  indent per level up to twelve columns and none beyond, the title cut at 60 characters with
+  "…", and the mark " (now)" on the current parent, which is selected when the prompt opens. A
+  row at depth seven or more ends with "  in PARENT" (the parent's title, cut at 24); a title
+  that another row shares gets its id (` (01JF3Z)`, six characters). Typing filters by the
+  prompt's own literal, case-insensitive substring of the row as drawn (`matching`), the rows
+  that match keep their indent and an ancestor that does not match is not shown; because the
+  match reads the whole row, typing a parent's name lists its deep children. Enter sends the
+  same `OpRequest::Move` as now, with the observed index, the item's hash as drawn and
+  `Placement::Last(parent)`. `J` and `K` still reorder. The browser's Find field, "Now under"
+  and wider view have their form in the filter, the "(now)" mark and the whole list; the
+  path line and the browser's script gestures are exempt (a terminal row shows its place by its
+  indent).
+* **The stage graph is a focus (D47; WP-160).** The Item view's Stages panel keeps every prompt
+  and request it has (`edit_stages`, one stage each, each with the item's hash as drawn), and
+  gets the graph as a second focus: `Tab` moves the panel's focus between the list and the
+  graph, the arrow keys and `hjkl` walk to the nearest node along the edges (`graph_step`,
+  moved from `views/workflows.rs` to `widgets/graph.rs` with its tests), and the list's keys
+  (add after, rename, remove with its confirmation, the needs picker, move) apply to the
+  focused node. The graph is drawn whenever the pane is wide enough and the todo has a stage
+  with a need or a parent or a child (the rule of v1.3 is widened: today only with a parent,
+  a child or a need, `views/item.rs`); `offers` for the new keys is false in compact mode,
+  which keeps v1.2's list. `ops::replace_stages` has no TUI request: each edit here is one
+  complete, valid gesture, so there is no draft to save (Q40 lets the owner drop this part
+  without changing anything else).
+* **Repositories (D48; WP-159).** In the Resources panel a repository is a row and two lines:
+  the kind word `repo`, the title (else the last part of the address without `.git`, else the
+  host), the host, the parts (`main  docs/`), the address, and the clone command
+  (`Repository::clone_command()`), which the terminal can select. The panel's empty line reads
+  `No resources. a adds a link, g a repository, f attaches a file.` The keys, with the panel
+  focused (the routing of this section's "Resources (v1.3)" applies), and each request carries
+  the item's hash as drawn:
+
+  | Key | Does | Request |
+  |---|---|---|
+  | `g` | add a repository: prompts for the address, the title (empty: none), the branch, tag or commit (empty: none) and the folder (empty: none); no prompt for the web address (it is set in the browser or in the file, and a repository added here has none) | `OpRequest::AddRepository` |
+  | `r` | edit the selected resource; for a repository the address, then the title, the ref and the folder, each prefilled; the stored web address is sent back unchanged | `OpRequest::EditResource` (with `ResourcePatch::repository`) |
+  | `e`, `d` | edit the note; remove (asks first: "remove repository TITLE?"), as for any resource | `OpRequest::SetResourceNote`, `OpRequest::RemoveResource` |
+  | `o` | the stored web address, else the address when it is `http(s)`, in the system browser (`Effect::OpenUrl`); with none the status line says "no web address; the address is in the panel" | `Effect::OpenUrl` |
+
+  `x` (archive) and `s` (save a copy) are not offered on a repository: `offers` is false. A
+  refused address, ref, folder or web address is the status line's sentence and the prompt
+  stays open with what was typed; a stale hash reloads the item and says "changed meanwhile".
+  The TUI runs no `git` and puts nothing on the clipboard (Q41). The Items view's preview
+  and its `links()` list a repository as a row and open its `open_url()`.
+* **Parity (M11).** The table of `ui-rework-1.md` §10 gets one new gap and closes it in the
+  same milestone: **G7**, the command line could not add, rename, remove or move a todo's own
+  stages (`noted todo` has `ls`, `set`, `tick`, `cancel`, `reopen`, `needs` and `note`); WP-153
+  adds `noted todo stage` (§6). Every other action of M11 is in the browser, the TUI and the
+  CLI as `ui-rework-2.md` §6.4 lists (the exemptions are those of D43: dragging, live graphs and
+  previews, live filtering and the copy button). G1 to G6 of Q29 stay open.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 10. Web dashboard and server
@@ -7509,6 +7616,27 @@ form post without JavaScript.
   (the one line in `item.js` that names it changes with it). **Gone with their markup:** the
   Columns `<details class="board-settings">` and its `data-protect-open`, and the Todos tab
   row. Every other hook of v1.1 and v1.2 keeps its meaning (D41).
+* **Hooks of M11 (D46 to D48),** declared by WP-150 and frozen with the first package that
+  writes the markup (a package that finds one wrong stops and reports it):
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-tree` | the root list of the parent tree; the name of its radios (`parent`) as value | `parents.js` |
+  | `data-tree-item` | a row (`li`) of the tree; the item's id as value, `""` for "Top level" | `parents.js` |
+  | `data-tree-search` | the Find field; `hidden` until the script runs | `parents.js` |
+  | `data-tree-count` | the "n of N" text, `aria-live="polite"` | `parents.js` |
+  | `data-tree-chosen` | the "Chosen" line that the script rewrites | `parents.js` |
+  | `data-origin` | the line "Started from …" of the stage page | tests |
+  | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`, `dag.js` line 363 to 368) and reads nothing of it | tests |
+  | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
+  | `data-clone` | the `code` that holds the clone command | `ui.js` |
+  | `data-copy` | the Copy button; the script copies the text of the `data-clone` in the same `data-repo` | `ui.js` |
+
+  **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters).
+  `data-draft`, `data-unsaved`, `data-dag` and the other hooks of the workflow editor are
+  those of v1.3 and the stage page uses them as the Workflows page does; `js/dag.js` is not
+  changed (it posts the form to its `action` plus `/preview` and replaces the content of the
+  region around `[data-dag]`, which is why the effects list is in the fragment).
 * **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
   with its controls open; 900 and 1100 px for the desktop layout's edges; 390 and 320 px only
   to see that every action is still reachable (the compact layout is polished later, with the
@@ -8921,6 +9049,166 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       keep proving that a link is added, archived and noted, and gain Edit, Delete and Attach.
   * The rest: no change.
 
+**Changed (M11):** the tests of M11 (PLAN.md, M11; `docs/work/ui-rework-2.md` §6.5). The rules
+above hold. No fixture file changes (a test makes a repository with `ops::add_repository` on a
+copy of `store-v12` or `store-basic`, a todo's stages with the fixture's todos), every case runs
+without a network, a terminal or a browser except the Chromium suite (`#[ignore]`) and
+`node --check`, a case is accepted only by its owner and a later package may extend it, never
+weaken it. Each case below names the package and the file it goes in.
+
+* **Parent tree** (WP-154; `noted-server/tests/parent_tree.rs`, new, and the cases that change
+  below): the markup of `parent_tree` on `store-v12` and on a generated store of 3,000 items:
+  `div[data-tree]` holds nested `ul`/`li[data-tree-item]`; every row but the item itself has one
+  radio `name=parent` and the first has the value `""`; the item has no radio and its subtree no
+  row ("and N below it"); the branches on the path to the chosen row are open and the others
+  closed with their count; the current parent is marked "now"; a parent that is gone gives
+  "Unavailable parent (ID)" and no "now"; a title with markup characters is escaped; a title of
+  400 characters is cut with its whole text in the `title` attribute; a row at depth seven has
+  its "in PARENT" line and a row at depth six has none; the rows never exceed `MAX_ITEM_ROWS`,
+  the path to the current parent is in them, and the sentence says how many are left out; the
+  wider view `GET /items/{id}/move?q=` draws only the matching rows and their ancestors, all
+  open, and "No item has that in its title" for none; 404 for an id that is not an item; `POST
+  /items/{id}/move` is the existing route and these cases post to it with the radio's value: to a
+  parent, to `""`, to a descendant (422 with the pop-over open and the choice ticked, nothing
+  written), to a gone parent (422), with a stale hash (409 with `data-unsaved`, the choice and
+  its path open, nothing written); the editor and new-item pages hold the same markup in their
+  details column and post `parent` with their form (the `hash` of the item, unchanged
+  semantics of `save_edited_item`); no markup carries a script, an inline style or a `data-pick=parent`.
+  `parents.js`: `node --check`; the Chromium suite gains `parent.tree.*` cells (open a branch,
+  find, choose, cancel restores the radio, the Find text and the folds and only those, keyboard
+  only, 320 px still reaches Move), written by WP-161.
+* **Stage page** (WP-153 core, WP-156 browser; `noted-core/tests/replace_stages.rs`,
+  `noted-server/tests/stage_edit.rs`, both new): `replace_stages` on a copy of `store-v12`: a
+  stage kept by `id` keeps its status, note and time when its name and needs are unchanged and
+  has `updated` now when either changed; a new stage is `not_started` with a fresh id; a removed
+  stage takes its status and note and the needs that named it with it; the order is the draft's;
+  an unchanged draft is `Ok(None)` and writes nothing; one stage removed from a one-stage todo is
+  `LastStage`; an empty key, a repeated key, an unknown id, a repeated id, a need on no draft, a
+  cycle, a need on itself and more than `MAX_STAGE_NEEDS` write nothing and say why; a stale
+  `expect` writes nothing; a note is `NotATodo`; the item's hash, the log and `todo.workflow`
+  are as before except the stages (no event is written); the same drafts that `edit_stages`
+  would produce step by step give the same bytes (the equivalence case); the schema is raised
+  when a need is new. The page: `GET` draws the editor with the statuses read-only, `data-origin`,
+  `data-effects` and the item's `hash` and one `was` per stage; `POST …/preview` writes nothing
+  and answers the fragment with the effects list; `POST` redirects to the item and the item's
+  stages are the draft's; a save that drops a stage with a status or a note without `drop` is
+  422 and writes nothing, with it it writes; a stale save is 409 with the draft, the current
+  statuses, a stage added elsewhere as a card marked "added elsewhere" and a stage removed
+  elsewhere named; a cycle is 422 with the sentence and the draft; no script: each action posts
+  and draws again; `then=stages` on `POST /items` redirects a created todo to the page and
+  anything else to the item; a note is 404; every case also runs with the form's fields in the
+  order the Workflows page posts them.
+* **Repositories, core** (WP-157; `noted-core/tests/repository.rs` new, and the third block of
+  `item_format.rs` becomes four): `check_address` accepts the forms of D49 and refuses `file://`,
+  `ext::`, a leading `-`, whitespace, control characters, each of `\ < > " ` { } | ^ # ?`, a
+  user with a password, a token in the user part of an `https` address, an empty host, a
+  string of `MAX_GIT_ADDRESS_BYTES + 1` bytes, and accepts `git@host:path`; `check_ref` and
+  `check_folder` accept and refuse what §4.2 rule 2 lists (including `..`, `@{`, a trailing
+  `.lock`, a leading `/`); `clone_command` for each of the forms with and without a ref,
+  with a space and a `'` in the folder-less address, and its output never starts an argument
+  with `-`; `open_url` for a stored web address, an `https` address, an `ssh` address and a
+  scp-like address; `directory()` for `….git`, a trailing `/`, and an address with no path; the
+  fourth block of §4.2 parses to the item that `Item::to_bytes` writes back byte for byte;
+  `Resource::kind`; an item with two of `url`, `file` and `git` is a problem of `validate`, one
+  with none is `FormatError::Field`; the key order of the writer; an unknown key survives;
+  `needs_schema_2` and `required_schema` (the pre-filter finds `git` and the authoritative check
+  agrees) on a schema 1 copy of `store-basic`; `add_repository` raises `noted.toml` in the same
+  batch (the batch's paths are exactly the item, its log is not touched because no event is
+  written, and `noted.toml`), refuses what the checks refuse with the key of each part, and
+  writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
+  refuses a `url` for a repository, a `repository` for a link or a file; `set_archive` refuses a
+  repository; `merge3` of two sides that edit different keys of one repository gives both,
+  of two sides that edit the same key conflicts as for `url`, and a side that changes a link into
+  a repository and one that edits its `url` is unmergeable (both copies kept); a sync round
+  between two stores carries the item (the existing test harness, no blob); a hand edit that
+  leaves a bad address is a diagnostic of the second class and refuses nothing; the v1.1 case
+  of `noted-sync/tests/schema.rs` (`#[ignore]`, `NOTED_V11`) gains a repository.
+* **Repositories, browser** (WP-158; `noted-server/tests/repositories.rs`, new): the pop-over of
+  "Add repository" posts to `POST /items/{id}/repositories` with the item's hash and creates the
+  card (`data-repo`, title, host, parts, `code[data-clone]` with the text of `clone_command`,
+  Open only with an `open_url`, no Archive, no download); a 409 and a 422 draw the item page
+  with the pop-over open, the typed text and `data-unsaved`; the same for Edit
+  (`POST …/resources/{rid}` with the four fields) and Delete; a bad address is refused with the
+  op's sentence; the card of a stored bad address is drawn as text with "this address is not
+  valid" and no Open; the Items peek and the tracker line list it as text; `data-copy` is a
+  script gesture: without the script the button is not in the markup, `ui.js` passes
+  `node --check`, and the Chromium cell checks that Copy puts the command on the clipboard and
+  says so in the toast.
+* **TUI** (WP-155, WP-159, WP-160; `noted-tui/tests/items.rs`, `item.rs`, `architecture.rs`):
+  *outline* (WP-155): the rows of the move prompt for `store-v12` as `render_to_string` at
+  160×45 and 120×40 (indent, "(now)", "Top level", the item and its subtree absent, "in PARENT"
+  at depth seven, an id for a shared title); typing filters by the row as drawn, the matching
+  rows keep their indent, an ancestor that does not match is not shown and typing a parent's name
+  lists its deep children; Enter sends `OpRequest::Move` with the observed index, the hash as
+  drawn and `Placement::Last`; with `ui.ascii` and `NO_COLOR` no cell has a colour that the
+  theme does not give; 80×24 still shows every row narrower. *Repositories* (WP-159): the
+  panel's rows, the empty line, `g`, `r`, `e`, `d` and `o` with the hash as drawn, `x` and `s` not
+  offered on a repository, a refusal keeps the prompt and the typed text, a stale hash reloads
+  and says "changed meanwhile", `o` with no `open_url` says so; `OpRequest::AddRepository` is
+  performed by `perform`; the CLI `noted repo`, `show`, `show --json`, `unlink` and `archive` in
+  `noted/tests/repo_commands.rs` (new). *Stage graph* (WP-160): `Tab` moves the focus between the
+  list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the
+  tests of `graph_step` move with it to `widgets/graph.rs` and keep their assertions), a list
+  key acts on the focused node, the graph is drawn when the pane is wide enough and a stage
+  has a need; `noted todo stage add|rename|mv|rm` (WP-153; `noted/tests/todo_stage_commands.rs`,
+  new): each is one `edit_stages` call, a stale hash and the last stage are exit 1 with the
+  op's message and nothing written.
+* **What changes in the present tests (M11).** Only the tests that read the parent control
+  (and the kind counts of resources) change; each is changed by the package named, in the wave
+  in which it would first fail, with the invariant that holds after it. The list comes from a
+  search of `crates/*/tests` and `crates/*/src` at `83e90c0` for `data-pick=parent`,
+  `[data-pick='parent']`, `select[name=parent]`, `input[name=parent]`, `"— "`, `parent_picker`,
+  `parent_select`, `parent_choices` and `PickKind` with `parent`; WP-154 repeats it before it
+  reports and names any further hit.
+  * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s
+    (§4.2 only gains the fourth block that WP-157 compares); `ui_parts.rs`, whose picker cases
+    use the string `"parent"` only as the name of a generic picker (the component stays for
+    labels and filters); every test of `noted-sync` except the one that gains a repository; the
+    event tests; every TUI snapshot outside `items__*` and `item__*`; `board.rs`'s `m` cases (the
+    Board's `m` moves a card to a column and `tests/item.rs`'s `m` is the archive preview's scroll;
+    neither is the parent prompt).
+  * WP-154, wave 2: `item_page.rs` `tree_actions_respect_original_confirmations_and_neighbours`
+    (251, 255: the picker lists `[data-pick=parent] input` and its text has the old "— " prefix),
+    `deleted_move_shows_destination_without_writing` (309: `select[name=parent] option[selected]`
+    in the fallback page), `parent_form`, `each_side_form_refuses_a_stale_hash_and_a_bad_value_with_its_panel_open`
+    (938 to 968), `cancel_is_a_link_that_writes_nothing_and_the_parent_picker_leaves_out_the_subtree`
+    (1167 to 1195) and `parent_is_a_searchable_single_choice_list_that_redraws_the_typed_choice`
+    (1577 to 1625); `item_edit.rs` `the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unknown_parent`
+    (725 to 760), `the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries` (902 to 977),
+    `the_summaries_of_labels_and_parent_follow_a_pick_and_a_cancel` (1615, driver) and the lines 1462
+    and 1476 of the case that builds a driver page. Invariants that hold after them, in place of
+    "a flat radio list in a `data-pick`" and "a `select`": the chosen parent is the one radio
+    `name=parent` that is checked, with its path open; the item and its subtree are not offered
+    (no radio for them); "Top level" is the radio with the value `""`; a gone parent is named
+    "Unavailable parent (ID)"; a stale or refused post draws the pop-over open with the choice
+    ticked and `data-unsaved`; the write is the same `ops::move_item` with `Placement::Last` and the
+    hash seen; the editor posts the same `parent` field to `save_edited_item`. The status codes,
+    stored bytes, hashes and events that these cases assert stay.
+  * WP-155, wave 3: `noted-tui/tests/architecture.rs`
+    `parent_choice_filters_by_a_literal_case_insensitive_substring` (1521) reads the rows as the
+    outline draws them; the invariant that stays is the literal, case-insensitive match of the
+    prompt's `matching` over the row as drawn (a title is still a substring of its row, "DER sPaRe"
+    still lists "Order spare disks" and "disk Order" still lists nothing, and Enter on no match
+    still does nothing), with `Msg::Paste` and typed keys; `items.rs`'s `m` case (839) only
+    checks that the key is offered and does not change; the `items__*` snapshots that show the
+    move prompt are re-rendered (cell for cell outside the prompt).
+  * WP-157, wave 4: the three test literals that build a `Resource`
+    (`noted-sync/tests/sync.rs` 3341, the tests of `noted-core/src/item.rs` and
+    `noted-core/src/ops/labels.rs`) gain `git: None, git_ref: None, git_path: None, git_web:
+    None`; the bodies that build one (`add_resource`, `attach_file`, the reader, `merge_resource`)
+    set the fields: the same item bytes as before, the same assertions. `item_format.rs` gains a
+    fourth comparison and changes no assertion.
+  * WP-158 and WP-159, wave 5: the cases that count the kinds of resources read `kind()` and
+    three kinds (`item_page.rs` and `noted-tui/tests/item.rs` resource cases; `show` of
+    `noted/tests/files_commands.rs`): a link, a file and a repository are told apart and listed as
+    before for the two old kinds; the "Resources" panel's snapshots with a repository are new, the
+    ones without one are unchanged.
+  * WP-161, wave 6: `browser.mjs` `chooseParent` (2339 to 2352) and `parentPop`, which read
+    `[data-pick=parent]`, read the tree: open the pop-over, optionally Find, tick the row by its
+    `data-tree-item`, press Move; the cells keep proving that a parent is chosen from the item
+    page and from the editor, that Cancel writes nothing and that a stale save keeps the choice.
+  * The rest: no change.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 12. Open questions for the owner
@@ -8958,3 +9246,15 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence, after the orchestrator has run `cargo fetch` (the agents work offline, and neither `multer` nor `spin` is in `Cargo.lock` or the local cache today); Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
 | Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |
 | Q29 | Are the six gaps outside resources of the parity table (`ui-rework-1.md` §10: the TUI cannot set a due date, describe, rename or delete a label that is no column, create a workflow or edit its name and description) closed in M10? | no: they are listed and sized (about 7 agent hours: 1 + 3 + 3) for a later round with the owner; D43 treats them as open defects, not as exceptions | low: each is a prompt and an `OpRequest` of an op that already exists |
+| Q30 | What is a repository resource (M11, D48)? | a reference: an address that `git clone` takes, an optional branch, tag or commit, an optional folder and an optional web address; `noted` never runs `git`, never contacts the address and stores no commit, no local path and no credential | high if it should talk to the repository (the `git` binary or a library, the network, credentials on the server's machine, a new dependency and a new threat model: a package the size of WP-144 to WP-148 and a design of its own) |
+| Q31 | May the keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3 (D44's argument, §4.7 "Git resources")? | yes, while no released build reads these stores; a build of M10 or earlier v1.2 and v1.3 that has not learnt them reads the item as unreadable (the first class) and a server of it answers a PUT 422 until it is upgraded | high if a build that matters is already installed: a schema 3 and its raise, refusal and sync rules, a package the size of WP-102a to WP-102c; WP-157 stops and reports when the owner says so |
+| Q32 | May a todo's stages be saved by one new op (`ops::replace_stages`, D47)? | yes; the alternative, one `edit_stages` call per step, leaves the first k of n steps written when the k+1th is stale or refused, makes n sync changes and n live refreshes, and a second copy of what the op knows | medium: the page would post steps, or the op would become a loop in the page (WP-153, WP-156) |
+| Q33 | An address with a user name, a password or a token (D49) | refused with a plain sentence for `http`, `https` and `git`, a user name alone is allowed for `ssh` and scp-like addresses; the alternative is to strip it silently, which stores another address than the one typed | low: a rule of `check_address` and its test |
+| Q34 | The words | "Stages" for a todo's own list and "workflow" for the ready-made lists of the Workflows tab; no tab, flag, route or file is renamed, and the Workflows page's lead sentence says "ready-made" | low: strings only; a rename of the tab, the flags and the routes is a package of its own |
+| Q35 | Where is the stage page reached from? | the item page's Stages section ("Edit stages"), the editor page's details column and the new-item page's "Create and edit stages" | low: links and a second submit button |
+| Q36 | Does the tree browser stay a panel in the side column, with "Wider view" as a page (D46)? | yes, in the flow; no floating wide panel, because it would break the merged pop-over rule; the editor and new-item pages have no "Wider view" while a draft may be unsaved | medium: a wider panel is a second layout of the pop-over component and of the 900 px rules |
+| Q37 | Save a todo's stages as a ready-made workflow? | not in M11; the pieces exist (`ops::save_workflow`, the page's list) and it is a small package when wanted | low: one button, one op call |
+| Q38 | What does "Open" do for a repository? | it opens the stored web address, else the address itself when it is `http` or `https`; no list of hosts and nothing derived from a host name | low: `Repository::open_url` and its test; a host list is maintained code for a courtesy |
+| Q39 | A position choice (first, last, before, after) when moving in the browser | no: the "↑" and "↓" buttons stay and a move places the item last, as `POST /items/{id}/move` does | low: a field of a route that already takes `neighbour` |
+| Q40 | The graph as a second focus in the TUI's Stages panel (WP-160) | yes; it can be dropped, with the graph rule of v1.3 kept, without any other package changing | low |
+| Q41 | A local clone path, "clone from the TUI", the last commit of a repository and a clipboard in the TUI | none of them: a path belongs to a device and not to a synced item, a clone needs the `git` binary, a last commit is stale when written, and a terminal clipboard is not portable | medium each: a device-local file for the path, a worker job for the clone, the network and credentials for the commit |

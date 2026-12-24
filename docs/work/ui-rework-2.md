@@ -607,10 +607,12 @@ closed by WP-153. Q29's G1 to G6 stay open and M11 does not touch them.
 ### 6.5 What changes in the present tests
 
 Listed in `DESIGN.md` §11 "Changed (M11)" with the replacing invariant of each; in short: the item page's tests that
-read `[data-pick=parent]` and the "— " prefix (`item_page.rs:255, 309, 938-968, 1167`), the editor page's tests
-that read `select[name=parent]` (`item_edit.rs:733, 755, 977, 1476`), `browser.mjs:2339-2352` (`chooseParent`), the TUI's
-`architecture.rs:1521` and the `m` case of `items.rs:839`, and the resource tests that count kinds. Nothing in the
-fixtures, no test of sync's wire form, no snapshot outside `items__*` and `item__*` changes.
+read `[data-pick=parent]` and the "— " prefix (`item_page.rs:251-255, 309, 938-968, 1167-1195, 1577-1625`), the editor
+page's tests that read `select[name=parent]` (`item_edit.rs:725-760, 902-977, 1462-1476, 1615`), `browser.mjs:2339-2352`
+(`chooseParent`), the TUI's `architecture.rs:1521` (its assertions about the literal match still hold on the new rows),
+and the resource tests that count kinds; the `m` case of `items.rs:839` only checks that the key is offered and does
+not change, and `ui_parts.rs` uses `"parent"` as the name of a generic picker and stays. Nothing in the fixtures, no
+test of sync's wire form, no snapshot outside `items__*` and `item__*` changes.
 
 ## 7. Order, size, waves
 
