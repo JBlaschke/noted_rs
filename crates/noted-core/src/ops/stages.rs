@@ -1,5 +1,164 @@
 use super::*;
 
+/// One stage of the list that `replace_stages` writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageDraft {
+    /// Names this stage in the `needs` of the others; not empty, unique in the list.
+    pub key: String,
+    /// `Some`: the id of a stage the item has, which keeps its status, note and time;
+    /// `None`: a new stage.
+    pub id: Option<String>,
+    /// The name, trimmed when it is written.
+    pub name: String,
+    /// The `key`s of the drafts this stage needs.
+    pub needs: Vec<String>,
+}
+
+/// Replaces the whole stage list of a todo in one write that checks `expect` (D47). The result
+/// goes through the shared write path, so `check_stages` and the stage lock apply as for
+/// `edit_stages`. `Ok(None)`: the list is the stored one and nothing is written.
+pub fn replace_stages(
+    store: &Store,
+    id: &ItemId,
+    drafts: Vec<StageDraft>,
+    expect: Expect,
+    actor: &str,
+) -> Result<Option<Change>, OpError> {
+    let (mut probe, _) = checked_item(store, id, expect)?;
+    let at = probe.updated;
+    if !apply_drafts(&mut probe, &drafts, at)? {
+        return Ok(None);
+    }
+    change(store, id, expect, actor, |item| {
+        let at = item.updated;
+        apply_drafts(item, &drafts, at)?;
+        Ok(None)
+    })
+    .map(Some)
+}
+
+// Replaces the stages of the todo by the drafts and reports whether the list differs afterwards.
+// An unchanged list leaves the item as it is.
+fn apply_drafts(
+    item: &mut Item,
+    drafts: &[StageDraft],
+    at: jiff::Timestamp,
+) -> Result<bool, OpError> {
+    check_drafts(item, drafts)?;
+    let mut ids: Vec<String> = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let id = match &draft.id {
+            Some(id) => id.clone(),
+            None => std::iter::repeat_with(|| fresh_id(item))
+                .find(|id| !ids.contains(id))
+                .unwrap_or_default(),
+        };
+        ids.push(id);
+    }
+    let id_of: BTreeMap<&str, &str> = drafts
+        .iter()
+        .map(|d| d.key.as_str())
+        .zip(ids.iter().map(String::as_str))
+        .collect();
+    let t = todo(item)?;
+    let mut stages = Vec::with_capacity(drafts.len());
+    for (draft, id) in drafts.iter().zip(&ids) {
+        let mut needs: Vec<String> = draft
+            .needs
+            .iter()
+            .map(|need| id_of[need.as_str()].to_owned())
+            .collect();
+        needs.sort_unstable();
+        needs.dedup();
+        let name = draft.name.trim().to_owned();
+        stages.push(match draft.id.as_deref().and_then(|id| t.stage(id)) {
+            Some(old) => {
+                let edited = old.name != name || sorted(&old.needs) != needs;
+                Stage {
+                    name,
+                    needs,
+                    updated: if edited { Some(at) } else { old.updated },
+                    ..old.clone()
+                }
+            }
+            None => Stage {
+                id: id.clone(),
+                name,
+                status: StageStatus::NotStarted,
+                needs,
+                note: None,
+                updated: Some(at),
+                extra: Default::default(),
+            },
+        });
+    }
+    let unchanged = t.stages.len() == stages.len()
+        && t.stages.iter().zip(&stages).all(|(old, new)| {
+            Stage {
+                needs: sorted(&old.needs),
+                ..old.clone()
+            } == *new
+        });
+    if !unchanged {
+        t.stages = stages;
+    }
+    Ok(!unchanged)
+}
+
+fn sorted(needs: &[String]) -> Vec<String> {
+    let mut needs = needs.to_vec();
+    needs.sort_unstable();
+    needs.dedup();
+    needs
+}
+
+// The refusals that need no write path: the item is a todo, the list is not empty, every key
+// is there once, every id is a stage of the item and named once, every need is a key.
+fn check_drafts(item: &mut Item, drafts: &[StageDraft]) -> Result<(), OpError> {
+    let item_id = item.id;
+    let t = todo(item)?;
+    if drafts.is_empty() {
+        return Err(OpError::LastStage);
+    }
+    let mut keys = BTreeSet::new();
+    for (n, draft) in drafts.iter().enumerate() {
+        if draft.key.is_empty() {
+            return Err(invalid(&format!("todo.stages[{n}].key"), "expected a key"));
+        }
+        if !keys.insert(draft.key.as_str()) {
+            return Err(invalid(
+                &format!("todo.stages[{n}].key"),
+                format!("the key {:?} is used twice", draft.key),
+            ));
+        }
+    }
+    let mut named = BTreeSet::new();
+    for (n, draft) in drafts.iter().enumerate() {
+        let Some(stage) = &draft.id else { continue };
+        if t.stage(stage).is_none() {
+            return Err(OpError::UnknownStage {
+                item: item_id,
+                stage: stage.clone(),
+            });
+        }
+        if !named.insert(stage.as_str()) {
+            return Err(invalid(
+                &format!("todo.stages[{n}].id"),
+                format!("the stage {stage:?} is named twice"),
+            ));
+        }
+    }
+    for (n, draft) in drafts.iter().enumerate() {
+        if let Some(need) = draft.needs.iter().find(|n| !keys.contains(n.as_str())) {
+            return Err(invalid(
+                &format!("todo.stages[{n}].needs"),
+                format!("the prerequisite {need:?} is not a stage of the list"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Adds, renames, annotates, moves or removes a stage.
 pub fn edit_stages(
     store: &Store,

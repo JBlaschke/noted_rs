@@ -555,6 +555,7 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
         } else {
             Some(parse_due(&form.due)?)
         },
+        ..Default::default()
     })
 }
 /// Create an item and redirect to its page.

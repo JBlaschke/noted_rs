@@ -52,6 +52,7 @@ async fn dashboard_screenshots() {
             },
             workflow: None,
             due: None,
+            ..Default::default()
         };
         (parent, _) =
             ops::create_item(&store, &Index::build(&store).unwrap(), child, "test").unwrap();
