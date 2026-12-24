@@ -1105,6 +1105,90 @@ async fn the_no_script_add_and_draw_actions_keep_the_draft() {
 }
 
 #[tokio::test]
+async fn drop_takes_stage_ids_only_and_a_form_no_page_drew_is_refused_with_the_draft() {
+    // `drop` names a stage: a box that says "1", "on" or "true" drops nothing the page did not ask.
+    for value in ["1", "on", "true", "s99999"] {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+        post.set("stage_name", 0, "");
+        post.push("drop", value);
+        let before = snapshot(&b);
+        let page = document(send(&b, &post, 422).await).await;
+        assert_eq!(snapshot(&b), before, "{value}");
+        assert!(alert(&page).starts_with("tick the box to drop"), "{value}");
+        let boxes = page.select("input[name=drop]");
+        assert_eq!(boxes.length(), 1, "one box for the one stage that goes");
+        assert_eq!(boxes.attr("value").unwrap().as_ref(), "s30001");
+        assert!(!boxes.is("[checked]"));
+    }
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+    post.set("stage_name", 0, "");
+    post.push("drop", "s30001");
+    send(&b, &post, 303).await;
+    assert_eq!(stages(&b, T2).len(), 2);
+
+    // Two cards with one key, and a need that names a key that no card has: 422 with every typed
+    // text, the sentences of the Workflows page, and nothing written.
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, post) = editor(&b, T2, order).await;
+        let before = snapshot(&b);
+        let mut twice = post.clone();
+        twice.set("stage_name", 2, "Typed third");
+        let first = twice.values("stage_key")[0].to_owned();
+        twice.set("stage_key", 1, &first);
+        let page = document(send(&b, &twice, 422).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(alert(&page), format!("repeated stage key {first}"));
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        assert_eq!(values_of(&page, "stage_name")[2], "Typed third");
+        assert_eq!(values_of(&page, "hash"), post.values("hash"));
+        let keys = values_of(&page, "stage_key");
+        let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "the page draws unique keys");
+        // The preview refuses the same form, and a row button draws it again as it is.
+        let preview = twice.at(&format!("/items/{T2}/workflow/preview"));
+        let fragment = document(send(&b, &preview, 422).await).await;
+        assert!(
+            fragment
+                .select("p[role=alert]")
+                .text()
+                .contains("repeated stage key")
+        );
+        let mut button = twice.at(&format!("/items/{T2}/workflow?row={first}"));
+        button.push("action", "remove");
+        let page = document(send(&b, &button, 422).await).await;
+        assert_eq!(
+            values_of(&page, "stage_name").len(),
+            4,
+            "no card was removed"
+        );
+        assert!(alert(&page).starts_with("repeated stage key"));
+
+        let mut unknown = post.clone();
+        unknown.set("stage_name", 0, "Typed first");
+        unknown.push("need", &format!("{first}:nokey"));
+        let page = document(send(&b, &unknown, 422).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(
+            alert(&page),
+            format!("unknown stage key in need \"{first}:nokey\"")
+        );
+        assert_eq!(values_of(&page, "stage_name")[0], "Typed first");
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        let preview = unknown.at(&format!("/items/{T2}/workflow/preview"));
+        let fragment = document(send(&b, &preview, 422).await).await;
+        assert!(
+            fragment
+                .select("p[role=alert]")
+                .text()
+                .contains("unknown stage key")
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_made_up_post_is_refused_and_writes_nothing() {
     let b = Browser::new("store-v12", true).await;
     let (_, post) = editor(&b, T2, Order::Rendered).await;

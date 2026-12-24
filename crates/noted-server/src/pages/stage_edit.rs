@@ -286,6 +286,34 @@ impl StageForm {
         too_many_rows(posted - usize::from(blank_add))
     }
 
+    /// A form that the page never draws: a key that two cards share, or a need that names a key
+    /// that no card has. The sentences are the Workflows page's.
+    fn malformed(&self) -> Option<String> {
+        let mut keys: HashSet<&str> = HashSet::new();
+        for i in 0..self.posted() {
+            let key = [self.stage_key.get(i), self.stage_id.get(i)]
+                .into_iter()
+                .flatten()
+                .find(|key| !key.is_empty());
+            if let Some(key) = key
+                && !keys.insert(key)
+            {
+                return Some(format!("repeated stage key {key}"));
+            }
+        }
+        if !self.needs_present {
+            return None;
+        }
+        self.need
+            .iter()
+            .find(|need| {
+                !need
+                    .split_once(':')
+                    .is_some_and(|(from, to)| keys.contains(from) && keys.contains(to))
+            })
+            .map(|need| format!("unknown stage key in need {need:?}"))
+    }
+
     fn posted(&self) -> usize {
         [
             self.stage_name.len(),
@@ -884,7 +912,6 @@ fn picture(todo: &Todo, draft: &Draft) -> Html {
 fn fragment(todo: &Todo, draft: &Draft, ticked: &[String]) -> Html {
     let effects = draft.effects(todo);
     let going = draft.going(todo);
-    let all = ticked.iter().any(|t| covers_all(t));
     html! {
         (picture(todo, draft))
         div.stage-effects {
@@ -896,17 +923,12 @@ fn fragment(todo: &Todo, draft: &Draft, ticked: &[String]) -> Html {
             @for stage in &going {
                 label.stage-drop {
                     input type="checkbox" name="drop" value=(&stage.id) required
-                        checked[all || ticked.contains(&stage.id)];
+                        checked[ticked.contains(&stage.id)];
                     span { "Drop " (called(stage)) ", which " (holds(stage)) }
                 }
             }
         }
     }
-}
-
-// A client that does not know the stage ids ticks every box with one of these.
-fn covers_all(value: &str) -> bool {
-    matches!(value, "1" | "on" | "true")
 }
 
 struct Card<'a> {
@@ -1305,12 +1327,11 @@ fn save_stages(
         return Ok(stale(loaded));
     }
     let draft = form.draft(Some(todo));
-    if let Some(stage) = draft.going(todo).into_iter().find(|stage| {
-        !form
-            .drop
-            .iter()
-            .any(|d| *d == stage.id || covers_all(d.as_str()))
-    }) {
+    if let Some(stage) = draft
+        .going(todo)
+        .into_iter()
+        .find(|stage| !form.drop.contains(&stage.id))
+    {
         let sentence = format!(
             "tick the box to drop {}, which {}",
             called(stage),
@@ -1359,8 +1380,9 @@ pub async fn save(
     if !matches!(action, Action::Save) {
         return again(&state, user, id, &form, &action, query.row.as_deref()).await;
     }
-    // A form over the bound is drawn again with every text in it, never replaced by a plain page.
-    if form.too_big().is_some() {
+    // A form over the bound, or one that no page of ours drew, is drawn again with every text in
+    // it and the reason, never replaced by a plain page.
+    if form.too_big().is_some() || form.malformed().is_some() {
         return again(&state, user, id, &form, &Action::Draw, None).await;
     }
     let actor = user.clone();
@@ -1463,6 +1485,17 @@ async fn again(
     let mut draft = form.draft(Some(todo));
     let mut status = StatusCode::OK;
     let mut sentence = None;
+    // A form that is not one of ours is drawn as it is, and no button acts on it.
+    let malformed = form.malformed();
+    let action = if malformed.is_some() {
+        &Action::Draw
+    } else {
+        action
+    };
+    if let Some(said) = malformed {
+        status = StatusCode::UNPROCESSABLE_ENTITY;
+        sentence = Some(said);
+    }
     match draft.apply(action, row) {
         Ok(()) => {}
         Err(Unfit::Bad(message)) => return Err(PageError::BadRequest(message.into())),
@@ -1513,7 +1546,7 @@ pub async fn preview(
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
     let headers = [(header::CACHE_CONTROL, "no-store")];
-    if let Some(reason) = form.too_big() {
+    if let Some(reason) = form.too_big().or_else(|| form.malformed()) {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             headers,
