@@ -118,7 +118,7 @@ fn create_move_reorder_delete() {
     let todo = ops::load_item(&store, &task).unwrap().0.todo.unwrap();
     assert_eq!(todo.workflow.as_deref(), Some("new-user-account"));
     assert_eq!(todo.stages.len(), 4);
-    keys(&mut state, &store, "m\n");
+    keys(&mut state, &store, "mTop level\n");
     assert_eq!(state.shared.index.roots().last(), Some(&task));
     keys(&mut state, &store, "dn");
     assert!(state.shared.index.get(&task).is_some());
