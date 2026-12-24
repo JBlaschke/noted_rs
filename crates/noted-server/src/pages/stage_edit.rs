@@ -161,6 +161,24 @@ enum Unfit {
     Bad(&'static str),
     /// The last stage cannot go.
     Last,
+    /// The draft holds the most stages that the page draws.
+    Full,
+}
+
+/// The sentence for a form with more cards than the page draws a graph for.
+fn too_many_rows(rows: usize) -> Option<String> {
+    (rows > GRAPH_MAX_NODES).then(|| {
+        format!(
+            "the stage form holds at most {GRAPH_MAX_NODES} stages; this one has {rows}: remove {} before you save",
+            rows - GRAPH_MAX_NODES
+        )
+    })
+}
+
+fn full_sentence(rows: usize) -> String {
+    format!(
+        "the stage page holds at most {GRAPH_MAX_NODES} stages and this draft has {rows}: remove one to add another"
+    )
 }
 
 fn unique(wanted: String, used: &HashSet<String>) -> String {
@@ -252,10 +270,7 @@ impl StageForm {
             key.or(self.stage_id.get(i)).is_some_and(|k| k == ADD_KEY)
                 && self.stage_name.get(i).is_none_or(|n| n.trim().is_empty())
         });
-        let rows = posted - usize::from(blank_add);
-        (rows > GRAPH_MAX_NODES).then(|| {
-            format!("the stage form holds at most {GRAPH_MAX_NODES} stages; this one has {rows}")
-        })
+        too_many_rows(posted - usize::from(blank_add))
     }
 
     fn posted(&self) -> usize {
@@ -421,6 +436,11 @@ impl Draft {
         self.rows.iter().filter(|row| row.named())
     }
 
+    /// Whether the draft holds as many cards as the page draws: no blank card, no new stage.
+    fn full(&self) -> bool {
+        self.rows.len() >= GRAPH_MAX_NODES
+    }
+
     /// What a row button or the add button does to the draft.
     fn apply(&mut self, action: &Action, row: Option<&str>) -> Result<(), Unfit> {
         let at = || {
@@ -433,6 +453,9 @@ impl Draft {
         match action {
             Action::Save | Action::Draw => {}
             Action::Add => {
+                if self.full() {
+                    return Err(Unfit::Full);
+                }
                 if !self.blank_named {
                     let used: HashSet<&str> = self
                         .rows
@@ -829,6 +852,9 @@ struct Card<'a> {
     last: bool,
     /// The only stage with a name: its "✕" is off, the todo keeps one.
     only: bool,
+    /// Draw a chip for every other card. A form over the bound keeps the needs it holds as
+    /// hidden fields instead, so that the page grows with the cards and not with their square.
+    chips: bool,
 }
 
 fn stage_card(card: &Card<'_>) -> Html {
@@ -884,14 +910,21 @@ fn stage_card(card: &Card<'_>) -> Html {
             }
             fieldset.stage-needs {
                 legend { "Needs" }
-                @if card.rows.iter().all(|other| other.key == row.key) {
-                    span.page-muted { "No other stages yet" }
-                }
-                @for (i, other) in card.rows.iter().enumerate().filter(|(_, other)| other.key != row.key) {
-                    label.stage-chip {
-                        input type="checkbox" name="need" value={(&row.key) ":" (&other.key)}
-                            checked[row.needs.contains(&other.key)];
-                        span { (chip_label(other, i + 1)) }
+                @if !card.chips {
+                    span.page-muted { "Not shown while the form holds too many stages; the needs are kept" }
+                    @for need in &row.needs {
+                        input type="hidden" name="need" value={(&row.key) ":" (need)};
+                    }
+                } @else {
+                    @if card.rows.iter().all(|other| other.key == row.key) {
+                        span.page-muted { "No other stages yet" }
+                    }
+                    @for (i, other) in card.rows.iter().enumerate().filter(|(_, other)| other.key != row.key) {
+                        label.stage-chip {
+                            input type="checkbox" name="need" value={(&row.key) ":" (&other.key)}
+                                checked[row.needs.contains(&other.key)];
+                            span { (chip_label(other, i + 1)) }
+                        }
                     }
                 }
             }
@@ -929,6 +962,8 @@ fn editor(view: &View<'_>) -> Html {
     let path = format!("/items/{}/workflow", item.id);
     let back = format!("/items/{}", item.id);
     let all_rows = draft.rows.len();
+    let full = draft.full();
+    let chips = all_rows <= GRAPH_MAX_NODES;
     html! {
         p.stage-back { a.btn.secondary href=(&back) { "Back to item" } }
         p.page-muted data-origin { (view.origin) }
@@ -945,9 +980,9 @@ fn editor(view: &View<'_>) -> Html {
                         h2 id="graph-heading" { "Graph" }
                         div.button-row {
                             button.btn.secondary type="button" name="remove_need" hidden { "✕ Remove the line" }
-                            button.btn.secondary type="button" name="add_stage" hidden { "+ Add stage" }
+                            button.btn.secondary type="button" name="add_stage" hidden disabled[full] { "+ Add stage" }
                             noscript {
-                                button.btn.secondary name="action" value="add" formaction=(&path) formnovalidate { "+ Add stage" }
+                                button.btn.secondary name="action" value="add" formaction=(&path) formnovalidate disabled[full] { "+ Add stage" }
                                 button.btn.secondary name="action" value="draw" formaction=(&path) formnovalidate { "Draw again" }
                             }
                         }
@@ -960,6 +995,7 @@ fn editor(view: &View<'_>) -> Html {
                 }
                 section.workflow-stages aria-labelledby="stages-heading" {
                     h2 id="stages-heading" { "Stages" }
+                    @if full { p.page-muted.stage-limit { (full_sentence(all_rows)) } }
                     ol.stage-list {
                         @for (i, row) in draft.rows.iter().enumerate() {
                             (stage_card(&Card {
@@ -972,9 +1008,10 @@ fn editor(view: &View<'_>) -> Html {
                                 first: i == 0,
                                 last: i + 1 == all_rows,
                                 only: draft.live().count() < 2,
+                                chips,
                             }))
                         }
-                        @if !view.rejected || draft.add_posted || draft.blank_named {
+                        @if !full && (!view.rejected || draft.add_posted || draft.blank_named) {
                             (stage_card(&Card {
                                 row: &draft.add,
                                 number: None,
@@ -985,6 +1022,7 @@ fn editor(view: &View<'_>) -> Html {
                                 first: true,
                                 last: true,
                                 only: false,
+                                chips,
                             }))
                         }
                     }
@@ -1228,18 +1266,12 @@ pub async fn save(
     let Some(action) = Action::parse(form.action.as_deref()) else {
         return Err(PageError::BadRequest("unknown action".into()));
     };
-    if let Some(sentence) = form.too_big() {
-        return Ok(plain(
-            &user,
-            dashboard,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Stages",
-            &sentence,
-            Some(id),
-        ));
-    }
     if !matches!(action, Action::Save) {
         return again(&state, user, id, &form, &action, query.row.as_deref()).await;
+    }
+    // A form over the bound is drawn again with every text in it, never replaced by a plain page.
+    if form.too_big().is_some() {
+        return again(&state, user, id, &form, &Action::Draw, None).await;
     }
     let actor = user.clone();
     let posted = form.clone();
@@ -1344,6 +1376,16 @@ async fn again(
             status = StatusCode::UNPROCESSABLE_ENTITY;
             sentence = Some(OpError::LastStage.to_string());
         }
+        Err(Unfit::Full) => {
+            status = StatusCode::UNPROCESSABLE_ENTITY;
+            sentence = Some(full_sentence(draft.rows.len()));
+        }
+    }
+    if sentence.is_none()
+        && let Some(big) = too_many_rows(draft.rows.len())
+    {
+        status = StatusCode::UNPROCESSABLE_ENTITY;
+        sentence = Some(big);
     }
     // The version stays as the form carried it, absent or unreadable included: the next save is
     // then refused as stale instead of taking a version that its author never saw.

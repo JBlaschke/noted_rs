@@ -1104,6 +1104,120 @@ async fn an_unreadable_hash_is_stale_and_no_redraw_ever_invents_a_version() {
     }
 }
 
+/// A page of 200 stages is about 4.4 MB (a chip for every pair of cards), more than `document`
+/// reads.
+async fn big_document(response: Response) -> Document {
+    let bytes = axum::body::to_bytes(response.into_body(), 32 << 20)
+        .await
+        .unwrap();
+    Document::from(std::str::from_utf8(&bytes).unwrap())
+}
+
+fn two_hundred_stages(b: &Browser, id: &str, first: &str) {
+    let drafts: Vec<StageDraft> = (0..200)
+        .map(|i| StageDraft {
+            key: format!("k{i}"),
+            id: (i == 0).then(|| first.to_owned()),
+            name: format!("Stage {i}"),
+            needs: vec![],
+        })
+        .collect();
+    ops::replace_stages(
+        &b.store,
+        &item_id(id),
+        drafts,
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn at_the_bound_nothing_can_be_added_and_a_form_over_it_keeps_every_typed_text() {
+    let b = Browser::new("store-v12", true).await;
+    two_hundred_stages(&b, T5, "s60001");
+    let response = b
+        .request("GET", &format!("/items/{T5}/workflow"), "", 200)
+        .await;
+    let page = big_document(response).await;
+    let post = Post::read(&page, SAVE, Order::Rendered);
+    // At 200 there is no blank card and "Add stage" is off, with the reason beside the cards.
+    assert_eq!(page.select("li.stage-card").length(), 200);
+    assert!(!page.select("#stage-add").exists());
+    assert!(page.select("button[name=add_stage]").is("[disabled]"));
+    let html = page.html().to_string();
+    let at = html
+        .find("value=\"add\"")
+        .expect("the no-script add button");
+    assert!(
+        html[at..at + 160].contains("disabled"),
+        "{}",
+        &html[at..at + 160]
+    );
+    assert!(page.select("p.stage-limit").text().contains("at most 200"));
+    // An add that a made-up post sends is refused with the draft drawn again.
+    let before = snapshot(&b);
+    let mut typed = post.clone();
+    typed.set("stage_name", 3, "Typed rename");
+    let mut add = typed.at(&format!("/items/{T5}/workflow"));
+    add.push("action", "add");
+    let refused = big_document(send(&b, &add, 422).await).await;
+    assert_eq!(refused.select("li.stage-card").length(), 200);
+    assert_eq!(values_of(&refused, "stage_name")[3], "Typed rename");
+    assert!(
+        alert(&refused).contains("at most 200 stages"),
+        "{}",
+        alert(&refused)
+    );
+    assert!(
+        refused
+            .select("main form[data-draft][data-unsaved]")
+            .exists()
+    );
+
+    // A script can still add a card: 201 cards, a rename, and Save.
+    let mut over = typed.clone();
+    over.push("stage_id", "");
+    over.push("stage_key", "new-1");
+    over.push("stage_name", "Typed new");
+    let page = document(send(&b, &over, 422).await).await;
+    assert_eq!(snapshot(&b), before, "nothing is written");
+    let names = values_of(&page, "stage_name");
+    assert_eq!(names.len(), 201);
+    assert!(names.contains(&"Typed rename".to_owned()) && names.contains(&"Typed new".to_owned()));
+    assert!(page.select("main form[data-draft][data-unsaved]").exists());
+    assert!(
+        alert(&page).contains("at most 200 stages; this one has 201"),
+        "{}",
+        alert(&page)
+    );
+    // The graph cannot be drawn for 201 stages, and the page says so instead of drawing one.
+    assert!(!page.select("svg[data-dag] [data-dag-node]").exists());
+    assert!(
+        page.select("main")
+            .text()
+            .contains("Too many stages to draw")
+    );
+    // The needs are kept as hidden fields, not drawn as a chip for every pair of cards.
+    assert!(page.select("input[type=checkbox][name=need]").length() == 0);
+    // A row button on the form that is over the bound answers with the form again, and the
+    // button that takes a card away brings it back under the bound.
+    let up = Post::read(&page, "#stage-5 button[value=up]", Order::Rendered);
+    let again = document(send(&b, &up, 422).await).await;
+    assert_eq!(values_of(&again, "stage_name").len(), 201);
+    assert!(values_of(&again, "stage_name").contains(&"Typed new".to_owned()));
+    let remove = Post::read(&page, "#stage-10 button[value=remove]", Order::Rendered);
+    let under = big_document(send(&b, &remove, 200).await).await;
+    assert_eq!(under.select("li.stage-card").length(), 200);
+    assert!(!under.select("p[role=alert]").exists());
+    assert_eq!(snapshot(&b), before);
+    send(&b, &Post::read(&under, SAVE, Order::Rendered), 303).await;
+    let saved: Vec<_> = stages(&b, T5).into_iter().map(|s| s.name).collect();
+    assert_eq!(saved.len(), 200);
+    assert!(saved.contains(&"Typed rename".to_owned()) && saved.contains(&"Typed new".to_owned()));
+    assert!(!saved.contains(&"Stage 10".to_owned()));
+}
+
 #[tokio::test]
 async fn too_many_stages_are_refused_before_anything_is_drawn_or_written() {
     let b = Browser::new("store-v12", true).await;
