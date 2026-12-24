@@ -181,6 +181,7 @@
     if (tree) showChosen(tree);
   }, true);
 
+  // In the capture phase: ui.js closes a pop-over on Esc unless the key is already handled.
   document.addEventListener('keydown', event => {
     const target = element(event.target);
     if (!target?.matches('[data-tree-search]')) return;
@@ -193,7 +194,7 @@
       target.value = '';
       filter(tree);
     }
-  });
+  }, true);
 
   document.addEventListener('toggle', event => {
     const pop = element(event.target);
