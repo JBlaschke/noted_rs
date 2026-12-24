@@ -1213,3 +1213,59 @@ async fn the_stage_page_of_a_todo_made_with_its_own_stages_saves_like_any_other(
         "a todo with stages of its own still names no workflow"
     );
 }
+
+#[tokio::test]
+async fn the_workflow_filters_know_no_entry_for_own_stages_and_a_slug_does_not_match_them() {
+    let b = Browser::new("store-v12", true).await;
+    let values = |page: &Document| -> Vec<String> {
+        page.select("input[name=workflow]")
+            .iter()
+            .map(|c| c.attr("value").unwrap_or_default().to_string())
+            .collect()
+    };
+    let before = values(&b.get("/board").await);
+    let own = put(&b, "Mine without a workflow", true).to_string();
+    let ready = ops::create_item(
+        &b.store,
+        &Index::build(&b.store).unwrap(),
+        NewItem {
+            title: "Mine from a workflow".into(),
+            kind: Kind::Todo,
+            place: Placement::Last(None),
+            workflow: Some("onboarding".into()),
+            ..Default::default()
+        },
+        "fixture-device",
+    )
+    .unwrap()
+    .0
+    .to_string();
+    // The Board's Workflow filter lists the slugs that todos name, and nothing for a todo that names none.
+    let board = b.get("/board").await;
+    assert!(
+        before.iter().any(|v| v == "onboarding"),
+        "the filter lists the slugs that todos name"
+    );
+    assert_eq!(values(&board), before);
+    assert!(!values(&board).iter().any(|v| v == "-"));
+    assert!(
+        !board
+            .select("main")
+            .text()
+            .to_lowercase()
+            .contains("own stages")
+    );
+    // The Items page lists both todos; a filter on the slug keeps the one that names it only.
+    let all = b.get("/items").await;
+    let row = |page: &Document, id: &str| page.select(&format!("a[href='/items/{id}']")).exists();
+    assert!(row(&all, &own) && row(&all, &ready), "both rows are listed");
+    let kept = b.get("/items?workflow=onboarding").await;
+    assert!(row(&kept, &ready));
+    assert!(!row(&kept, &own), "a filter on a slug does not match it");
+    assert!(
+        !all.select("main")
+            .text()
+            .to_lowercase()
+            .contains("my own stages")
+    );
+}
