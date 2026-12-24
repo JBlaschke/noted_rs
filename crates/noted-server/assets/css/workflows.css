@@ -98,7 +98,7 @@
      them all). The Name sits beside its label. */
   .stage-edit .stage-name { display: flex; align-items: center; gap: var(--s2); }
   .stage-edit .stage-name input { flex: 1 1 auto; width: auto; min-width: 0; }
-  .stage-edit .stage-needs { max-height: calc(5.3rem + 3px); margin: 0 -3px -3px; padding: 0 3px 3px; overflow-y: auto; align-content: flex-start; }
+  .stage-edit .stage-needs { max-height: calc(5.3rem - 1px); margin: 0 -3px -3px; padding: 0 3px 3px; overflow-y: auto; align-content: flex-start; }
   .stage-edit .stage-needs::-webkit-scrollbar { width: 8px; }
   .stage-edit .stage-needs::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--line); }
   .stage-edit .stage-needs label { max-width: 100%; overflow: hidden; border-radius: 13px; text-overflow: ellipsis; white-space: nowrap; }
