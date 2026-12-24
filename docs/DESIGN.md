@@ -730,7 +730,7 @@ Three classes of trouble, and who handles each (v1.2):
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
 | `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, written sorted and without duplicates; ops keep it to at most `MAX_STAGE_NEEDS` (32) known ids; see §4.3. |
-| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); exactly one of the two. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. |
+| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); exactly one of the two. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. **M11:** the *validator* (and the reader) stay as strict as above; what changed is what `add_resource` and `edit_resource` write: an address as the address bar shows it is stored in the percent-encoded form that the validator accepts (§5.4 "An address as it is pasted"). |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
 **File resources (v1.3, D44).** A resource is a link or a file. A file is a blob (§4.6) that
@@ -2633,6 +2633,28 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   and returns `Ok(None)`, so Save without an edit is not a stale write waiting to happen.
   Reason for one op with two fields: both are one form (§10.2) and one prompt pair (§9), and
   one hash decides both. A resource's note is `set_resource_note`, as before.
+* **An address as it is pasted (M11, WP-151).** `add_resource` and `edit_resource` rewrite the
+  address they are given before they validate it and store the result, so that every front end
+  (browser, `noted link`, TUI) takes what the address bar shows. The rule is one pure private
+  function (`item.rs`, beside `is_http_url`, which does not change) and is applied to the text
+  of `NewResource::url` and `ResourcePatch::url` alone:
+
+  | input | stored | why |
+  |---|---|---|
+  | white space around, a tab or a line break anywhere | dropped | a wrapped or padded paste; a browser's `type=url` field does the same |
+  | a space inside the path, query or fragment | `%20` | what a browser sends |
+  | each of `"` `<` `>` `` ` `` `{` `}` `\|` `^` `\` after the authority, and any other white space or control character there | `%XX` of its UTF-8 bytes, upper-case hex | the validator refuses exactly these; WHATWG URL percent-encodes them in path, query and fragment |
+  | a `%` that is not followed by two hex digits | `%25` | it can only be a literal percent sign; refusing would turn a harmless paste into an error, and `%25` decodes back to what was typed |
+  | a valid escape (`%7b`, `%2F`), non-ASCII text, `'`, `(`, `)`, `*`, `;`, `,`, `~`, `!`, `$`, query order, tracking parameters | unchanged | nothing is decoded, re-cased, re-ordered or cleaned |
+  | scheme, authority (a space, a control character or `{` before the first `/`, `?` or `#`), no `://` | unchanged, then refused as today | the rule does not repair a host or a scheme |
+
+  An address that `is_http_url` accepts is stored byte for byte, and the rule is idempotent: its
+  output is returned unchanged, and (when the scheme and authority are valid) it passes
+  `is_http_url`. `edit_resource` compares the *rewritten* address with the stored one: equal means
+  no change (`Ok(None)`, nothing written, the archived copy kept); different drops the archive as
+  above. A refused address writes nothing and gives `Invalid` with the key `resources[n].url` as
+  before; a stale `expect` is still answered first. Reading, whole-file edits, the server's PUT
+  and sync are as strict and as tolerant as they were.
   **A title** of a resource is one line of at most `limits::MAX_TITLE_CHARS` (200) characters:
   `edit_resource` and `attach_file` refuse more, or a line break, as `Invalid` with the key
   `resources[n].title` (`Item::validate` checks no resource title length today and still does
