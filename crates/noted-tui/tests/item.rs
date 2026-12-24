@@ -2172,3 +2172,71 @@ fn a_pasted_address_is_added_and_edited_through_the_prompts_and_stored_encoded()
     assert_eq!(resources(&store), current);
     assert_eq!((documents(&store), journal(&dir)), kept);
 }
+
+// R151-1: a wrapped paste into an address prompt drops CR, LF and TAB, as `noted link` and the
+// browser do; every other prompt still turns them into spaces.
+#[test]
+fn a_wrapped_paste_into_the_address_prompts_drops_the_line_breaks() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let resources = |store: &Store| {
+        ops::load_item(store, &id)
+            .unwrap()
+            .0
+            .resources
+            .into_iter()
+            .map(|r| (r.url, r.title))
+            .collect::<Vec<_>>()
+    };
+    let before = resources(&store);
+
+    // Add link: the address, then the title prompt, which is not an address field.
+    keys(&mut state, &store, "\t\ta");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste(
+            "https://example.org/abc\ndef?q=1\r\n2\t3".into(),
+        )],
+    );
+    keys(&mut state, &store, "\n");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("two\nlines\r\nand\ttab".into())],
+    );
+    keys(&mut state, &store, "\n");
+    assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [reload(&store)]);
+    let mut expected = before.clone();
+    expected.push((
+        "https://example.org/abcdef?q=123".into(),
+        Some("two lines and tab".into()),
+    ));
+    assert_eq!(resources(&store), expected);
+
+    // Edit the address of that link: the same paste replaces the held text.
+    keys(&mut state, &store, "r");
+    let backspace = Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    drive(&mut state, &store, std::iter::repeat_n(backspace, 40));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/xyz\r\nuvw".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [reload(&store)]);
+    expected.last_mut().unwrap().0 = "https://example.org/xyzuvw".into();
+    assert_eq!(resources(&store), expected);
+
+    // The labels prompt is a plain single-line prompt: a paste there still becomes spaces.
+    keys(&mut state, &store, "#");
+    assert!(state.prompt.is_some(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [Msg::Paste("a\nb\r\nc\td".into())]);
+    let text = match &state.prompt.as_ref().unwrap().kind {
+        noted_tui::widgets::prompt::PromptKind::Line { text, .. } => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(text.ends_with("a b c d"), "{text:?}");
+}

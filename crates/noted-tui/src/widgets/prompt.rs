@@ -27,6 +27,9 @@ pub struct Prompt {
     bindings: Vec<&'static Binding>,
     /// Whether a text field of the owner takes printable keys: a command then runs by a named key.
     typing: bool,
+    /// Whether the field takes an address: a paste then drops line breaks and tabs, as a browser's
+    /// address field does, instead of turning them into spaces.
+    address: bool,
 }
 
 /// The kinds of prompt.
@@ -93,6 +96,7 @@ impl Prompt {
             filter: String::new(),
             bindings: vec![],
             typing: false,
+            address: false,
         }
     }
 
@@ -139,9 +143,20 @@ impl Prompt {
         keymap::press(keys.split_whitespace().next()?)
     }
 
-    /// Insert a paste atomically; line breaks become spaces in single-line fields.
+    /// Marks a text prompt as taking an address: a paste drops CR, LF and TAB.
+    pub(crate) fn for_address(mut self) -> Prompt {
+        self.address = true;
+        self
+    }
+
+    /// Insert a paste atomically; line breaks become spaces in single-line fields, and are
+    /// dropped in an address field.
     pub fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+        let text = if self.address {
+            text.replace(['\r', '\n', '\t'], "")
+        } else {
+            text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ")
+        };
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         match &mut self.kind {
             PromptKind::Line {
@@ -181,6 +196,7 @@ impl Prompt {
             filter: String::new(),
             bindings: vec![],
             typing: false,
+            address: false,
             owner,
             tag,
             title: title.to_string(),
@@ -197,6 +213,7 @@ impl Prompt {
             filter: String::new(),
             bindings: vec![],
             typing: false,
+            address: false,
             owner,
             tag,
             title: title.to_string(),
@@ -217,6 +234,7 @@ impl Prompt {
             filter: String::new(),
             bindings: vec![],
             typing: false,
+            address: false,
             owner,
             tag,
             title: title.to_string(),
@@ -536,6 +554,21 @@ mod tests {
             key(&mut line, KeyCode::Enter),
             Some(Answer::Text("二".into()))
         );
+    }
+
+    #[test]
+    fn a_paste_drops_line_breaks_in_an_address_prompt_and_spaces_them_elsewhere() {
+        let paste = "a\nb\r\nc\td\re";
+        let mut plain = Prompt::line(ViewId::Items, "title", "title", "");
+        plain.paste(paste);
+        let mut address = Prompt::line(ViewId::Items, "link_url", "address", "").for_address();
+        address.paste(paste);
+        let text = |p: &Prompt| match &p.kind {
+            PromptKind::Line { text, cursor } => (text.clone(), *cursor),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(&plain), ("a b c d e".into(), 9));
+        assert_eq!(text(&address), ("abcde".into(), 5));
     }
 
     #[test]
