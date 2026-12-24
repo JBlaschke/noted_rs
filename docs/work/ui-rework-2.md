@@ -21,8 +21,8 @@ could not see it. The look wanted is in the wireframes; each package looks at wh
 | Feature 1: git repositories as a third kind of resource | A **repository resource**, by reference only: an address, an optional branch, tag or commit, an optional folder, an optional web address; `noted` never runs `git` and never contacts the address | §4, D48, D49 | WP-157, WP-158, WP-159 |
 | (the process) | The browser suite for the new pages, run by another model; the last look and the README | §7 | WP-161, WP-162 |
 
-The decisions that the owner may overturn are questions Q30 to Q41 (§8), most important first, each
-with the default that the plan builds. The five that matter most:
+The decisions that the owner may overturn are questions Q30 to Q42 (§8), most important first, each
+with the default that the plan builds. The six that matter most:
 
 1. **Q30** A repository resource is a reference. The owner has not answered what it is; this is the
    reading with the least that can go wrong (nothing is fetched, no credential is handled).
@@ -33,8 +33,11 @@ with the default that the plan builds. The five that matter most:
 3. **Q32** A todo's stages are saved by one new op in one write. It lifts the M10 rule "no op is added",
    item by item (§6.2).
 4. **Q33** A repository address that carries a password or a token is refused, not cleaned.
-5. **Q34** The words: "Stages" for a todo's own, "workflow" for the ready-made ones; no tab, flag
-   or route is renamed.
+5. **Q42** A todo may start with no ready-made workflow: "Create and edit stages", `noted add --own-stages` and the
+   TUI's chooser make a todo with no `workflow` key and one stage "Done", so its stage page does not say "Started
+   from workflow 'Simple'". Default yes; it costs one field on `NewItem` and its front-end uses (§3.2).
+6. **Q34** The words: "Stages" for a todo's own, "workflow" for the ready-made ones ("ready-made" is taste; the
+   owner's word was "canned"); no tab, flag or route is renamed.
 
 ## 1. What stays
 
@@ -262,8 +265,9 @@ The Items view is already an outline, so the move prompt becomes that outline (W
 ### 3.2 What the owner sees
 
 **The words (Q34).** The page, the buttons and the sentences say **Stages** for a todo's own list and
-**workflow** for the ready-made lists in the Workflows tab ("canned workflows" in the owner's word; the
-Workflows page's lead sentence says what they are). Nothing is renamed in the tab, `--workflow`, the routes
+**workflow** for the ready-made lists in the Workflows tab (the owner suggested "canned workflows" and was unsure
+about the name, `ui-feedback-2.md:14-16`; "ready-made" is chosen for no reason but taste, and "canned" is a change
+of strings; the Workflows page's lead sentence says what they are). Nothing is renamed in the tab, `--workflow`, the routes
 or the files.
 
 **Three ways in.** (a) The item page's Stages section gets a header line and a button:
@@ -277,8 +281,17 @@ or the files.
 (b) The editor page's details column, for a todo, gets a row "Stages — 4 stages [Edit stages]" that is a
 link to the stage page. (c) The new-item page, for a todo, has two buttons, "Create" and "Create and edit
 stages"; the second posts `then=stages` and the server redirects to the stage page of the new todo. The workflow
-select stays: a todo always starts from a ready-made list (there is no todo with no stage, D6); the default is
-the store's `todo.default_workflow`, whose single stage "Done" the owner then edits.
+select stays and gets a last choice, **"None, my own stages"** (value `-`, which is no slug): the todo then has **no
+`workflow` key** and one stage, "Done", from the constant `Workflow::simple()` (`workflow.rs:98`) and not from
+`todo.default_workflow`, which a store can name anything (it is "simple" with one stage "Done" only in a store that
+`Store::init` made, `config.rs:177`). Every todo still has a stage (D6). The stage page of such a todo says "These
+stages belong to this todo." and never "Started from workflow 'Simple'"; a todo made from a ready-made workflow keeps
+the slug as its origin. This is **Q42**, default yes. What it costs: one field, `NewItem::own_stages` (default
+`false`; refused together with `workflow: Some`), one branch of `create_item`, the flag `--own-stages` of
+`noted add`, one select option in the browser (`new_item()` maps `-`), one entry in each of the TUI's two workflow
+choosers, and two test literals of `NewItem` that gain `..Default::default()`. No format, no schema and no sync
+change: `todo.workflow` is optional in v1.1 as well. The alternative (every todo starts from the default workflow
+and says so) is today's behaviour and costs nothing.
 
 **The stage page, `GET /items/{id}/workflow`, 1280 px:**
 
@@ -376,7 +389,7 @@ wrong place for it. The TUI and the CLI keep `edit_stages` because each of their
   folding the stages into `save_edited_item` makes the shared write path carry the stage graph.
 * A mode of the Workflows page (`/workflows/own?item=…`): two hashes in one form.
 * Editing a status here, or a note: one place for each.
-* A zero-stage todo for "no canned workflow": D6.
+* A zero-stage todo for "no ready-made workflow": D6. (A todo with one stage and no `workflow` key is Q42.)
 * Rewriting `todo.workflow` to `None` when the stages diverge: the Board and Items filters read it, and a
   comparison with the workflow's current stages would have to be computed on every read; "started from" is
   the honest word.
@@ -667,7 +680,7 @@ package changing.
 
 ## 8. Questions for the owner
 
-Most important first; each has the default the plan builds. They are `DESIGN.md` §12 Q30 to Q41.
+Most important first; each has the default the plan builds. They are `DESIGN.md` §12 Q30 to Q42.
 
 | # | Question | Default |
 |---|---|---|
@@ -683,6 +696,7 @@ Most important first; each has the default the plan builds. They are `DESIGN.md`
 | Q39 | A position choice (first, last, before, after) in the browser | No; the ↑ and ↓ buttons stay, a move places the item last. |
 | Q40 | The graph as a focus in the TUI's Stages panel (WP-160) | Yes. It can be dropped without another package changing. |
 | Q41 | Local clone path, "clone from the TUI", "last commit", clipboard in the TUI | None of them. |
+| Q42 | May a todo start with no ready-made workflow? | Yes: "None, my own stages" in the new-item page's select, `noted add --own-stages` and an entry in the TUI's choosers make a todo with no `workflow` key and one stage "Done". The alternative is to start every todo from the default workflow and say "Started from". |
 
 ## 9. How a package reads this document
 

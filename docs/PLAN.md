@@ -2482,7 +2482,7 @@ The reason is the owner's feedback of 2026-12-24 (`docs/work/ui-feedback-2.md`: 
 them two fixes that are dispatched on their own, WP-151 and WP-152). The design, with a
 wireframe, the controls and the hooks of every page and view, is `docs/work/ui-rework-2.md`:
 **read it first**. The contract is D46–D49 and the parts of §3, §4.2, §4.7 (one bullet), §5, §6,
-§9, §10, §11 and §12 (Q30–Q41) marked "M11" or "**Changed (M11)**". The rules of §2 hold, and
+§9, §10, §11 and §12 (Q30–Q42) marked "M11" or "**Changed (M11)**". The rules of §2 hold, and
 the rules of M10 hold unless this section lifts them, item by item (below). These hold for every
 WP of this milestone:
 
@@ -2511,16 +2511,20 @@ WP of this milestone:
   `POST /items`; the fields `was`, `drop` and `git*`; the modules `pages/{parent_tree,stage_edit,
   repositories}.rs`, `css/parents.css`, `js/parents.js` with their lines in `ASSETS`, and
   `noted-core/src/repository.rs`; the hooks of §10.3 "Hooks of M11"; the TUI's
-  `OpRequest::AddRepository` and the keys of §9 "M11"; `noted repo` and `noted todo stage`.
+  `OpRequest::AddRepository` and the keys of §9 "M11"; `noted repo`, `noted todo stage` and the
+  flag `--own-stages` of `noted add`.
   *Lifted, item by item* (the pattern of D43 to D45): (1) WP-153: the op `ops::replace_stages`
-  and `StageDraft`; (2) WP-157: the keys `git`, `git_ref`, `git_path`, `git_web` of
+  and `StageDraft`, and the field `NewItem::own_stages` with the lines of `create_item` that read
+  it (Q42); (2) WP-157: the keys `git`, `git_ref`, `git_path`, `git_web` of
   `[[resources]]` (a stored format), `Item::needs_schema_2` and the byte classifier of
   `store::required_schema`, `same_resource` and `merge_resource`, `Resource`'s fields,
   `ResourceKind`, `repository.rs`, three constants of `limits`, and the ops
   `ops::add_repository` and `ResourcePatch::repository`; (3) the one bullet "Git resources (M11,
   D48)" of §4.7, which WP-150 wrote and no package edits again; (4) WP-154, WP-156, WP-158 the
-  routes, fields and hooks above; (5) WP-153, WP-159, WP-160 the TUI request and keys and the
-  two CLI commands. **Not lifted:** no dependency, no fixture, no bundle rebuild, nothing of
+  routes, fields and hooks above; (5) WP-153, WP-155, WP-159, WP-160 the TUI request and keys, the one chooser entry "None, my own
+  stages" in each of the TUI's two workflow choosers (WP-155), the two CLI commands and the flag
+  `--own-stages` of `noted add` (WP-153); the value `-` of the field `workflow` of `POST /items`
+  (WP-156). **Not lifted:** no dependency, no fixture, no bundle rebuild, nothing of
   `js/core.js`, no other declaration, route, hook, `Cargo.toml` or `Cargo.lock`. A package that
   needs more than its list stops and reports it. **Tests that read `DESIGN.md`:** §4.2 has a
   fourth example block (a repository); `item_format.rs` and `config.rs` find their blocks by the
@@ -2584,7 +2588,7 @@ address in the old front ends for that window, and no release is made inside it.
 |---|---|
 | `noted-server/src/{lib,app,assets}.rs` | only the lines named under "Lines in files that M10 froze": WP-154 (`pub mod parent_tree;`, the route `GET /items/{id}/move`, the lines of `parents.css` and `parents.js` in the two `concat!`) → WP-156 (`pub mod stage_edit;`, the four stage routes) → WP-158 (`pub mod repositories;`, the route `POST /items/{id}/repositories`) |
 | `pages/item.rs`, `tests/item_page.rs` | WP-151 (the link lines) → WP-154 (the lines of the Parent pop-over: `parent_entries`, `parent_picker`, `parent_select`, `parent_row`, `save_move` and the redraw of `move_item`, and the cases of §11) → WP-156 (the Stages section's header: the origin line and "Edit stages") → WP-158 (the Resources lines: the third button, the card, the branch of the writer by `kind()`, the four fields of the edit form; and `pages/activity.rs` line 151, the label of a resource) |
-| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`) |
+| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`, the select's last choice and its mapping in `new_item()`, `workflow_name` for no workflow) |
 | `pages/{parent_tree,stage_edit,repositories}.rs`, `tests/{parent_tree,stage_edit,repositories}.rs` | WP-154, WP-156, WP-158, each alone |
 | `pages/workflows.rs`, `tests/workflows.rs` | WP-156, only the lines that make the editor's markup shareable (visibility and, at most, one parameter); the Workflows page's output and tests do not change |
 | `css/parents.css`, `js/parents.js` | WP-154 alone |
@@ -2592,14 +2596,15 @@ address in the old front ends for that window, and no release is made inside it.
 | `css/item.css`, `js/ui.js` | WP-158 alone (the repository card's rules; the handler of `data-copy`) |
 | `tests/{frame,server_security}.rs` | WP-154 → WP-156 → WP-158 (each the lines of its routes) → WP-161 (the cross-page lines) |
 | `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-161 alone; others only report which cells they expect to change |
-| `noted-core/src/ops.rs` | WP-151 (the link lines) → WP-153 (the lines that declare and re-export `StageDraft` and `replace_stages`) → WP-157 (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the `git` fields in `add_resource`, the refusals in `set_archive` and `edit_resource`) |
+| `noted-server/tests/sync_page.rs`, and the `NewItem` literal at line 43 of `tests/browser.rs` | WP-153 (`..Default::default()` in the literal, nothing else; WP-161 owns the rest of `browser.rs`) |
+| `noted-core/src/ops.rs` | WP-151 (the link lines) → WP-153 (the lines that declare and re-export `StageDraft` and `replace_stages`, and the lines of `NewItem` and `create_item` for `own_stages`) → WP-157 (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the `git` fields in `add_resource`, the refusals in `set_archive` and `edit_resource`) |
 | `noted-core/src/ops/stages.rs`, `tests/replace_stages.rs` | WP-153 alone |
 | `noted-core/src/{item,limits,lib}.rs`, `repository.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (one test literal each), `tests/{item_format,repository,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157 alone |
 | `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
 | `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
-| `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-160 (the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
+| `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-155 (the one entry of the workflow chooser) → WP-160 (the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
 | `noted-tui/src/widgets/graph.rs`, `views/workflows.rs` | WP-160 (`graph_step` moves from `workflows.rs` to `graph.rs` with its tests; the Workflows view calls it there) |
-| `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`) |
+| `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`; `cli.rs` also `AddArgs::own_stages`, and the one line of `cmd/items.rs` `add` that reads it) |
 | `crates/noted/src/{cli.rs,cmd/items.rs,cmd/archive.rs,cmd/doctor.rs}`, `tests/{repo_commands,files_commands}.rs` | WP-159 (`cli.rs`: the line of `repo`; `items.rs`: `repo`, `show`; `archive.rs`: skip a repository; `doctor.rs`: only if the core's diagnostic needs a line; `files_commands.rs`: the `show` cases) |
 | `crates/noted/tests/skeleton.rs`, `README.md` | WP-153 (its lines of `skeleton.rs`; the commands block for `todo stage`) → WP-159 (the same for `repo`) → WP-162 (everything else of the README) |
 | `docs/DESIGN.md` | WP-150 (this design); a tier H package edits it only as tier H allows and lists the change in its report; none edits §4.7 |
@@ -2620,8 +2625,12 @@ design · wave 1, running
 (a write that replaces whole lists and so can drop history; the version it checks) · wave 2 ·
 After: WP-151 merged and this design merged
 * Owns: `noted-core/src/ops/stages.rs` (`StageDraft`, `replace_stages`) and, in `ops.rs`, only
-  the lines that declare and re-export them; `noted-core/tests/replace_stages.rs` (new);
-  `crates/noted/src/cli.rs` and `cmd/todo.rs` (only `todo stage` and its four subcommands);
+  the lines that declare and re-export them and the lines of `NewItem` and `create_item` for
+  `own_stages` (Q42); `noted-core/tests/replace_stages.rs` (new);
+  `crates/noted/src/cli.rs` and `cmd/todo.rs` (only `todo stage` and its four subcommands, and
+  `AddArgs::own_stages`), the one line of `cmd/items.rs` `add` that reads the flag, and the
+  `NewItem` literals of `noted-server/tests/{sync_page,browser}.rs` (`..Default::default()`,
+  nothing else);
   `crates/noted/tests/todo_stage_commands.rs` (new); the lines of `crates/noted/tests/skeleton.rs`
   and the commands block of `README.md` that name the new commands; of `docs/DESIGN.md` only what
   tier H allows, listed in the report.
@@ -2632,7 +2641,11 @@ After: WP-151 merged and this design merged
   goes through `check_stages`, an empty list is `LastStage`, an unchanged list writes nothing, no
   `stage` event is written and the `state` event is, when the derived state changes, as `change()`
   gives it to every stage op (D47). `noted todo stage add|rename|mv|rm` are one `edit_stages` call each with
-  the hash read first (G7).
+  the hash read first (G7). **Own stages (Q42, D47):** `NewItem::own_stages` (default `false`)
+  makes `create_item` write a todo with no `workflow` key and one stage "Done" from
+  `Workflow::simple()`, reading neither `todo.default_workflow` nor a workflow document, and
+  refuses it together with `workflow: Some` (`Invalid`, key `workflow`); `noted add --own-stages`
+  implies `--todo` and conflicts with `--workflow`.
 * Accept: the cases "Stage page" (core) and "TUI" (CLI) of §11 "Changed (M11)", each line by a
   test; among them the equivalence of a draft and the steps of `edit_stages`, that a stale
   `expect`, a cycle, an unknown id and an empty list write nothing, and that a kept stage keeps
@@ -2642,13 +2655,16 @@ After: WP-151 merged and this design merged
   writes `state done→open`, and a draft that keeps the derived state writes the item and no log
   (the batch's paths are asserted, and the log is the one `edit_stages` writes for the same
   change, except that where steps would write a `state` event and its opposite the draft writes
-  none); `readme_commands.rs` and `skeleton.rs` pass with the new lines;
+  none); **own stages**: the case "A todo with its own stages" of §11 (core and CLI lines), among
+  them that `create_item` with `own_stages` succeeds on a store whose `todo.default_workflow`
+  names a workflow that is not there, and that `workflow: Some` with it is refused;
+  `readme_commands.rs` and `skeleton.rs` pass with the new lines;
   `store-v12` and `store-basic` have the bytes they had; `git diff --stat` names only owned
   files; the three gates.
 * Tests that change: none (§11).
 * Look at it: nothing (no page, no frame); the report shows the output of the four commands on a
   copy of `store-v12`.
-* Size: **5 h**. It gates WP-156 and WP-157.
+* Size: **6 h** (the stages op 5 h, the option on create 1 h). It gates WP-155, WP-156 and WP-157.
 
 **WP-154 — The parent tree in the browser** · Tier **H** · second review (a script in the
 signed-in origin; the Parent field of the editor page, which holds unsaved text; the 409 and 422
@@ -2682,18 +2698,23 @@ path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link l
 
 **WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-152 and WP-154 merged
 * Owns: `noted-tui/src/views/items.rs` (the arm `Action::Move` and a pure row builder in the same
-  file), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
+  file, and the workflow chooser's one entry "None, my own stages", Q42), the same one entry in
+  the chooser of `views/item.rs` (the `Pending::Workflow` arm), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
   of `tests/architecture.rs`, and the `items__*` snapshots that show the prompt.
 * Do: `ui-rework-2.md` §2.6, `DESIGN.md` §9 "M11" (the first bullet). The prompt stays a
-  `PromptKind::Choice`; the view builds the outline rows; `OpRequest::Move` is unchanged.
+  `PromptKind::Choice`; the view builds the outline rows; `OpRequest::Move` is unchanged. The
+  workflow chooser of a new todo (in `views/items.rs` and in `views/item.rs`) lists "None, my own
+  stages" last; choosing it sets `NewItem::own_stages` and no `workflow` (D47).
 * Accept: the TUI case of §11 "Changed (M11)" for the outline, each line by a test, including the
   rows of `store-v12` at 160×45 and 120×40, the filter (the literal match over the row as drawn),
   the observed index and hash in the request, and 80×24; no cell reversed, none with a
-  background colour; the three gates.
-* Tests that change: the case of `architecture.rs` and the `items__*` snapshots with the prompt.
+  background colour; the chooser's entry and the request it sends (§11 "A todo with its own
+  stages"); the three gates.
+* Tests that change: the case of `architecture.rs` and the `items__*` snapshots with the prompt
+  (no snapshot of the workflow chooser exists today; the new case asserts its entry and request).
 * Look at it: the Items view with the move prompt open at 160×45 and 120×40 as rendered snapshots
   and in a real terminal, with colour, `NO_COLOR` and `ui.ascii`; 80×24 only that it works.
-* Size: **4 h**.
+* Size: **5 h** (the outline 4 h, the chooser's entry in two files 1 h).
 
 **WP-156 — The stage page in the browser** · Tier **H** · second review (a draft that is saved in
 one write; the 409 redraw that must not drop a stage the author never saw; the box `drop`; typed
@@ -2711,21 +2732,27 @@ text) · wave 3 · After: WP-153 and WP-154 merged
   more than visibility and one parameter in `pages/workflows.rs`, the package stops at that point
   and either reports it or writes its own card markup in `stage_edit.rs` and says so; the
   Workflows page's output does not change. Reached from the item page's Stages header, the
-  editor page's details column and "Create and edit stages" on the new-item page.
+  editor page's details column and "Create and edit stages" on the new-item page. **Own stages
+  (Q42, D47):** the new-item page's workflow select gets the last choice "None, my own stages"
+  (value `-`), `new_item()` maps it to `NewItem::own_stages` (a note with it is 422), the stage
+  page of a todo with no workflow says "These stages belong to this todo." (`data-origin`), the
+  item page's Stages header says "Own stages" for it, and `workflow_name` of the editor page
+  says "None" instead of the store's default workflow when the todo has no workflow (today it
+  names the default, `item_edit.rs:144-151`, which would be false for such a todo).
 * Accept: the case "Stage page" of §11 (the page), each line by a test, among them: a stale save
   is 409 with the draft and the current statuses, a stage added elsewhere comes back as a card
   and a stage removed elsewhere is named; a save that drops a stage with history needs `drop`;
   the preview writes nothing; a note is 404; the no-script form works; `then=stages` redirects;
-  the item page's per-stage forms are unchanged; the Workflows page's tests pass unchanged; the
-  three gates.
+  the item page's per-stage forms are unchanged; the browser lines of "A todo with its own stages"
+  of §11; the Workflows page's tests pass unchanged; the three gates.
 * Tests that change: none beyond §11's list for the item page's Stages header (the new button
   only); `tests/workflows.rs` does not change.
 * Look at it: `shots.mjs` on a copy of `store-v12`: the stage page of a todo with a note and a
   stage in progress (the `drop` box and the effects list showing), of a todo with a chain, of a
   todo with one stage; the item page's Stages header; the editor page's details row; the new-item
-  page's second button; at 1280 and 1920 px, light and dark, 900 and 1100 px, 390 and 320 px only
-  that every action is reachable.
-* Size: **9 h**.
+  page's second button and the select with "None, my own stages" open; at 1280 and 1920 px,
+  light and dark, 900 and 1100 px, 390 and 320 px only that every action is reachable.
+* Size: **10 h** (the page 9 h, the option on create 1 h).
 
 **WP-157 — Repositories in the core** · Tier **H** · second review (a stored format, the schema
 rule, what an old binary does with the store, the merge, an address that must never become an
