@@ -967,10 +967,18 @@ fn stage_card(card: &Card<'_>) -> Html {
         card.path,
         url::form_urlencoded::byte_serialize(row.key.as_bytes()).collect::<String>()
     );
+    // The blank card is the one that the script copies into a stage, so its buttons stay in the
+    // markup: they are off and unseen here, and the copy turns them on and names them.
+    let blank = card.number.is_none();
+    let which = if blank {
+        "the new stage".to_owned()
+    } else {
+        format!("stage {number}")
+    };
     let button = |action: &str, mark: &str, label: String, off: bool| {
         html! {
             button.btn.secondary name="action" value=(action) formaction=(&target) formnovalidate
-                disabled[off] aria-label=(label) { (mark) }
+                disabled[off || blank] aria-label=(label) { (mark) }
         }
     };
     let stored = card.todo.stage(&row.id);
@@ -988,10 +996,10 @@ fn stage_card(card: &Card<'_>) -> Html {
                     }
                 }
                 // The blank card has no buttons until the script copies it into a stage.
-                div.stage-buttons role="group" aria-label={"Stage " (&number)} hidden[card.number.is_none()] {
-                    (button("up", "↑", format!("Move stage {number} up"), card.first))
-                    (button("down", "↓", format!("Move stage {number} down"), card.last))
-                    (button("remove", "✕", format!("Remove stage {number}"), card.only && row.named()))
+                div.stage-buttons role="group" aria-label=(if blank { "New stage".to_owned() } else { format!("Stage {number}") }) hidden[blank] {
+                    (button("up", "↑", format!("Move {which} up"), card.first))
+                    (button("down", "↓", format!("Move {which} down"), card.last))
+                    (button("remove", "✕", format!("Remove {which}"), card.only && row.named()))
                 }
             }
             @if row.elsewhere {

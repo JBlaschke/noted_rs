@@ -1105,6 +1105,48 @@ async fn the_no_script_add_and_draw_actions_keep_the_draft() {
 }
 
 #[tokio::test]
+async fn the_blank_card_has_its_buttons_off_unseen_and_named_and_the_others_are_as_before() {
+    let b = Browser::new("store-v12", true).await;
+    let page = page_of(&b, T2).await;
+    // The script copies this card, so the buttons stay in it: off, in a hidden group, with a name.
+    let group = page.select("#stage-add [role=group]");
+    assert!(group.is("[hidden]"));
+    assert_eq!(group.attr("aria-label").unwrap().as_ref(), "New stage");
+    let buttons = page.select("#stage-add button[name=action]");
+    assert_eq!(buttons.length(), 3);
+    for button in buttons.iter() {
+        assert!(button.is("[disabled]"), "{}", button.html());
+        let label = button.attr("aria-label").unwrap();
+        assert!(
+            label.ends_with("the new stage")
+                || label.ends_with("the new stage up")
+                || label.ends_with("the new stage down"),
+            "{label}"
+        );
+        assert!(
+            !label.contains("stage  ") && !label.ends_with(' '),
+            "{label:?}"
+        );
+    }
+    // A stage has its group, its numbers and its working buttons.
+    let group = page.select("#stage-1 [role=group]");
+    assert!(!group.is("[hidden]"));
+    assert_eq!(group.attr("aria-label").unwrap().as_ref(), "Stage 2");
+    assert_eq!(
+        page.select("#stage-1 button[value=remove]")
+            .attr("aria-label")
+            .unwrap()
+            .as_ref(),
+        "Remove stage 2"
+    );
+    assert!(
+        !page
+            .select("#stage-1 button[value=remove]")
+            .is("[disabled]")
+    );
+}
+
+#[tokio::test]
 async fn drop_takes_stage_ids_only_and_a_form_no_page_drew_is_refused_with_the_draft() {
     // `drop` names a stage: a box that says "1", "on" or "true" drops nothing the page did not ask.
     for value in ["1", "on", "true", "s99999"] {
