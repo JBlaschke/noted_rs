@@ -2629,13 +2629,20 @@ After: WP-151 merged and this design merged
   commands" (the first block). `replace_stages` is one item write through the shared write path
   that checks `expect`, in the order of the contract: the stages that the draft names by `id`
   keep status and note, new ones are `not_started`, omitted ones go with their needs, the result
-  goes through `check_stages`, an empty list is `LastStage`, an unchanged list writes nothing and
-  no event is written. `noted todo stage add|rename|mv|rm` are one `edit_stages` call each with
+  goes through `check_stages`, an empty list is `LastStage`, an unchanged list writes nothing, no
+  `stage` event is written and the `state` event is, when the derived state changes, as `change()`
+  gives it to every stage op (D47). `noted todo stage add|rename|mv|rm` are one `edit_stages` call each with
   the hash read first (G7).
 * Accept: the cases "Stage page" (core) and "TUI" (CLI) of §11 "Changed (M11)", each line by a
   test; among them the equivalence of a draft and the steps of `edit_stages`, that a stale
   `expect`, a cycle, an unknown id and an empty list write nothing, and that a kept stage keeps
-  its status, note and time; `readme_commands.rs` and `skeleton.rs` pass with the new lines;
+  its status, note and time; and **the events**: a draft that removes the last unfinished stage of
+  an open todo finishes it and the batch is the item and its log with exactly one `state` event
+  (`open`→`done`) and no `stage` and no `labels` event, a draft that adds a stage to a done todo
+  writes `state done→open`, and a draft that keeps the derived state writes the item and no log
+  (the batch's paths are asserted, and the log is the one `edit_stages` writes for the same
+  change, except that where steps would write a `state` event and its opposite the draft writes
+  none); `readme_commands.rs` and `skeleton.rs` pass with the new lines;
   `store-v12` and `store-basic` have the bytes they had; `git diff --stat` names only owned
   files; the three gates.
 * Tests that change: none (§11).

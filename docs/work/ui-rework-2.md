@@ -316,8 +316,12 @@ the store's `todo.default_workflow`, whose single stage "Done" the owner then ed
 **What happens to history (the contract).** A stage that the draft keeps (same `stage_id`) keeps its status,
 its note and its time; its name and needs are the draft's. A stage that the draft adds is `not_started`, no note,
 a fresh id. A stage that the draft leaves out is removed with its status and note; the log keeps the earlier
-`stage` events (they name the stage by id), and no event is written for the removal. The order is the draft's.
-The todo's `state` is derived as always. `todo.workflow` is not touched (Q34's "Started from").
+`stage` events (they name the stage by id), and no `stage` event is written for the removal. The order is the draft's.
+The todo's `state` is derived as always, and the log gets what every stage op gets through `change()`
+(`ops.rs:516-529`): a `state` event when the derived state changes (a draft that removes the last unfinished stage
+writes `state open→done`; one that adds a stage to a done todo writes `state done→open`), in the same batch as the
+item, and no `labels` event (the shared write path writes one only when the label set changed, and a stage op does
+not touch labels). `todo.workflow` is not touched (Q34's "Started from").
 
 **Stale (409) and the three-way rule.** The form carries `was`, one hidden field per stage id that was drawn
 (the pattern of the Labels form's `was`). A save that finds another hash is 409: the stage page is drawn again
