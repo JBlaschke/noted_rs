@@ -1491,14 +1491,16 @@ pub async fn move_item(
                             a.btn.secondary href="/items" { "Back to Items" }
                             p { "Action: " (form.action) }
                             h3 { "Destination parent" }
-                            (parent_tree(&ParentTree {
-                                index,
-                                name: "parent",
-                                chosen: &form.parent,
-                                exclude: Some(id),
-                                query: "",
-                                place: Place::Item,
-                            }))
+                            div inert {
+                                (parent_tree(&ParentTree {
+                                    index,
+                                    name: "parent",
+                                    chosen: &form.parent,
+                                    exclude: Some(id),
+                                    query: "",
+                                    place: Place::Item,
+                                }))
+                            }
                             @if !form.neighbour.is_empty() { p { "Neighbour: " (parent_title(index,&form.neighbour)) } }
                         },
                     ))

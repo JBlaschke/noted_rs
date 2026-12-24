@@ -505,7 +505,22 @@ async fn a_refused_parent_is_422_with_the_typed_fields_and_writes_nothing() {
         assert_eq!(held.values["tags"], "typed", "{reason}");
         assert_eq!(held.values["body"], "typed\r\nbody", "{reason}");
         assert_eq!(held.values["hash"], form.values["hash"], "{reason}");
-        assert_eq!(held.values["parent"], parent, "{reason}");
+        // The typed parent is the ticked radio where the tree draws a row for it (a gone parent
+        // has one); the item itself, its subtree and what is no id have no row, so none is ticked.
+        let ticked: Vec<_> = rejected
+            .select("[data-tree] input[name=parent][checked]")
+            .iter()
+            .map(|radio| radio.attr("value").unwrap().to_string())
+            .collect();
+        if reason == "unknown" {
+            assert_eq!(ticked, [parent.clone()], "{reason}");
+        } else {
+            assert!(ticked.is_empty(), "{reason}: {ticked:?}");
+            assert!(
+                held.values.contains_key("parent"),
+                "the tree is still drawn: {reason}"
+            );
+        }
         assert_eq!(b.store.list().unwrap(), docs, "{reason}");
         assert_eq!(b.store.head_seq(), seq, "{reason}");
     }
@@ -729,8 +744,9 @@ async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unkn
     let deep = put(&b, "Deep", Kind::Note, Placement::Last(Some(below)));
     let side = put(&b, "Side", Kind::Note, Placement::Last(None));
     let doc = b.get(&format!("/items/{top}/edit")).await;
+    assert!(!doc.select("select[name=parent]").exists());
     let options: Vec<String> = doc
-        .select("select[name=parent] option")
+        .select("[data-tree] input[type=radio][name=parent]")
         .iter()
         .filter_map(|o| o.attr("value").map(|v| v.to_string()))
         .collect();
@@ -739,6 +755,12 @@ async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unkn
     }
     assert!(options.contains(&side.to_string()));
     assert!(options.contains(&String::new()));
+    assert!(
+        doc.select(&format!("[data-tree] li[data-tree-item='{top}'] input"))
+            .length()
+            == 0,
+        "the item is drawn dimmed, with no radio"
+    );
     // A parent that no longer exists stays selected and a save keeps it.
     let ghost: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
     let (mut orphan, hash) = ops::load_item(&b.store, &side).unwrap();
@@ -752,10 +774,17 @@ async fn the_parent_select_leaves_out_the_item_and_its_subtree_and_names_an_unkn
         )
         .unwrap();
     let doc = b.get(&format!("/items/{side}/edit")).await;
-    let selected = doc.select("select[name=parent] option[selected]");
-    assert_eq!(selected.text().as_ref(), "Unavailable parent");
+    let selected = doc.select("[data-tree] input[type=radio][name=parent][checked]");
+    assert_eq!(selected.length(), 1);
     assert_eq!(selected.attr("value").unwrap().as_ref(), ghost.to_string());
+    let row = doc.select(&format!("[data-tree] li[data-tree-item='{ghost}']"));
+    assert_eq!(
+        row.text().trim(),
+        format!("Unavailable parent ({ghost})"),
+        "the gone parent is named with its id"
+    );
     let mut form = read_edit(&b, side).await;
+    assert_eq!(form.values["parent"], ghost.to_string());
     form.set("title", "Still orphaned");
     let seq = b.store.head_seq();
     b.submit(&form, 303).await;
@@ -843,14 +872,24 @@ async fn the_named_controls_are_exactly_the_ones_the_save_reads() {
         control_names(&edit),
         ["body", "due", "hash", "intent", "parent", "tags", "title"]
     );
-    // The pickers belong to a script and post nothing.
+    // The label picker belongs to a script and posts nothing; the parent is no picker, its radios
+    // are the controls named `parent` and the page has no other.
     let picks = edit.select("[data-pick]");
-    assert_eq!(picks.length(), 2);
+    assert_eq!(picks.length(), 1);
     assert!(
         !edit
             .select("[data-pick] [name], [data-pick][name]")
             .exists()
     );
+    assert!(!edit.select("[data-pick=parent]").exists());
+    let parents = edit.select("[name=parent]");
+    assert!(parents.length() > 1);
+    assert!(
+        parents
+            .iter()
+            .all(|c| c.is("[data-tree] input[type=radio]"))
+    );
+    assert_eq!(edit.select("[name=parent][checked]").length(), 1);
     assert!(edit.select("input[name=csrf]").exists());
     assert_eq!(edit.select("input[name^=revision-]").length(), 1);
     // Kind and Workflow are controls where an item is created, and `child` says it is a child.
@@ -920,35 +959,56 @@ async fn the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries() {
     assert!(!row("reading").1 && !row("todo").1);
     let tags = edit.select("input[name=tags]");
     assert_eq!(tags.attr("value").as_deref(), Some("doing, hpc"));
-    // Parent: a row is the title, and the indent of a deeper one is decoration, which the
-    // summary leaves out; the present parent is ticked.
-    let rows = pick_rows(&edit, "parent");
-    assert_eq!(rows[0], (String::new(), false, "Root".into()));
-    let (_, _, hopper) = rows.iter().find(|(value, ..)| value == HOPPER).unwrap();
-    assert_eq!(
-        hopper,
-        "<span aria-hidden=\"true\">— </span>Onboard new user: G. Hopper"
+    // Parent: a row is the radio of one item, whole title in its `title`; the present parent is
+    // the one ticked radio, with its path open, and "Top level" is the radio with the value "".
+    assert!(
+        !edit
+            .select("[data-pick=parent], select[name=parent]")
+            .exists()
     );
-    let ticked: Vec<_> = rows.iter().filter(|r| r.1).map(|r| r.2.as_str()).collect();
-    assert_eq!(ticked, ["Operations"]);
-    // Without a script the field and the select are the controls and are drawn as they were: the
-    // pop-overs wait in a hidden wrapper, each with its summary, its panel and a Cancel.
-    for name in ["tags", "parent"] {
-        let control = edit.select(&format!("[name={name}]"));
-        assert!(control.attr("hidden").is_none(), "{name}");
-        assert!(control.parent().select("[hidden]").is_empty(), "{name}");
-        let wrapper = edit.select(&format!("div[hidden]:has([data-pick={name}])"));
-        assert_eq!(wrapper.length(), 1, "{name}");
-        assert!(wrapper.select("[data-pop] > summary").exists(), "{name}");
-        assert!(
-            wrapper
-                .select("[data-pop] .pop-panel a[data-cancel]")
-                .exists(),
-            "{name}"
-        );
-    }
-    // A refused save draws both again from what was posted, ticks and select alike.
+    let tree = edit.select("[data-tree=parent]");
+    assert_eq!(
+        tree.select("li[data-tree-item=''] input[type=radio]")
+            .attr("value")
+            .as_deref(),
+        Some("")
+    );
+    let ticked = tree.select("input[name=parent][checked]");
+    assert_eq!(ticked.length(), 1);
+    let present = ticked.attr("value").unwrap().to_string();
+    let row = tree.select(&format!("li[data-tree-item='{present}'] .ptree-title"));
+    assert_eq!(row.first().attr("title").as_deref(), Some("Operations"));
+    let path = tree.select("details:has(> ul input[name=parent][checked])");
+    assert!(path.iter().all(|d| d.attr("open").is_some()));
+    let hopper = tree.select(&format!("li[data-tree-item='{HOPPER}'] .ptree-title"));
+    assert_eq!(
+        hopper.first().attr("title").as_deref(),
+        Some("Onboard new user: G. Hopper")
+    );
+    // The summary of the field is the path, which a script keeps in step with the ticked radio.
+    let chosen = edit.select("[data-tree-chosen]");
+    assert!(chosen.first().text().ends_with("Operations"));
+    // Without a script the field is the pop-over's radios, drawn open or closed by the page's own
+    // `details`, with a Cancel that a script shows and a form that posts the ticked one.
+    let pop = edit.select("details[data-pop]:has([data-tree=parent])");
+    assert_eq!(pop.length(), 1);
+    assert!(pop.select("summary").exists());
+    assert!(pop.select(".pop-panel a[data-cancel]").exists());
+    assert!(
+        edit.select("div[hidden]:has([data-tree=parent])")
+            .is_empty()
+    );
+    let wrapper = edit.select("div[hidden]:has([data-pick=tags])");
+    assert_eq!(wrapper.length(), 1);
+    assert!(wrapper.select("[data-pop] > summary").exists());
+    assert!(
+        wrapper
+            .select("[data-pop] .pop-panel a[data-cancel]")
+            .exists()
+    );
+    // A refused save draws both again from what was posted: the ticks, the chosen radio and its path.
     let mut stale = Form::read(&edit, ".item-editor button");
+    assert_eq!(stale.values["parent"], present);
     stale.set("tags", "hpc, reading");
     stale.set("parent", HOPPER);
     let id: ItemId = T1.parse().unwrap();
@@ -973,9 +1033,17 @@ async fn the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries() {
             .collect()
     };
     assert_eq!(ticked("tags"), ["hpc", "reading"]);
-    assert_eq!(ticked("parent"), [HOPPER]);
-    let chosen = conflict.select("select[name=parent] option[selected]");
+    let chosen = conflict.select("[data-tree=parent] input[name=parent][checked]");
+    assert_eq!(chosen.length(), 1);
     assert_eq!(chosen.attr("value").as_deref(), Some(HOPPER));
+    assert!(
+        conflict
+            .select("[data-tree-chosen]")
+            .first()
+            .text()
+            .ends_with("Onboard new user: G. Hopper")
+    );
+    assert!(conflict.select("form[data-unsaved]").exists());
 }
 
 #[tokio::test]
@@ -1415,9 +1483,9 @@ try {
       return {
         tags: [...pills].map(p => p.textContent), classes: [...pills].map(p => p.className),
         paint: [...pills].map(p => getComputedStyle(p).backgroundColor),
-        parent: of('parent').textContent.replace('✎', '').replace('Choose parent', '').trim(),
+        parent: document.querySelector('[data-tree-chosen]').textContent.trim(),
         posted: {tags: new FormData(form).get('tags'), parent: new FormData(form).get('parent')},
-        shown: {tags: form.elements.tags.offsetParent !== null, parent: form.elements.parent.offsetParent !== null},
+        shown: {tags: form.elements.tags.offsetParent !== null},
         open: [...document.querySelectorAll('[data-pop][open]')].length,
       };
     })()`);
@@ -1425,16 +1493,16 @@ try {
     let s = await summaries();
     check('Labels show as the pills of the page, each with its colour', s.tags.join() === 'doing,hpc' &&
       s.classes.join() === 'label l-doing,label l-hpc' && s.paint.every(c => c !== 'rgba(0, 0, 0, 0)'), JSON.stringify(s));
-    check('Parent shows as the title of the parent', s.parent === 'Operations', JSON.stringify(s));
-    check('the field and the select are not shown, and post what they held', !s.shown.tags && !s.shown.parent &&
+    check('Parent shows as the path of the parent', s.parent === 'Operations', JSON.stringify(s));
+    check('the labels field is not shown, and it and the ticked radio post what they held', !s.shown.tags &&
       s.posted.tags === 'doing, hpc' && s.posted.parent === '01M8RQKRF80000000000000001', JSON.stringify(s));
 
     // A pop-over remembers what it held when its toggle event arrives, which Chromium sends with a frame.
     await js(`window.__toggles = 0; document.addEventListener('toggle', () => window.__toggles++, true)`);
     const openPop = async name => {
       const seen = await js('window.__toggles');
-      await clickAt(`.pop:has([data-pick=${name}]) > summary`);
-      await until(`window.__toggles > ${seen} && !!document.querySelector('.pop[open] [data-pick=${name}]')`, `the ${name} pop-over`);
+      await clickAt(`.pop:has([data-${name === 'parent' ? 'tree' : 'pick'}=${name}]) > summary`);
+      await until(`window.__toggles > ${seen} && !!document.querySelector('.pop[open] [data-${name === 'parent' ? 'tree' : 'pick'}=${name}]')`, `the ${name} pop-over`);
     };
     await openPop('tags');
     await js(`[...document.querySelectorAll('[data-pick=tags] input[type=checkbox]')].find(b => b.value === 'reading').click()`);
@@ -1459,9 +1527,9 @@ try {
     await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = 'doing, hpc'; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
 
     await openPop('parent');
-    await js(`[...document.querySelectorAll('[data-pick=parent] input')].find(b => b.value === '01M8RQKTDR0000000000000003').click()`);
+    await js(`[...document.querySelectorAll('[data-tree=parent] input')].find(b => b.value === '01M8RQKTDR0000000000000003').click()`);
     s = await summaries();
-    check('a pick of a parent shows its title, without the indent', s.parent === 'Onboard new user: G. Hopper' &&
+    check('a pick of a parent shows its path, ending in its title', s.parent.endsWith('Onboard new user: G. Hopper') &&
       s.posted.parent === '01M8RQKTDR0000000000000003', JSON.stringify(s));
     await clickAt('.pop[open] a[data-cancel]');
     await sleep(200);
@@ -1473,7 +1541,7 @@ try {
     await until(`!!document.querySelector('[data-pick=tags]')`, 'the page');
     const narrow = await js(`(() => ({
       overflow: document.documentElement.scrollWidth > innerWidth,
-      fields: !!document.querySelector('input[name=tags]') && !!document.querySelector('select[name=parent]'),
+      fields: !!document.querySelector('input[name=tags]') && !!document.querySelector('input[name=parent]'),
     }))()`);
     check('at 390 px the page does not overflow sideways', !narrow.overflow && narrow.fields, JSON.stringify(narrow));
   } else if (mode === 'measure') {
