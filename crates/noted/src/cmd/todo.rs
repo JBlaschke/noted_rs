@@ -3,7 +3,7 @@
 use super::items::{entry, row};
 use crate::{
     Context, ascii,
-    cli::{self, TodoCommand},
+    cli::{self, TodoCommand, TodoStageCommand},
     resolve,
 };
 use anyhow::Context as _;
@@ -49,9 +49,71 @@ pub(super) fn stage_text(
     }
 }
 
+/// `noted todo stage …`: one `edit_stages` call on the hash read first.
+fn edit_todo_stage(ctx: &Context, command: &TodoStageCommand) -> anyhow::Result<()> {
+    let (TodoStageCommand::Add { item, .. }
+    | TodoStageCommand::Rename { item, .. }
+    | TodoStageCommand::Mv { item, .. }
+    | TodoStageCommand::Rm { item, .. }) = command;
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, item)?;
+    let (before, hash) = ops::load_item(&store, &id)?;
+    let todo = before.todo.as_ref().context("item is not a todo")?;
+    let stage_id = |r: &str| -> anyhow::Result<String> {
+        let rows = todo
+            .stages
+            .iter()
+            .map(|s| (Some(s.id.as_str()), s.name.as_str()));
+        Ok(todo.stages[stage_row(rows, r)?].id.clone())
+    };
+    let mut added = None;
+    let edit = match command {
+        TodoStageCommand::Add { name, after, .. } => {
+            let name = name.trim().to_owned();
+            added = Some(name.clone());
+            ops::StagesEdit::Add {
+                name,
+                after: after.as_deref().map(stage_id).transpose()?,
+            }
+        }
+        TodoStageCommand::Rename { stage, name, .. } => ops::StagesEdit::Rename {
+            stage: stage_id(stage)?,
+            name: name.trim().to_owned(),
+        },
+        TodoStageCommand::Mv { stage, to, .. } => ops::StagesEdit::Move {
+            stage: stage_id(stage)?,
+            to: to
+                .checked_sub(1)
+                .filter(|i| *i < todo.stages.len())
+                .with_context(|| {
+                    format!(
+                        "place {to} is out of range: the todo has {} stages",
+                        todo.stages.len()
+                    )
+                })?,
+        },
+        TodoStageCommand::Rm { stage, .. } => ops::StagesEdit::Remove {
+            stage: stage_id(stage)?,
+        },
+    };
+    ops::edit_stages(&store, &id, edit, Expect::Hash(hash), &ctx.actor(&store)?)?;
+    if let Some(name) = added {
+        let (after, _) = ops::load_item(&store, &id)?;
+        let new = after
+            .todo
+            .iter()
+            .flat_map(|t| &t.stages)
+            .find(|s| s.name == name && todo.stages.iter().all(|old| old.id != s.id))
+            .context("the stage was added, but the item changed before its id could be read")?;
+        println!("added {}: {}", new.id, new.name);
+    }
+    Ok(())
+}
+
 /// `noted todo …`.
 pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
     let (reference, which) = match &args.command {
+        TodoCommand::Stage { command } => return edit_todo_stage(ctx, command),
         TodoCommand::Ls { view, tag, json } => {
             let (store, index) = ctx.store_and_index()?;
             let filter = TodoFilter {

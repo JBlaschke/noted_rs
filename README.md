@@ -454,6 +454,11 @@ noted todo cancel — Cancel a todo
 noted todo reopen — Reopen a cancelled todo
 noted todo needs — Set the prerequisites of a stage
 noted todo note — Edit the text of a stage
+noted todo stage — Change the stages of a todo
+noted todo stage add — Add a stage
+noted todo stage rename — Rename a stage
+noted todo stage mv — Move a stage to another place
+noted todo stage rm — Remove a stage; the last stage of a todo stays
 noted label — Manage labels on items and in the store
 noted label ls — List defined and carried labels
 noted label add — Add labels to an item
