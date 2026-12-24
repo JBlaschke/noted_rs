@@ -26,6 +26,7 @@ use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
 use crate::pages::item_edit::{WorkflowOptions, due_form, field_text};
 use crate::pages::layout::{self, PageError};
+use crate::pages::parent_tree::{ParentTree, Place, can_move, parent_tree};
 
 /// The form of `POST /items/{id}/move`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -609,82 +610,6 @@ fn parent_title<'a>(index: &'a Index, raw: &str) -> &'a str {
         .and_then(|id| index.get(&id))
         .map_or("Unavailable item", |entry| entry.title.as_str())
 }
-/// The items that can be a parent, in tree order with their depth; `exclude` and its subtree are left out.
-fn parent_entries(index: &Index, exclude: Option<ItemId>) -> Vec<(&noted_core::Entry, usize)> {
-    let mut pending: Vec<_> = index
-        .roots()
-        .iter()
-        .chain(index.lost())
-        .rev()
-        .map(|id| (id, 0usize))
-        .collect();
-    let mut entries = Vec::new();
-    while let Some((id, depth)) = pending.pop() {
-        if Some(*id) == exclude {
-            continue;
-        }
-        if let Some(entry) = index.get(id) {
-            entries.push((entry, depth));
-        }
-        pending.extend(index.children(id).iter().rev().map(|id| (id, depth + 1)));
-    }
-    entries
-}
-
-/// The searchable single-choice list of the Parent pop-over: the radios post `parent`.
-fn parent_picker(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
-    let entries = parent_entries(index, exclude);
-    let ids: Vec<String> = entries
-        .iter()
-        .map(|(entry, _)| entry.id.to_string())
-        .collect();
-    let listed = ids.iter().any(|id| id == selected);
-    let mut options = vec![layout::PickOption {
-        value: "",
-        label: html! { "Root" },
-        picked: selected.is_empty(),
-    }];
-    if !selected.is_empty() && !listed {
-        options.push(layout::PickOption {
-            value: selected,
-            label: html! { "Unavailable parent" },
-            picked: true,
-        });
-    }
-    for ((entry, depth), id) in entries.iter().zip(&ids) {
-        options.push(layout::PickOption {
-            value: id,
-            label: html! { ("— ".repeat((*depth).min(16))) (&entry.title) },
-            picked: id == selected,
-        });
-    }
-    layout::picker(
-        "parent",
-        &options,
-        false,
-        layout::PickKind::Own {
-            was: &[],
-            new_field: None,
-        },
-    )
-}
-
-pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
-    let selected_id = selected.parse().ok();
-    let entries = parent_entries(index, exclude);
-    html! {
-        select name="parent" {
-            option value="" selected[selected.is_empty()] { "Root" }
-            @if !selected.is_empty() && !entries.iter().any(|(entry,_)| Some(entry.id) == selected_id) {
-                option selected value=(selected) { "Unavailable parent" }
-            }
-            @for (entry,depth) in entries {
-                option value=(entry.id) selected[Some(entry.id) == selected_id] { ("— ".repeat(depth.min(16))) (&entry.title) }
-            }
-        }
-    }
-}
-
 fn pencil(what: &str) -> Html {
     html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } }
 }
@@ -767,13 +692,22 @@ fn parent_row(
             }
         }
     };
+    let tree = ParentTree {
+        index,
+        name: "parent",
+        chosen: typed.map_or(current.as_str(), |(_, p)| p),
+        exclude: Some(item.id),
+        query: "",
+        place: Place::Item,
+    };
     let panel = html! {
-        form method="post" action={(path) "/move"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
+        form.ptree-form method="post" action={(path) "/move"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(&version(hash), None))
             @if let Some((d, _)) = typed { (d.alert()) }
-            (parent_picker(index, typed.map_or(current.as_str(), |(_, p)| p), Some(item.id)))
+            (parent_tree(&tree))
+            p.ptree-wider { a href={(path) "/move"} { "Wider view" } }
             (layout::button_row(vec![
-                html! { button name="action" value="to" { @if typed.is_some_and(|(d, _)| d.status == StatusCode::CONFLICT) { "Apply to current version" } @else { "Move" } } },
+                html! { button name="action" value="to" disabled[!can_move(&tree)] { @if typed.is_some_and(|(d, _)| d.status == StatusCode::CONFLICT) { "Apply to current version" } @else { "Move" } } },
                 cancel_link(item.id, "Cancel"),
             ]))
         }
@@ -1500,6 +1434,9 @@ fn save_move(
     let (item, hash) = load(s, id)?;
     let issue =
         match expected(&form.hash, hash).and_then(|h| Ok((h, placement(index, &item, form)?))) {
+            // "Move" to the parent the item has (the version was checked above): nothing to
+            // write, and `Placement::Last` would send it to the end of its siblings.
+            Ok((_, Placement::Last(wanted))) if wanted == item.parent => return Ok(redirect(id)),
             Ok((hash, place)) => {
                 match ops::move_item(s, index, &id, place, Expect::Hash(hash), &user.actor) {
                     Ok(_) => return Ok(redirect(id)),
@@ -1556,7 +1493,17 @@ pub async fn move_item(
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
                             a.btn.secondary href="/items" { "Back to Items" }
                             p { "Action: " (form.action) }
-                            label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
+                            h3 { "Destination parent" }
+                            div inert {
+                                (parent_tree(&ParentTree {
+                                    index,
+                                    name: "parent",
+                                    chosen: &form.parent,
+                                    exclude: Some(id),
+                                    query: "",
+                                    place: Place::Item,
+                                }))
+                            }
                             @if !form.neighbour.is_empty() { p { "Neighbour: " (parent_title(index,&form.neighbour)) } }
                         },
                     ))
@@ -1900,7 +1847,7 @@ mod tests {
             .unwrap();
             assert_eq!(response.status(), status);
             let page = Document::from(text(response).await);
-            let open = page.select("[data-side] details[open]");
+            let open = page.select("[data-side] details[data-pop][open]");
             assert_eq!(open.length(), 1);
             let form = open.select("form[data-unsaved]");
             assert_eq!(form.select("[role=alert]").text().as_ref(), reason);
@@ -1940,7 +1887,12 @@ mod tests {
                 );
             }
             assert!(!ordinary.select("form[data-unsaved]").exists());
-            assert_eq!(ordinary.select("[data-side] details[open]").length(), 0);
+            assert_eq!(
+                ordinary
+                    .select("[data-side] details[data-pop][open]")
+                    .length(),
+                0
+            );
         }
     }
 

@@ -164,11 +164,20 @@ impl Form {
             .find(|f| f.select(button).exists())
             .expect("rendered form");
         let mut fields = vec![];
+        let ticked: Vec<String> = form
+            .select("input[type=radio][checked]")
+            .iter()
+            .filter_map(|radio| radio.attr("name").map(|name| name.to_string()))
+            .collect();
         for field in form
             .select("input[name], select[name], textarea[name]")
             .iter()
         {
             let name = field.attr("name").unwrap().to_string();
+            // A browser posts the checked radio of a group, not every radio (the parent tree).
+            if field.is("input[type=radio]") && !field.is("[checked]") && ticked.contains(&name) {
+                continue;
+            }
             let value = if field.is("select") {
                 field
                     .select("option[selected]")

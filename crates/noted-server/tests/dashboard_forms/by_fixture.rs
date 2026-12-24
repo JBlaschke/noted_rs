@@ -25,7 +25,8 @@ pub fn copy(src: &Path, dst: &Path) {
     }
 }
 pub async fn document(r: Response) -> Document {
-    let bytes = to_bytes(r.into_body(), limits::MAX_FORM_BYTES as usize)
+    // A page that draws `MAX_ITEM_ROWS` rows of the parent tree is about a megabyte.
+    let bytes = to_bytes(r.into_body(), 4 * limits::MAX_FORM_BYTES as usize)
         .await
         .unwrap();
     let doc = Document::from(std::str::from_utf8(&bytes).unwrap());
@@ -138,10 +139,24 @@ impl Form {
             .find(|f| f.select(button).exists())
             .expect("rendered form");
         let mut values = BTreeMap::new();
+        let ticked: Vec<String> = form
+            .select("input[type=radio][checked]")
+            .iter()
+            .filter_map(|radio| radio.attr("name").map(|name| name.to_string()))
+            .collect();
         for field in form
             .select("input[name],select[name],textarea[name]")
             .iter()
         {
+            // A group of radios posts its checked one (the parent tree is such a group, and a
+            // group with none checked keeps the last, as before).
+            if field.is("input[type=radio]:not([checked])")
+                && ticked
+                    .iter()
+                    .any(|name| field.attr("name").as_deref() == Some(name))
+            {
+                continue;
+            }
             let value = if field.is("select") {
                 field
                     .select("option[selected]")

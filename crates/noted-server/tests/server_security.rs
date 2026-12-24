@@ -34,6 +34,7 @@ fn user() -> UserEntry {
 }
 
 const PEEK: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/peek";
+const WIDER_VIEW: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/move";
 
 fn get(path: &str) -> Builder {
     Request::get(path).header(header::HOST, "localhost:7890")
@@ -671,6 +672,11 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
     let redirect = send(&app, get("/items"), "", StatusCode::SEE_OTHER).await;
     assert_eq!(redirect.headers()[header::LOCATION], "/login?next=%2Fitems");
     send(&app, get(PEEK), "", StatusCode::UNAUTHORIZED).await;
+    let redirect = send(&app, get(WIDER_VIEW), "", StatusCode::SEE_OTHER).await;
+    assert_eq!(
+        redirect.headers()[header::LOCATION],
+        "/login?next=%2Fitems%2F01M9SY6DNVZS8JAG15ZS5YMNRZ%2Fmove"
+    );
     send(
         &app,
         post("/workflows/any/preview"),

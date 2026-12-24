@@ -64,6 +64,7 @@ async fn native_forms_key_history_to_the_version_they_submit() {
     for path in ["/board", "/items?kind=todo&sort=due"] {
         check_page_forms(&b.get(path).await);
     }
+    check_page_forms(&b.get(&format!("{item}/move")).await);
     for (path, submitter, keep_stale) in [
         (
             item.to_owned(),
@@ -88,6 +89,18 @@ async fn native_forms_key_history_to_the_version_they_submit() {
         let page = b.get(&path).await;
         check_page_forms(&page);
         let mut held = Form::read(page.select("main"), submitter);
+        // `Form::read` takes every radio; a browser posts the checked one of the parent tree.
+        let chosen: Vec<String> = page
+            .select("main input[name=parent][checked]")
+            .iter()
+            .map(|radio| radio.attr("value").unwrap_or_default().to_string())
+            .collect();
+        let mut kept = false;
+        held.fields.retain(|(key, value)| {
+            let keep = key != "parent" || (!kept && chosen.contains(value));
+            kept |= key == "parent" && keep;
+            keep
+        });
         let original = held
             .fields
             .iter()

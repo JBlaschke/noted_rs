@@ -248,14 +248,27 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     assert!(
         !original
             .select(&format!(
-                "[data-pick=parent] input[value='{parent}'], [data-pick=parent] input[value='{kid}']"
+                "[data-tree] input[value='{parent}'], [data-tree] input[value='{kid}']"
             ))
             .exists()
     );
-    assert!(original.select("[data-pick=parent]").text().contains("— "));
+    assert!(
+        original
+            .select("aside [data-tree] li[data-tree-item] li[data-tree-item]")
+            .exists(),
+        "a nested row is drawn inside its parent's list, with no dash in front of it"
+    );
+    assert!(!original.select("[data-tree]").text().contains("— "));
     cycle.set("parent", parent);
     let rejected = document(b.submit(&cycle, 422).await).await;
-    assert_eq!(parent_form(&rejected).values["parent"], parent);
+    // The item itself has no row, so the pop-over is drawn open with its sentence and no radio ticked.
+    assert!(open_panel(&rejected, ":has(input[name=parent])"));
+    assert!(rejected.select("aside [role=alert]").exists());
+    assert!(
+        !rejected
+            .select("aside input[name=parent][checked]")
+            .exists()
+    );
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
@@ -306,7 +319,8 @@ async fn deleted_move_shows_destination_without_writing() {
             .text()
             .contains(&draft.values["hash"])
     );
-    let destination = conflict.select("select[name=parent] option[selected]");
+    let destination = conflict.select("main [data-tree] input[name=parent][checked]");
+    assert_eq!(destination.length(), 1);
     assert_eq!(
         conflict
             .select("main input[type=hidden][name=hash]")
@@ -315,7 +329,18 @@ async fn deleted_move_shows_destination_without_writing() {
         Some(draft.values["hash"].as_str())
     );
     assert_eq!(destination.attr("value").unwrap().as_ref(), parent);
-    assert!(destination.text().contains("Destination"));
+    assert!(
+        conflict
+            .select(&format!("main [data-tree] li[data-tree-item='{parent}']"))
+            .text()
+            .contains("Destination")
+    );
+    assert!(
+        conflict
+            .select("main [data-tree-chosen]")
+            .text()
+            .contains("Destination")
+    );
     assert!(!conflict.select("main form").exists());
     assert_eq!(b.store.list().unwrap(), docs);
     assert_eq!(b.store.head_seq(), seq);
@@ -946,7 +971,8 @@ fn parent_form(doc: &dom_query::Document) -> Form {
 }
 
 fn open_panel(doc: &dom_query::Document, form: &str) -> bool {
-    let open = doc.select("aside[data-side] details[open]");
+    // The branches of the parent tree are `details` too: only the pop-overs count here.
+    let open = doc.select("aside[data-side] details[data-pop][open]");
     open.length() == 1 && open.select(&format!("form[data-unsaved]{form}")).length() == 1
 }
 
@@ -1192,7 +1218,7 @@ async fn cancel_is_a_link_that_writes_nothing_and_the_parent_picker_leaves_out_t
     }
     assert!(subtree.len() > 1);
     let offered: Vec<String> = page
-        .select("aside [data-pick=parent] input[name=parent]")
+        .select("aside [data-tree] input[name=parent]")
         .iter()
         .map(|o| o.attr("value").unwrap().to_string())
         .collect();
@@ -1583,19 +1609,30 @@ async fn parent_is_a_searchable_single_choice_list_that_redraws_the_typed_choice
     let child = b.create("Child", first_id).await;
     let page = b.get(&child).await;
 
-    let pick = page.select("aside [data-pick=parent]");
-    assert!(pick.exists());
+    let pick = page.select("aside .ptree");
+    assert!(pick.select("[data-tree=parent] ul").exists());
     assert!(!page.select("aside select[name=parent]").exists());
-    assert!(pick.select("input[data-pick-search][hidden]").exists());
+    assert!(!page.select("[data-pick=parent]").exists());
+    assert!(pick.select("input[data-tree-search][hidden]").exists());
     assert!(
-        pick.select("[data-pick-list] input[type=radio][name=parent]")
+        pick.select("[data-tree] input[type=radio][name=parent]")
             .length()
             >= 4
     );
-    assert!(pick.select("input[type=radio][value='']").exists());
+    assert!(
+        pick.select("li[data-tree-item=''] input[type=radio][value='']")
+            .exists()
+    );
     assert_eq!(
-        pick.select("input[checked]").attr("value").as_deref(),
+        pick.select("input[name=parent][checked]")
+            .attr("value")
+            .as_deref(),
         Some(first_id)
+    );
+    assert!(
+        pick.select("[data-tree-chosen]")
+            .text()
+            .contains("First parent")
     );
     assert!(
         page.select("aside form:has(input[name=parent]) a[data-cancel]")
