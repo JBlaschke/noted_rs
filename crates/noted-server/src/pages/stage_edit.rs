@@ -220,6 +220,16 @@ fn has_history(stage: &Stage) -> bool {
     stage.status != StageStatus::NotStarted || has_note(stage)
 }
 
+/// How a sentence calls a stage: by its name, or, for one that is stored without, by what it is.
+fn called(stage: &Stage) -> String {
+    let name = stage.name.trim();
+    if name.is_empty() {
+        "the stage with no name".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
 /// What a stage holds, as the words of "which …".
 fn holds(stage: &Stage) -> String {
     let status = (stage.status != StageStatus::NotStarted)
@@ -722,8 +732,8 @@ impl Draft {
             .collect()
     }
 
-    /// The stages of the item that the draft leaves out and that hold a status or a note.
-    fn going<'a>(&self, todo: &'a Todo) -> Vec<&'a Stage> {
+    /// The stages of the item that the draft leaves out: the ones that it removes.
+    fn left_out<'a>(&self, todo: &'a Todo) -> Vec<&'a Stage> {
         let kept: HashSet<&str> = self
             .live()
             .filter(|r| !r.id.is_empty())
@@ -731,21 +741,32 @@ impl Draft {
             .collect();
         todo.stages
             .iter()
-            .filter(|s| !kept.contains(s.id.as_str()) && has_history(s))
+            .filter(|s| !kept.contains(s.id.as_str()))
             .collect()
+    }
+
+    /// The stages that the draft leaves out and that hold a status or a note.
+    fn going<'a>(&self, todo: &'a Todo) -> Vec<&'a Stage> {
+        let mut gone = self.left_out(todo);
+        gone.retain(|stage| has_history(stage));
+        gone
     }
 
     /// The sentences of "What saving does".
     fn effects(&self, todo: &Todo) -> Vec<String> {
         let mut lines: Vec<String> = self
-            .going(todo)
+            .left_out(todo)
             .into_iter()
             .map(|stage| {
-                format!(
-                    "Removes {}, which {}; that is lost.",
-                    stage.name.trim(),
-                    holds(stage)
-                )
+                if has_history(stage) {
+                    format!(
+                        "Removes {}, which {}; that is lost.",
+                        called(stage),
+                        holds(stage)
+                    )
+                } else {
+                    format!("Removes {}.", called(stage))
+                }
             })
             .collect();
         let live: HashMap<&str, &Row> = self.live().map(|r| (r.key.as_str(), r)).collect();
@@ -769,7 +790,7 @@ impl Draft {
                 if !status.is_finished() {
                     lines.push(format!(
                         "{} is {} and now needs {}, which is not finished.",
-                        stage.name.trim(),
+                        row.name.trim(),
                         layout::stage_words(stage.status).to_lowercase(),
                         target.name.trim()
                     ));
@@ -876,7 +897,7 @@ fn fragment(todo: &Todo, draft: &Draft, ticked: &[String]) -> Html {
                 label.stage-drop {
                     input type="checkbox" name="drop" value=(&stage.id) required
                         checked[all || ticked.contains(&stage.id)];
-                    span { "Drop " (stage.name.trim()) ", which " (holds(stage)) }
+                    span { "Drop " (called(stage)) ", which " (holds(stage)) }
                 }
             }
         }
@@ -931,8 +952,9 @@ fn stage_card(card: &Card<'_>) -> Html {
         }
     };
     let stored = card.todo.stage(&row.id);
+    let nameless = stored.is_some() && !row.named();
     html! {
-        li.stage-card.stage-added[row.elsewhere].stage-changed[row.now.is_some()] id=(id) {
+        li.stage-card.stage-added[row.elsewhere].stage-changed[row.now.is_some() || nameless] id=(id) {
             @if keep(has.id) { input type="hidden" name="stage_id" value=(&row.id); }
             @if keep(has.key) { input type="hidden" name="stage_key" value=(&row.key); }
             div.stage-head {
@@ -955,6 +977,9 @@ fn stage_card(card: &Card<'_>) -> Html {
             }
             @if let Some(now) = &row.now {
                 p.stage-now { strong { "In the item now: " } (now) }
+            }
+            @if nameless {
+                p.stage-nameless { strong { "This stage has no name: " } "type one, or saving removes it" }
             }
             @if keep(has.name) {
                 label.stage-name { "Name" input name="stage_name" value=(&row.name) autocomplete="off" aria-invalid=[(row.invalid == Some("name")).then_some("true")]; }
@@ -1288,7 +1313,7 @@ fn save_stages(
     }) {
         let sentence = format!(
             "tick the box to drop {}, which {}",
-            stage.name.trim(),
+            called(stage),
             holds(stage)
         );
         return Ok(refuse(StatusCode::UNPROCESSABLE_ENTITY, sentence, loaded));

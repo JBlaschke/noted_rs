@@ -7275,7 +7275,11 @@ the wireframes).**
   is shown), [Save stages] and [Cancel] (a link to the item). The form is one `form[data-draft]`
   with the item's `hash`, one `was` per stage id that was drawn, and the field names of the
   workflow editor that `js/dag.js` binds (`stage_key`, `stage_name`, `need`, `needs_present`,
-  `add_stage`, `remove_need`, `action`); it has no description field. **States:** a todo with one
+  `add_stage`, `remove_need`, `action`); it has no description field. **A blank name removes the
+  stage:** a card whose name is empty (typed so, or stored so) is a stage that saving removes; a
+  stored one carries the line "This stage has no name: type one, or saving removes it", "What
+  saving does" and the box `drop` call it "the stage with no name", and "Nothing is removed" is
+  said only when no stage is left out. **States:** a todo with one
   stage: the stage's "✕" is disabled and the server answers `LastStage` as 422 "a todo needs at
   least one stage"; a note: 404 with the sentence "only a todo has stages"; stale (409): the
   page again with the typed draft, the current status of every kept stage, the current hash

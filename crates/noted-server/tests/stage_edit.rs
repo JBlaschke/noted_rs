@@ -1390,6 +1390,102 @@ async fn stored_damage_is_drawn_and_never_blocks_a_save_and_the_page_can_repair_
     assert!(!page_of(&b, T3).await.select("p.workflow-cycle").exists());
 }
 
+/// Writes the item's file with one stage name made empty, as a hand edit would.
+fn blank_name(b: &Browser, id: &str, name: &str) {
+    let path = b.store.dir().join(format!("items/{id}.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let wanted = format!("name = \"{name}\"");
+    assert!(text.contains(&wanted), "{name} is in {id}");
+    std::fs::write(&path, text.replace(&wanted, "name = \"\"")).unwrap();
+}
+
+#[tokio::test]
+async fn a_stage_stored_without_a_name_is_called_so_and_saving_does_not_pretend_to_keep_it() {
+    // No history: the card says what saving does, and "Nothing is removed" is not said.
+    let b = Browser::new("store-v12", true).await;
+    blank_name(&b, T4, "Order");
+    let (page, post) = editor(&b, T4, Order::Rendered).await;
+    let card = page.select("#stage-1");
+    assert!(
+        card.text()
+            .contains("This stage has no name: type one, or saving removes it"),
+        "{}",
+        card.text()
+    );
+    assert!(!page.select("#stage-0 .stage-nameless").exists());
+    assert!(!page.select("#stage-add .stage-nameless").exists());
+    let effects = page.select("[data-effects]").text().to_string();
+    assert!(
+        effects.contains("Removes the stage with no name."),
+        "{effects}"
+    );
+    assert!(!effects.contains("Nothing is removed"), "{effects}");
+    assert!(!effects.contains("Removes ,") && !effects.contains("Removes ."));
+    assert!(!page.select("input[name=drop]").exists());
+    // The preview of the same draft says the same, and a name typed on the card ends the removal.
+    let preview = post.at(&format!("/items/{T4}/workflow/preview"));
+    let fragment = document(send(&b, &preview, 200).await).await;
+    assert!(
+        fragment
+            .select("[data-effects]")
+            .text()
+            .contains("Removes the stage with no name.")
+    );
+    let mut named = post.clone();
+    named.set("stage_name", 1, "Order again");
+    let preview = named.at(&format!("/items/{T4}/workflow/preview"));
+    let fragment = document(send(&b, &preview, 200).await).await;
+    let effects = fragment.select("[data-effects]").text().to_string();
+    assert!(effects.contains("Nothing is removed"), "{effects}");
+    // Saving the page as drawn removes the stage: the page said so.
+    let seq = b.store.head_seq();
+    send(&b, &post, 303).await;
+    assert_eq!(stages(&b, T4).len(), 1);
+    assert_eq!(written_since(&b, seq), [format!("items/{T4}.md")]);
+
+    // With history: the box and the list call it "the stage with no name", never "Removes , ".
+    let b = Browser::new("store-v12", true).await;
+    blank_name(&b, T1, "Provision Slurm account");
+    let (page, post) = editor(&b, T1, Order::Rendered).await;
+    let effects = page.select("[data-effects]").text().to_string();
+    assert!(
+        effects.contains(
+            "Removes the stage with no name, which is in progress and has a note; that is lost."
+        ),
+        "{effects}"
+    );
+    assert!(!effects.contains("Removes ,"), "{effects}");
+    assert!(
+        page.select("label.stage-drop")
+            .text()
+            .contains("Drop the stage with no name, which is in progress and has a note"),
+        "{}",
+        page.select("label.stage-drop").text()
+    );
+    assert_eq!(page.select("input[name=drop][required]").length(), 1);
+    let before = snapshot(&b);
+    let refused = document(send(&b, &post, 422).await).await;
+    assert_eq!(snapshot(&b), before);
+    assert_eq!(
+        alert(&refused),
+        "tick the box to drop the stage with no name, which is in progress and has a note"
+    );
+    assert!(refused.select("#stage-1 .stage-nameless").exists());
+    assert!(
+        refused
+            .select("main form[data-draft][data-unsaved]")
+            .exists()
+    );
+    // A name typed on the card keeps the stage and its history, and needs no box.
+    let mut keep = post.clone();
+    keep.set("stage_name", 1, "Provision accounts");
+    send(&b, &keep, 303).await;
+    let saved = stages(&b, T1);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(saved[1].name, "Provision accounts");
+    assert_eq!(saved[1].status, StageStatus::InProgress);
+}
+
 #[tokio::test]
 async fn the_item_page_and_the_editor_page_lead_to_the_stage_page() {
     let b = Browser::new("store-v12", true).await;
