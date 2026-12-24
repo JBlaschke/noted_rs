@@ -13,6 +13,10 @@
 .item-content, .item-columns, .item-main { display: grid; gap: 1rem; align-items: start; min-width: 0; }
 .item-main > * { min-width: 0; }
 .item-heading .breadcrumb { display: block; }
+.editor-bar { min-width: 0; }
+.editor-bar .breadcrumb { display: flex; min-width: 0; }
+.editor-bar .breadcrumb > :not([aria-current=page]) { flex: none; }
+.editor-bar .breadcrumb > [aria-current=page] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-heading h1 { margin: .35rem 0 .55rem; }
 .item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .item-actions-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
