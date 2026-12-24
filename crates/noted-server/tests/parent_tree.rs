@@ -92,10 +92,11 @@ fn row(doc: &Document, id: &str) -> String {
         .to_string()
 }
 
-/// The "Chosen" line; a page with a Parent field has a second one in the field, and both say the same.
+/// The "Chosen" line of the panel: the path of the ticked row. The Parent field of the editor
+/// has a value line of its own (`data-tree-chosen=title`, the title only), read by `chosen_value`.
 fn chosen_line(doc: &Document) -> String {
     let all: Vec<String> = doc
-        .select("[data-tree-chosen]")
+        .select("[data-tree-chosen]:not([data-tree-chosen=title])")
         .iter()
         .map(|c| c.text().trim().to_owned())
         .collect();
@@ -104,6 +105,38 @@ fn chosen_line(doc: &Document) -> String {
         "{all:?}"
     );
     all[0].clone()
+}
+
+/// The value line of the Parent field of the editor: the title that is chosen, and its path.
+fn chosen_value(doc: &Document) -> (String, String) {
+    let line = doc.select("[data-tree-chosen=title]");
+    assert_eq!(line.length(), 1);
+    (
+        line.text().trim().to_owned(),
+        line.attr("title").unwrap_or_default().to_string(),
+    )
+}
+
+/// The deepest of the rows and their parts, counted in ancestors: how far the markup nests.
+fn element_depth(doc: &Document) -> usize {
+    doc.select("input, li, details, ul, label, span")
+        .nodes()
+        .iter()
+        .map(|node| node.ancestors_it(None).count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// `depth` items in a chain (`Level 1` is a root) and `Mover` under the last: the id of `Mover`.
+fn chain(dir: &Path, depth: u128) -> ItemId {
+    for n in 1..=depth {
+        write_item(dir, n, &format!("Level {n}"), (n > 1).then(|| n - 1));
+    }
+    write_item(dir, depth + 1, "Mover", Some(depth))
+}
+
+fn level(n: u128) -> String {
+    ItemId::from_parts(0, n).to_string()
 }
 
 /// The second line "in PARENT" of the row of `id` itself (not of a row below it).
@@ -433,6 +466,127 @@ async fn a_row_at_depth_seven_says_where_it_is_and_a_row_at_depth_six_does_not()
         chosen_line(&deep),
         "… › Level 6 › Level 7 › Level 8 › Level 9"
     );
+}
+
+/// Every radio of a page sits in its own label (a click on its text ticks it), and the markup
+/// nests no deeper than a browser's parser allows (Chromium flattens at 512 elements). The
+/// depth of the markup is the result.
+fn assert_rows_are_labels_and_shallow(doc: &Document, what: &str) -> usize {
+    for radio in doc.select(RADIOS).iter() {
+        assert!(
+            radio.parent().is("label"),
+            "{what}: a radio outside its label"
+        );
+    }
+    let depth = element_depth(doc);
+    assert!(
+        depth < 200,
+        "{what}: the markup nests {depth} elements deep"
+    );
+    depth
+}
+
+/// The path of the last of `levels` levels of a chain, as the line "Chosen" shows it.
+fn deep_path(levels: u128) -> String {
+    format!(
+        "… › Level {} › Level {} › Level {} › Level {levels}",
+        levels - 3,
+        levels - 2,
+        levels - 1
+    )
+}
+
+#[tokio::test]
+async fn a_chain_past_the_nesting_cap_is_drawn_with_every_row_a_label_and_a_shallow_markup() {
+    let mut depths = Vec::new();
+    for levels in [100u128, 400] {
+        let dir = generated(|dir| {
+            chain(dir, levels);
+        });
+        let b = browser(&dir).await;
+        let mover = ItemId::from_parts(0, levels + 1);
+        let page = b.get(&format!("/items/{mover}")).await;
+        let what = format!("item page, {levels} levels");
+        depths.push(assert_rows_are_labels_and_shallow(&page, &what));
+
+        // Top level and every level is a radio; the item itself has none.
+        assert_eq!(page.select(RADIOS).length() as u128, levels + 1, "{what}");
+        assert_eq!(values(&page, TICKED), [level(levels)], "{what}");
+        // The row above a row is named by `data-tree-parent`, at any depth.
+        for n in 1..=levels {
+            let row = page.select(&format!("li[data-tree-item='{}']", level(n)));
+            let above = (n > 1).then(|| level(n - 1));
+            assert_eq!(
+                row.attr("data-tree-parent").map(|v| v.to_string()),
+                above,
+                "{what}: level {n}"
+            );
+        }
+        // Down to the cap the rows nest; past it they are rows of the deepest list.
+        let nested = |outer: u128, inner: u128| {
+            page.select(&format!(
+                "li[data-tree-item='{}'] li[data-tree-item='{}']",
+                level(outer),
+                level(inner)
+            ))
+            .exists()
+        };
+        assert!(nested(5, 6), "{what}: shallow levels nest");
+        assert!(
+            !nested(levels - 1, levels),
+            "{what}: the deepest rows do not nest"
+        );
+        // A row that is past the cap still says where it is.
+        assert_eq!(
+            in_line(&page, &level(levels)),
+            Some(format!("in Level {}", levels - 1))
+        );
+        assert_eq!(chosen_line(&page), deep_path(levels));
+
+        let editor = b.get(&format!("/items/{mover}/edit")).await;
+        assert_rows_are_labels_and_shallow(&editor, &format!("editor, {levels} levels"));
+        assert_eq!(values(&editor, TICKED), [level(levels)]);
+        let (own, whole) = chosen_value(&editor);
+        assert_eq!(own, format!("Level {levels}"));
+        assert_eq!(whole, deep_path(levels));
+    }
+    assert_eq!(
+        depths[0], depths[1],
+        "a longer chain does not nest the markup further"
+    );
+}
+
+#[tokio::test]
+async fn a_chain_of_five_thousand_levels_is_walked_without_recursion_and_drawn_within_the_bound() {
+    let dir = generated(|dir| {
+        chain(dir, 5000);
+    });
+    let b = browser(&dir).await;
+    let mover = ItemId::from_parts(0, 5001);
+    for path in [format!("/items/{mover}"), format!("/items/{mover}/edit")] {
+        let page = b.get(&path).await;
+        assert_rows_are_labels_and_shallow(&page, &path);
+        assert_eq!(
+            page.select(RADIOS).length(),
+            limits::MAX_ITEM_ROWS + 1,
+            "{path}: the bound and Top level"
+        );
+        assert_eq!(
+            values(&page, TICKED),
+            [level(5000)],
+            "{path}: the chosen row is always drawn"
+        );
+        assert!(
+            page.select(".ptree-more").exists(),
+            "{path}: the clipped rows are said"
+        );
+    }
+    let page = b.get(&format!("/items/{mover}")).await;
+    assert_eq!(chosen_line(&page), deep_path(5000));
+    // The wider view of the same item draws the same rows.
+    let wide = b.get(&format!("/items/{mover}/move")).await;
+    assert_rows_are_labels_and_shallow(&wide, "wider view");
+    assert_eq!(values(&wide, TICKED), [level(5000)]);
 }
 
 /// 3,000 notes: thirty roots with ninety-nine children each; the last one (the item that is
@@ -1115,6 +1269,7 @@ fn parents_js_finds_markup_only_by_data_hooks() {
         "data-tree-count",
         "data-tree-chosen",
         "data-tree-item",
+        "data-tree-parent",
         "data-tree",
     ] {
         assert!(source.contains(hook), "parents.js reads {hook}");

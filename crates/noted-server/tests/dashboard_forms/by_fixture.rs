@@ -25,7 +25,8 @@ pub fn copy(src: &Path, dst: &Path) {
     }
 }
 pub async fn document(r: Response) -> Document {
-    let bytes = to_bytes(r.into_body(), limits::MAX_FORM_BYTES as usize)
+    // A page that draws `MAX_ITEM_ROWS` rows of the parent tree is about a megabyte.
+    let bytes = to_bytes(r.into_body(), 4 * limits::MAX_FORM_BYTES as usize)
         .await
         .unwrap();
     let doc = Document::from(std::str::from_utf8(&bytes).unwrap());

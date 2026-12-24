@@ -1,7 +1,9 @@
 /* The parent tree (M11, D46): a gesture on a form that works without it. Find filters the rows
    that the page drew, the "Chosen" line follows the ticked radio, the chosen row is scrolled into
    view when the panel opens, and Cancel puts back the radio, the Find text and the folds. The
-   markup is found by its `data-tree*` hooks only. */
+   markup is found by its `data-tree*` hooks only. The elements around a row are not its ancestors
+   in the tree (the markup stops nesting at a fixed depth), so the tree is followed by the
+   `data-tree-parent` of each row, never by the elements around it. */
 (() => {
   'use strict';
 
@@ -25,7 +27,12 @@
   const scopeOf = tree => tree.closest('form') || tree.parentElement;
   const rowsOf = tree => [...tree.querySelectorAll(rowSelector)];
   const radioOf = row => row.querySelector('input[type=radio]');
-  const parentRow = row => row.parentElement?.closest(rowSelector) || null;
+  const itemOf = row => row.getAttribute('data-tree-item');
+  const parentId = row => row.getAttribute('data-tree-parent');
+  const upFrom = (tree, row) => {
+    const id = parentId(row);
+    return id ? tree.querySelector(`li[data-tree-item="${CSS.escape(id)}"]`) : null;
+  };
 
   // The title of a row is the `title` attribute of its text; "Top level" has none.
   const titleOf = row => row.querySelector('[title]')?.getAttribute('title') ?? 'Top level';
@@ -34,23 +41,48 @@
     return letters.length > at ? letters.slice(0, at).join('') + '…' : text;
   };
 
-  // The path of the ticked row: each ancestor cut at 28 characters, the last segment whole, and
-  // no more than the last four segments ("…" first when ancestors are left out).
-  function chosenText(tree) {
-    const box = tree.querySelector('input[type=radio]:checked');
-    if (!box) return 'Nothing chosen';
-    if (box.value === '') return 'Top level';
-    const row = box.closest(rowSelector);
-    if (!row) return 'Nothing chosen';
+  // The path of a row: no more than the last four segments ("…" first when ancestors are left
+  // out, or when the row above is not among the rows that were drawn), the last one whole and
+  // each ancestor cut at 28 characters (`whole`: none cut, for the `title` of the line).
+  function pathOf(tree, row, whole) {
     const titles = [titleOf(row)];
-    for (let up = parentRow(row); up; up = parentRow(up)) titles.unshift(cut(titleOf(up), SEGMENT));
-    return (titles.length > PATH ? ['…', ...titles.slice(-PATH)] : titles).join(' › ');
+    let up = row;
+    let left = false;
+    while (titles.length < PATH && parentId(up)) {
+      up = upFrom(tree, up);
+      if (!up) { left = true; break; }
+      titles.unshift(whole ? titleOf(up) : cut(titleOf(up), SEGMENT));
+    }
+    if (up && titles.length === PATH && parentId(up)) left = true;
+    return (left ? ['…', ...titles] : titles).join(' › ');
   }
 
+  // Whether the line "Chosen" was hidden when the page was drawn: then the item is under the
+  // chosen parent now, and the line shows only once another row is ticked.
+  const same = new WeakMap();
+
   function showChosen(tree) {
-    const text = chosenText(tree);
+    const box = tree.querySelector('input[type=radio]:checked');
+    const row = box && box.value !== '' ? box.closest(rowSelector) : null;
+    let own = 'Nothing chosen';
+    let path = own;
+    let whole = own;
+    if (box && box.value === '') {
+      own = path = whole = 'Top level';
+    } else if (row) {
+      own = titleOf(row);
+      path = pathOf(tree, row, false);
+      whole = pathOf(tree, row, true);
+    }
     for (const line of scopeOf(tree)?.querySelectorAll('[data-tree-chosen]') || []) {
+      const title = line.getAttribute('data-tree-chosen') === 'title';
+      const text = title ? own : path;
       if (line.textContent !== text) line.textContent = text;
+      if (line.getAttribute('title') !== whole) line.setAttribute('title', whole);
+      const holder = title ? null : line.closest('p');
+      if (!holder) continue;
+      if (!same.has(holder)) same.set(holder, holder.hidden);
+      holder.hidden = same.get(holder) && !!box?.defaultChecked;
     }
   }
 
@@ -101,6 +133,8 @@
       return;
     }
     if (!before.has(tree)) before.set(tree, folds(tree));
+    const saved = before.get(tree);
+    const byId = new Map(rows.map(row => [itemOf(row), row]));
     const matches = new Set(choices.filter(row => titleOf(row).toLowerCase().includes(needle)));
     const holds = new Set();
     const shown = new Set();
@@ -108,16 +142,16 @@
       const top = radioOf(row)?.value === '';
       if (top || matches.has(row) || holds.has(row)) {
         shown.add(row);
-        const up = parentRow(row);
+        const up = byId.get(parentId(row) ?? '');
         if (up) holds.add(up);
       }
     }
+    // A branch is open when it holds a match now or was open before the search: the folds that
+    // an earlier, wider search opened close again.
     for (const row of rows) {
       row.hidden = !shown.has(row);
-      if (holds.has(row)) {
-        const fold = row.querySelector('details');
-        if (fold) fold.open = true;
-      }
+      const fold = row.querySelector('details');
+      if (fold) fold.open = holds.has(row) || saved.get(fold) === true;
     }
     for (const heading of tree.querySelectorAll('li:not([data-tree-item])')) {
       heading.hidden = ![...heading.querySelectorAll(rowSelector)].some(row => !row.hidden);
@@ -127,14 +161,22 @@
   }
 
   // The chosen row is brought into the box of the list, and the page around it stays where it is.
+  // The list starts at a row, so that none is cut in half at its top edge.
   function reveal(tree) {
     const box = tree.querySelector('input[type=radio]:checked');
     const row = box?.closest('label');
     if (!row || box.value === '') return;
     const area = tree.getBoundingClientRect();
     const at = row.getBoundingClientRect();
-    if (at.top >= area.top && at.bottom <= area.bottom) return;
-    tree.scrollTop += at.top - area.top - Math.max(0, (area.height - at.height) / 2);
+    const pad = parseFloat(getComputedStyle(tree).paddingTop) || 0;
+    if (at.top >= area.top + pad && at.bottom <= area.bottom) return;
+    const wanted = at.top - area.top - area.height / 3;
+    const starts = [...tree.querySelectorAll('input[type=radio]')]
+      .map(radio => radio.closest('label'))
+      .filter(label => label && label.offsetParent)
+      .map(label => label.getBoundingClientRect().top - area.top);
+    const first = starts.find(top => top >= wanted) ?? at.top - area.top;
+    tree.scrollTop += first - pad;
   }
 
   function open(pop) {

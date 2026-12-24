@@ -30,6 +30,11 @@ const PARENT_CUT: usize = 48;
 const DEEP: usize = 7;
 /// The deepest level that is indented further.
 const INDENT_LEVELS: usize = 6;
+/// The levels that open a list of their own. A row at this depth or deeper is a row of the list of
+/// the deepest level, in outline order, with its "in PARENT" line: a browser does not nest
+/// elements without limit (Chromium flattens the markup at 512 levels of elements, about 165
+/// levels of this tree), and a flattened label cannot be ticked.
+const NEST: usize = 32;
 
 /// Where the tree is drawn: it decides the sentences and which controls the caller adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,9 +133,9 @@ fn shown_title(entry: &Entry) -> &str {
     }
 }
 
-/// The path of an item as text: each ancestor cut at 28 characters, the last segment whole, and
-/// no more than the last four segments ("…" first when ancestors are left out).
-fn path_text(index: &Index, entry: &Entry) -> String {
+/// The path of an item as text: no more than the last four segments ("…" first when ancestors are
+/// left out), the last one whole and each ancestor cut at `segment` characters (`None`: whole).
+fn path_with(index: &Index, entry: &Entry, segment: Option<usize>) -> String {
     let ancestors = index.ancestors(&entry.id);
     let left_out = ancestors.len().saturating_sub(PATH_SEGMENTS - 1);
     let mut parts: Vec<String> = Vec::new();
@@ -142,10 +147,23 @@ fn path_text(index: &Index, entry: &Entry) -> String {
             .iter()
             .skip(left_out)
             .filter_map(|id| index.get(id))
-            .map(|ancestor| cut(shown_title(ancestor), SEGMENT_CUT)),
+            .map(|ancestor| match segment {
+                Some(at) => cut(shown_title(ancestor), at),
+                None => shown_title(ancestor).to_owned(),
+            }),
     );
     parts.push(shown_title(entry).to_owned());
     parts.join(" › ")
+}
+
+/// The path of an item as the line shows it: each ancestor cut at 28 characters.
+fn path_text(index: &Index, entry: &Entry) -> String {
+    path_with(index, entry, Some(SEGMENT_CUT))
+}
+
+/// The same path with every title whole: the `title` attribute of a line that the stylesheet cuts.
+fn path_title(index: &Index, entry: &Entry) -> String {
+    path_with(index, entry, None)
 }
 
 fn gone_text(raw: &str) -> String {
@@ -228,8 +246,13 @@ struct Selection {
 
 /// At most `MAX_ITEM_ROWS` rows: the paths of `forced` first, then tree order; with a query, the
 /// matching rows with their ancestors (and the paths of `forced`, so that a ticked radio is
-/// always there).
-fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
+/// always there). A path longer than the bound keeps `chosen` and the rows nearest to it.
+fn select(
+    cands: &[Cand<'_>],
+    forced: &[ItemId],
+    chosen: Option<ItemId>,
+    needle: &str,
+) -> Selection {
     let max = limits::MAX_ITEM_ROWS;
     let at: HashMap<ItemId, usize> = cands
         .iter()
@@ -253,15 +276,21 @@ fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
             forced_at.push(i);
         }
     }
-    forced_at.truncate(max);
+    let chosen_at = chosen.and_then(|id| at.get(&id).copied());
+    let mut over = forced_at.len().saturating_sub(max);
+    forced_at.retain(|i| {
+        let drop = over > 0 && Some(*i) != chosen_at;
+        over -= usize::from(drop);
+        !drop
+    });
     let mut keep = vec![false; cands.len()];
     let mut clipped = false;
     if needle.is_empty() {
         let reserved: HashSet<usize> = forced_at.iter().copied().collect();
         let mut free = max - reserved.len();
         for i in 0..cands.len() {
-            let eligible = parent_of(i).is_none_or(|p| keep[p]);
             let forced = reserved.contains(&i);
+            let eligible = forced || parent_of(i).is_none_or(|p| keep[p]);
             if eligible && (forced || free > 0) {
                 free -= usize::from(!forced);
                 keep[i] = true;
@@ -277,7 +306,8 @@ fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
         };
     }
     let mut kept = 0usize;
-    let mut take = |i: usize, keep: &mut [bool]| -> bool {
+    // `own`: a row of `forced` is kept by itself when its path no longer fits.
+    let mut take = |i: usize, keep: &mut [bool], own: bool| -> bool {
         let mut chain = Vec::new();
         let mut next = Some(i);
         while let Some(c) = next {
@@ -288,6 +318,11 @@ fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
             next = parent_of(c);
         }
         if kept + chain.len() > max {
+            if own && kept < max && !keep[i] {
+                keep[i] = true;
+                kept += 1;
+                return true;
+            }
             return false;
         }
         kept += chain.len();
@@ -297,7 +332,7 @@ fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
         true
     };
     for &i in &forced_at {
-        take(i, &mut keep);
+        take(i, &mut keep, true);
     }
     let mut matched = 0;
     let mut full = false;
@@ -306,7 +341,7 @@ fn select(cands: &[Cand<'_>], forced: &[ItemId], needle: &str) -> Selection {
             continue;
         }
         matched += 1;
-        if !full && !keep[i] && !take(i, &mut keep) {
+        if !full && !keep[i] && !take(i, &mut keep, false) {
             full = true;
             clipped = true;
         }
@@ -355,7 +390,11 @@ impl<'a> Model<'a> {
         if let Pick::Item(entry) = &pick {
             path(entry);
         }
-        let selection = select(&cands, &forced, &needle);
+        let chosen = match &pick {
+            Pick::Item(entry) => Some(entry.id),
+            _ => None,
+        };
+        let selection = select(&cands, &forced, chosen, &needle);
         let kept: Vec<usize> = (0..cands.len()).filter(|i| selection.keep[*i]).collect();
         let unfolded = if needle.is_empty() {
             match &pick {
@@ -385,21 +424,45 @@ impl<'a> Model<'a> {
         self.choosable == 0 && matches!(self.now, Now::Top)
     }
 
-    fn chosen_text(&self) -> String {
-        match &self.pick {
-            Pick::Top => "Top level".to_owned(),
-            Pick::Item(entry) => path_text(self.tree.index, entry),
-            Pick::Gone(raw) => gone_text(raw),
-            Pick::Nothing => "Nothing chosen".to_owned(),
+    /// Whether the chosen parent is the one the item has: the panel then shows "Now under" only.
+    fn chosen_is_now(&self) -> bool {
+        match (&self.pick, &self.now) {
+            (Pick::Top, Now::Top) => true,
+            (Pick::Item(chosen), Now::Item(now)) => chosen.id == now.id,
+            (Pick::Gone(raw), Now::Gone(id)) => *raw == id.to_string(),
+            _ => false,
         }
     }
 
-    fn now_text(&self) -> Option<String> {
+    /// The chosen parent as the "Chosen" line shows it and as its `title` attribute gives it.
+    fn chosen_path(&self) -> (String, String) {
+        match &self.pick {
+            Pick::Item(entry) => (
+                path_text(self.tree.index, entry),
+                path_title(self.tree.index, entry),
+            ),
+            other => {
+                let text = match other {
+                    Pick::Top => "Top level".to_owned(),
+                    Pick::Gone(raw) => gone_text(raw),
+                    _ => "Nothing chosen".to_owned(),
+                };
+                (text.clone(), text)
+            }
+        }
+    }
+
+    /// The parent the item has, as the "Now under" line shows it and as its `title` gives it.
+    fn now_path(&self) -> Option<(String, String)> {
+        let text = |text: String| Some((text.clone(), text));
         match &self.now {
             Now::Unknown => None,
-            Now::Top => Some("Top level".to_owned()),
-            Now::Item(entry) => Some(path_text(self.tree.index, entry)),
-            Now::Gone(id) => Some(gone_text(&id.to_string())),
+            Now::Top => text("Top level".to_owned()),
+            Now::Item(entry) => Some((
+                path_text(self.tree.index, entry),
+                path_title(self.tree.index, entry),
+            )),
+            Now::Gone(id) => text(gone_text(&id.to_string())),
         }
     }
 }
@@ -466,6 +529,18 @@ fn depth_class(depth: usize) -> String {
     format!("d{}", depth.min(INDENT_LEVELS))
 }
 
+/// The opening tag of a row. `parent` names the row above it in the tree, which `parents.js`
+/// follows to read a path: the elements around a row are not its ancestors in the tree once the
+/// rows of the deepest list stop nesting (`NEST`).
+fn row_open(class: &str, id: &ItemId, parent: Option<ItemId>) -> String {
+    match parent {
+        Some(parent) => {
+            format!("<li class=\"{class}\" data-tree-item=\"{id}\" data-tree-parent=\"{parent}\">")
+        }
+        None => format!("<li class=\"{class}\" data-tree-item=\"{id}\">"),
+    }
+}
+
 fn rows(model: &Model<'_>) -> Html {
     let tree = model.tree;
     let index = tree.index;
@@ -525,19 +600,22 @@ fn rows(model: &Model<'_>) -> Html {
         }
         let class = depth_class(cand.depth);
         let id = cand.entry.id;
+        let above = cand.entry.parent.filter(|_| cand.depth > 0);
+        let opening = row_open(&class, &id, above);
         if cand.this {
             let row = this_row(model, cand);
-            out.push_str(&html! { li class=(class) data-tree-item=(id) { (row) } }.into_string());
+            out.push_str(&format!("{opening}{}</li>", row.into_string()));
             continue;
         }
         let ticked = matches!(&model.pick, Pick::Item(entry) if entry.id == id);
         let now = matches!(&model.now, Now::Item(entry) if entry.id == id);
         let parent = cand.entry.parent.and_then(|p| index.get(&p));
         let label = item_label(model, cand, ticked, now, parent).into_string();
-        let branch = model
-            .kept
-            .get(n + 1)
-            .is_some_and(|next| model.cands[*next].depth > cand.depth);
+        let branch = cand.depth < NEST
+            && model
+                .kept
+                .get(n + 1)
+                .is_some_and(|next| model.cands[*next].depth > cand.depth);
         if branch {
             let count = model.below.get(&id).copied().unwrap_or(0);
             let fold = if model.unfolded.contains(&id) || querying {
@@ -550,13 +628,11 @@ fn rows(model: &Model<'_>) -> Html {
             }
             .into_string();
             out.push_str(&format!(
-                "<li class=\"{class}\" data-tree-item=\"{id}\"><details{fold}><summary>{label}{count}</summary><ul>"
+                "{opening}<details{fold}><summary>{label}{count}</summary><ul>"
             ));
             open.push(cand.depth);
         } else {
-            out.push_str(&format!(
-                "<li class=\"{class}\" data-tree-item=\"{id}\">{label}</li>"
-            ));
+            out.push_str(&format!("{opening}{label}</li>"));
         }
     }
     while open.pop().is_some() {
@@ -604,46 +680,82 @@ pub(super) fn can_move(tree: &ParentTree<'_>) -> bool {
     !matches!(model.pick, Pick::Nothing) && !model.nothing_to_choose()
 }
 
-/// The path of the chosen parent as text ("Top level", titles joined by " › ", or the
-/// unavailable parent).
-pub(super) fn chosen_text(tree: &ParentTree<'_>) -> String {
-    Model::new(tree).chosen_text()
+/// The parent that is chosen, as the value line of a field: its own title (the stylesheet keeps
+/// it to two lines), the path as its `title` attribute. `parents.js` keeps it up to date.
+pub(super) fn chosen_value(tree: &ParentTree<'_>) -> Html {
+    let model = Model::new(tree);
+    let (_, hover) = model.chosen_path();
+    let own = match &model.pick {
+        Pick::Item(entry) => shown_title(entry).to_owned(),
+        _ => hover.clone(),
+    };
+    html! { span.ptree-value data-tree-chosen="title" title=(hover) { (own) } }
+}
+
+/// A line "KEY PATH" of the panel. The path is one line that the stylesheet cuts at its front,
+/// so that the end of the path stays in view; the whole path is the `title`. `chosen` is the line
+/// that `parents.js` rewrites (`hidden`: the item is under that parent now).
+fn state_line(key: &str, text: &str, title: &str, chosen: Option<bool>) -> Html {
+    html! {
+        p.ptree-state hidden[chosen == Some(true)] {
+            span.ptree-key { (key) } " "
+            span.ptree-path { bdi data-tree-chosen[chosen.is_some()] title=(title) { (text) } }
+        }
+    }
 }
 
 /// The tree with its Find field, its two lines "Now under" and "Chosen", the count and the
 /// sentences of the states, to be put inside the caller's form (the radios are its fields).
 pub fn parent_tree(tree: &ParentTree<'_>) -> Html {
+    draw(tree, None)
+}
+
+/// The wider view's tree: the panel beside the list also holds `subject` (above the Find field)
+/// and `buttons` (below the lines), so that one box stays in view while the list scrolls.
+pub(super) fn wide_tree(tree: &ParentTree<'_>, subject: Html, buttons: Html) -> Html {
+    draw(tree, Some((subject, buttons)))
+}
+
+fn draw(tree: &ParentTree<'_>, panel: Option<(Html, Html)>) -> Html {
     let model = Model::new(tree);
     let wide = tree.place == Place::Wide;
-    let chosen = model.chosen_text();
+    let (chosen, chosen_title) = model.chosen_path();
     let now = (tree.place != Place::New)
-        .then(|| model.now_text())
+        .then(|| model.now_path())
         .flatten();
     let count = format!("{} of {}", model.matched, model.choosable);
+    let head = html! {
+        div.ptree-find {
+            @if wide {
+                input.ptree-q type="search" name="q" form=(FIND_FORM) data-tree-search
+                    value=(tree.query) autocomplete="off" aria-label="Find a parent" placeholder="Find a parent…";
+                button.secondary form=(FIND_FORM) { "Find" }
+            } @else {
+                input.ptree-q type="search" data-tree-search hidden autocomplete="off"
+                    aria-label="Find a parent" placeholder="Find a parent…";
+            }
+            p.ptree-count data-tree-count aria-live="polite" hidden[!wide] { (count) }
+        }
+        @if let Some((text, title)) = &now { (state_line("Now under", text, title, None)) }
+        (state_line("Chosen", &chosen, &chosen_title, Some(now.is_some() && model.chosen_is_now())))
+    };
+    let list = html! {
+        div.ptree-list data-tree=(tree.name) { (rows(&model)) }
+        @if model.choosable == 0 && tree.exclude.is_some() {
+            p.ptree-empty role="status" { "There is no other item to move this under" }
+        } @else if !model.needle.is_empty() && model.matched == 0 {
+            p.ptree-empty role="status" { "No item has that in its title" }
+        }
+        @if let Some(more) = omitted(&model) { (more) }
+    };
     html! {
         div.ptree.ptree-wide[wide] {
-            div.ptree-find {
-                @if wide {
-                    input.ptree-q type="search" name="q" form=(FIND_FORM) data-tree-search
-                        value=(tree.query) autocomplete="off" aria-label="Find a parent" placeholder="Find a parent…";
-                    button.secondary form=(FIND_FORM) { "Find" }
-                } @else {
-                    input.ptree-q type="search" data-tree-search hidden autocomplete="off"
-                        aria-label="Find a parent" placeholder="Find a parent…";
-                }
-                p.ptree-count data-tree-count aria-live="polite" hidden[!wide] { (count) }
+            @if let Some((subject, buttons)) = panel {
+                div.ptree-panel { (subject) (head) (buttons) }
+            } @else {
+                (head)
             }
-            @if let Some(now) = now {
-                p.ptree-state { span.ptree-key { "Now under" } " " span.ptree-path { (now) } }
-            }
-            p.ptree-state { span.ptree-key { "Chosen" } " " span.ptree-path data-tree-chosen { (chosen) } }
-            div.ptree-list data-tree=(tree.name) { (rows(&model)) }
-            @if model.choosable == 0 && tree.exclude.is_some() {
-                p.ptree-empty role="status" { "There is no other item to move this under" }
-            } @else if !model.needle.is_empty() && model.matched == 0 {
-                p.ptree-empty role="status" { "No item has that in its title" }
-            }
-            @if let Some(more) = omitted(&model) { (more) }
+            (list)
         }
     }
 }
@@ -682,16 +794,17 @@ pub async fn move_page(
             } else {
                 &item.title
             };
+            let subject =
+                html! { p.ptree-subject { "Moving " a href={"/items/" (id)} { (title) } } };
+            let buttons = layout::button_row(vec![
+                html! { button name="action" value="to" disabled[!can_move(&tree)] { "Move" } },
+                html! { a.btn.secondary href={"/items/" (id)} { "Back to item" } },
+            ]);
             let content = html! {
-                p.ptree-subject { "Moving " a href={"/items/" (id)} { (title) } }
                 form id=(FIND_FORM) method="get" action={"/items/" (id) "/move"} {}
                 form.ptree-form method="post" action={"/items/" (id) "/move"} {
                     (layout::version_fields(&user, hash))
-                    (parent_tree(&tree))
-                    (layout::button_row(vec![
-                        html! { button name="action" value="to" disabled[!can_move(&tree)] { "Move" } },
-                        html! { a.btn.secondary href={"/items/" (id)} { "Back to item" } },
-                    ]))
+                    (wide_tree(&tree, subject, buttons))
                 }
             };
             Ok(page(

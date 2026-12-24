@@ -7,7 +7,7 @@ use super::item::{
 use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
 use crate::pages::layout::{self, PageError, escape_nuls, lf};
-use crate::pages::parent_tree::{ParentTree, Place, chosen_text, parent_tree};
+use crate::pages::parent_tree::{ParentTree, Place, chosen_value, parent_tree};
 use crate::render::{RenderCtx, render_markdown};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -308,7 +308,7 @@ fn details(
         }
         (layout::side_row(
             "Parent",
-            html! { span data-tree-chosen { (chosen_text(&tree)) } },
+            chosen_value(&tree),
             Some(layout::pop(
                 html! { "Choose…" },
                 html! {

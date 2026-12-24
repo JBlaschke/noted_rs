@@ -7140,7 +7140,16 @@ the wireframes).**
   holds a match. Rows: the title (two lines at most, cut with "…", the whole title as its
   `title` attribute), a mark for a todo, the number of items below a closed branch, the word
   "now" on the current parent, and from depth seven (a root is at depth 0) a second line "in
-  PARENT" (the parent's title, one line, cut). The item itself is a dimmed row "this item" with no radio, and the line
+  PARENT" (the parent's title, one line, cut). **The markup stops nesting at 32 levels**
+  (`NEST` in `parent_tree.rs`): a row at depth 32 or deeper is a row of the list of the deepest
+  branch, in outline order, with its "in PARENT" line, so that every row at any stored depth is
+  a real `label` with its radio (a browser's parser flattens markup nested past 512 elements,
+  about 165 levels of this tree, and a flattened label cannot be ticked); every row below the
+  top carries the id of the row above it as `data-tree-parent`, which the script follows, never
+  the elements around a row. The server walks the tree with an explicit stack and one pass over
+  the outline, so a chain of any length (tested at 5,000) is drawn without recursion; when the
+  path to the chosen row is longer than `MAX_ITEM_ROWS` the rows nearest to the chosen row are
+  kept, and the chosen row itself always is. The item itself is a dimmed row "this item" with no radio, and the line
   "and N below it" in place of its subtree. An item that is lost (its parent is gone, or it is in a parent cycle: `Index::lost`) is drawn after the roots under a dim row "Lost and found" (a heading: no radio, no triangle) with its subtree, at the depth of a root, and **can be chosen as a parent like any other row** (its row has a radio that can be ticked, as `parent_entries` listed it; `ops::move_item` still refuses a parent whose own chain ends in a gone parent or runs in a cycle (`check_parent`: `NotFound` or `Cycle`), so a Move to a lost item is a 422 that keeps the row ticked and writes nothing, as before) and as the Items view draws it (§10.2 "Items": after the others under "Lost and found"); the TUI outline gets the same rows from `Index::items` (`ItemRow::lost`). At most `MAX_ITEM_ROWS` rows are
   drawn (the path to the current parent first, then tree order); when rows are left out the
   panel says, by page, because Find searches only the rows that were drawn and only the item
@@ -7158,7 +7167,10 @@ the wireframes).**
   branches with a match open; `data-tree-count` reads "n of N"; `data-tree-chosen` is rewritten
   with the path of the ticked radio (each ancestor cut at 28 characters, the last segment
   whole, and no more than the last four segments, with "…" in front when ancestors are left
-  out: the server draws "Now under" and "Chosen" the same way); the chosen row is scrolled into view when the panel opens; Esc in the field clears it
+  out or the row above is not among the rows that were drawn: the server draws "Now under" and
+  "Chosen" the same way); a search closes again the branches that an earlier, wider search
+  opened and that no longer hold a match, and keeps the ones that were open before it began;
+  the chosen row is scrolled into view when the panel opens; Esc in the field clears it
   and does nothing else. [Cancel] restores only what the pop-over changed: the checked radio,
   the Find text and the folds; Esc and a click outside only close. **Without a script:** the
   native triangles, radios and Move work, and the wider view's `?q=` searches. **A stale save
@@ -7776,7 +7788,8 @@ form post without JavaScript.
   | `data-tree-item` | a row (`li`) of the tree; the item's id as value, `""` for "Top level" | `parents.js` |
   | `data-tree-search` | the Find field; `hidden` until the script runs | `parents.js` |
   | `data-tree-count` | the "n of N" text, `aria-live="polite"` | `parents.js` |
-  | `data-tree-chosen` | the "Chosen" line that the script rewrites | `parents.js` |
+  | `data-tree-chosen` | the "Chosen" path that the script rewrites (its text, and its `title` with the whole path); with the value `title` (R154, the editor's Parent value) the title of the ticked row only | `parents.js` |
+  | `data-tree-parent` | a row (`li`) below the top of the tree; the id of the row above it as value (R154-1: the markup stops nesting at 32 levels, so the elements around a row are not its ancestors) | `parents.js` |
   | `data-origin` | the line "Started from …" (or "These stages belong to this todo.") of the stage page | tests |
   | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`, `dag.js` line 363 to 368) and reads nothing of it | tests |
   | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
