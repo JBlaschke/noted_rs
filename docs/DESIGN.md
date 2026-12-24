@@ -4718,8 +4718,8 @@ noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
   `ops::edit_stages` call (`Add`, `Rename`, `Move`, `Remove`), so each step is valid by itself
   and a stale hash exits 1 with the op's message and writes nothing; `STAGE` is a stage id, a
   1-based number or a unique name prefix, as for `todo set`; `TO` is a 1-based place; `add`
-  prints `added STAGEID: NAME` and `rm` of the only stage exits 1 ("a todo keeps at least one
-  stage"). `ops::replace_stages` has no command: it is the browser's one-write save of a
+  prints `added STAGEID: NAME` and `rm` of the only stage exits 1 with the op's sentence ("a todo
+  needs at least one stage", `OpError::LastStage`). `ops::replace_stages` has no command: it is the browser's one-write save of a
   draft, and the CLI's steps are single. `todo needs` and `todo note` are the v1.2 commands
   that set needs and a note.
 * `repo` reads the item's hash first (the help of `ADDRESS` says "do not put a password or a token in the address", D49), calls `ops::add_repository` and prints
