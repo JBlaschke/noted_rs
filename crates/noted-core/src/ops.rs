@@ -1265,8 +1265,9 @@ pub struct ResourcePatch {
 
 /// Changes a link's address and the title of a resource in one write that checks `expect`.
 /// A new address is rewritten as `add_resource` does, and drops the archived copy (`archive`,
-/// `archived_at`; the blob stays) when it differs from the stored one afterwards. `Ok(None)`:
-/// the patch changes nothing and nothing is written.
+/// `archived_at`; the blob stays) when it differs from the stored one afterwards, the stored
+/// one taken in the rule's form too: a readable address that only needs rewriting is rewritten
+/// and keeps its copy. `Ok(None)`: the patch changes nothing and nothing is written.
 pub fn edit_resource(
     store: &Store,
     id: &ItemId,
@@ -1326,9 +1327,13 @@ fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Res
     if let Some(url) = patch.url.as_deref().map(crate::item::address_as_pasted)
         && r.url != url
     {
+        // A stored address that is readable but not in the rule's form (it came by sync or a
+        // hand edit) and means the same address is written in the rule's form; its copy stays.
+        if crate::item::address_as_pasted(&r.url) != url {
+            r.archive = None;
+            r.archived_at = None;
+        }
         r.url = url;
-        r.archive = None;
-        r.archived_at = None;
         changed = true;
     }
     Ok(changed)

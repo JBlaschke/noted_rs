@@ -992,3 +992,94 @@ fn edit_resource_refuses_what_the_rewrite_cannot_repair_with_a_stale_hash_first(
     );
     assert_eq!(invalid_keys(error), ["resources[0].url"]);
 }
+
+// R151-6: a stored address that is readable but not in the rule's form (it can arrive by sync or
+// a hand edit) keeps its archived copy when an edit does not change the address in meaning.
+fn with_stored_address(address: &str) -> (TempDir, Store) {
+    let (dir, s) = fixture("store-basic");
+    let file = dir.path().join(format!("items/{LOVELACE}.md"));
+    let text = fs::read_to_string(&file).unwrap();
+    let old = "url = \"https://slurm.schedmd.com/sacctmgr.html\"";
+    assert!(text.contains(old));
+    fs::write(&file, text.replace(old, &format!("url = \"{address}\""))).unwrap();
+    drop(s);
+    let s = Store::open(dir.path()).unwrap();
+    (dir, s)
+}
+
+#[test]
+fn an_edit_that_changes_no_address_in_meaning_rewrites_it_and_keeps_the_archive() {
+    const SPACED: &str = "https://slurm.schedmd.com/a b.html";
+    const RULE: &str = "https://slurm.schedmd.com/a%20b.html";
+    let lovelace = id(LOVELACE);
+    let path = format!("items/{LOVELACE}.md");
+    let archived = |s: &Store| {
+        ops::load_item(s, &lovelace)
+            .unwrap()
+            .0
+            .resource(ARCHIVED)
+            .unwrap()
+            .clone()
+    };
+
+    // The form of the Edit pop-over posts the stored text with the new title.
+    let (_dir, s) = with_stored_address(SPACED);
+    let held = archived(&s);
+    assert_eq!(held.url, SPACED);
+    let before = files(s.dir());
+    let expect = seen(&s, &lovelace);
+    let p = patch(Some(SPACED), Some(Some("renamed")));
+    let change = ops::edit_resource(&s, &lovelace, ARCHIVED, p, expect, ACTOR).unwrap();
+    assert!(change.is_some());
+    assert_eq!(changed(&before, &files(s.dir())), [path.clone()]);
+    let now = archived(&s);
+    assert_eq!(now.url, RULE);
+    assert_eq!(now.title.as_deref(), Some("renamed"));
+    assert_eq!(
+        (&now.archive, &now.archived_at),
+        (&held.archive, &held.archived_at)
+    );
+    assert!(now.archive.is_some());
+
+    // The address alone, typed in the rule's form: written, copy kept.
+    let (_dir, s) = with_stored_address(SPACED);
+    let before = files(s.dir());
+    let expect = seen(&s, &lovelace);
+    let p = patch(Some(RULE), None);
+    assert!(
+        ops::edit_resource(&s, &lovelace, ARCHIVED, p, expect, ACTOR)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(changed(&before, &files(s.dir())), [path.clone()]);
+    let now = archived(&s);
+    assert_eq!((now.url.as_str(), now.archive.is_some()), (RULE, true));
+
+    // Another address in meaning drops the copy, as before; the blob stays.
+    let (_dir, s) = with_stored_address(SPACED);
+    let before = files(s.dir());
+    let expect = seen(&s, &lovelace);
+    let p = patch(Some("https://slurm.schedmd.com/other.html"), None);
+    assert!(
+        ops::edit_resource(&s, &lovelace, ARCHIVED, p, expect, ACTOR)
+            .unwrap()
+            .is_some()
+    );
+    let now = archived(&s);
+    assert_eq!(now.url, "https://slurm.schedmd.com/other.html");
+    assert_eq!((now.archive, now.archived_at), (None, None));
+    assert_eq!(
+        changed(&before, &files(s.dir())),
+        [path.clone()],
+        "the blob stays"
+    );
+
+    // A save that sends no address still refuses the item while it holds an address that
+    // the writer refuses, as before.
+    let (_dir, s) = with_stored_address(SPACED);
+    let before = files(s.dir());
+    let expect = seen(&s, &lovelace);
+    let p = patch(None, Some(Some("renamed")));
+    assert!(ops::edit_resource(&s, &lovelace, ARCHIVED, p, expect, ACTOR).is_err());
+    assert_eq!(files(s.dir()), before);
+}
