@@ -783,7 +783,7 @@ async fn without_a_script_each_action_posts_the_form_and_the_page_is_drawn_again
             ["s30002", "s30001", "s30003"]
         );
         assert!(moved.select("main form[data-draft][data-unsaved]").exists());
-        assert_eq!(values_of(&moved, "hash"), [version.clone()]);
+        assert_eq!(values_of(&moved, "hash"), std::slice::from_ref(&version));
         assert_eq!(values_of(&moved, "was"), ["s30001", "s30002", "s30003"]);
         // The needs stayed on their stages.
         assert!(values_of(&moved, "need").contains(&"s30002:s30001".to_owned()));
