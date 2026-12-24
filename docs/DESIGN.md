@@ -2947,25 +2947,52 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
 ```
 
 * **`replace_stages`** (D47) is one item write through the shared write path. In this order:
-  `expect` is checked as for every item write; the item must be a todo (`NotATodo`); an empty
-  list is `LastStage`; a `key` that is empty or repeated, an `id` that the item lacks
-  (`UnknownStage`) or that two drafts name, and a need that names no draft are `Invalid` with the
-  key `todo.stages[n].…` (n is the row of the draft); a name is trimmed and checked by
-  `Item::validate` in the shared write path, which refuses it when it is empty, has a line
-  break or is over `MAX_STAGE_NAME_CHARS` (key `todo.stages[n].name`; `edit_stages` has no
-  check of its own either). The new list is the drafts in their order: a stage with an `id`
-  keeps its `status` and `note` and takes the draft's `name` and `needs` (mapped from keys to
+  `expect` is checked as for every item write; the item must be a todo (`NotATodo`); then the
+  draft is checked. **The refusals of a draft, in the order they are made** (the first problem
+  only is reported, and nothing is written; `n` is the row of the draft, because a new stage has
+  no id to name):
+
+  1. an empty list: `LastStage`, no key;
+  2. a `key` that is empty or used twice: `Invalid`, key `todo.stages[n].key`;
+  3. an `id` that the item lacks: `UnknownStage`, no key (it carries the id);
+  4. an `id` that two drafts name: `Invalid`, key `todo.stages[n].id` (`Item::validate` would
+     refuse it with the same key; the draft check makes the sentence);
+  5. row by row, `Invalid` with the key `todo.stages[n].needs` for a need that names no draft,
+     for a need on the stage's own key, and for more than `MAX_STAGE_NEEDS` distinct needs; the
+     last two are `graph::check_change`'s refusals (§5.2) made by row before any id exists, and
+     they keep its rule that stored damage is not a refusal (§4.3 "The lock"): a kept stage that
+     already needs itself, or already has more needs than the limit, is not refused for that
+     unless the draft adds to them (a draft that has more distinct needs than the stage had);
+  6. a name is trimmed and checked by `Item::validate` in the shared write path, which refuses
+     it when it is empty, has a line break or is over `MAX_STAGE_NAME_CHARS` (key
+     `todo.stages[n].name`; `edit_stages` has no check of its own either);
+  7. a cycle: `OpError::StageCycle`, from `check_stages` below.
+
+  The result then goes through `check_stages` and so `graph::check_change(Some(old), new)`
+  (§5.2), as `edit_stages` does. The draft checks of row 5 make the same refusals first and by
+  row, so a draft reaches `check_stages` only for a cycle; the key `todo.stages[ID].needs` that
+  `check_stages` gives an unknown need or too many needs is the one of `edit_stages`, which has
+  no rows. No status changes, so nothing is `Waiting`. The new list is the drafts in their order: a stage with an `id`
+  keeps its `status` and `note` (and the keys of its table that this version does not know)
+  and takes the draft's `name` and `needs` (mapped from keys to
   ids, then sorted and deduplicated as `Item::normalize` does), and its `updated` is set to now
   only when its name or needs changed, as `Rename` and `SetNeeds` set it; a stage with no `id`
-  is `not_started`, with no note, a fresh id and `updated` now, as `Add` makes it. The list
-  goes through `check_stages` and so `graph::check_change(Some(old),
-  new)` (§5.2): a need on itself or on an unknown stage, more than `MAX_STAGE_NEEDS` needs and
-  a cycle are refused exactly as `edit_stages` refuses them (`check_stages` maps an unknown need
-  and too many needs to `Invalid`, key `todo.stages[ID].needs`, and a cycle to
-  `OpError::StageCycle`); no status changes, so nothing is `Waiting`. A stage that is
-  removed takes its status and note with it, and every need that named it is dropped by the
-  shared write path (`clear_removed_stage_needs`). `todo.workflow` is not touched, `todo.state`
-  is derived as always, and `Ok(None)` is returned when the new item has the stored bytes.
+  is `not_started`, with no note, a fresh id and `updated` now, as `Add` makes it. "Changed"
+  is decided on the normal form of what is stored: the stored needs sorted, without repeats and
+  without the stages that the draft removes (the shared write path drops those), and the stored
+  name trimmed. So a draft that removes a stage that others need does not move the `updated` of
+  those others when nothing else of them changed, and the item is the one the same steps of
+  `edit_stages` write. A stage that is removed takes its status and note with it, and every
+  need that named it is dropped by the shared write path (`clear_removed_stage_needs`).
+  `todo.workflow` is not touched and `todo.state` is derived as always.
+  **`Ok(None)`** is returned when the draft, in that normal form (names trimmed, needs sorted
+  and without repeats, removed ids dropped), equals the stored list in the same normal form;
+  nothing is written then, also when the stored bytes are not in normal form (hand-edited
+  needs out of order or given twice, a padded name). Any other draft writes the whole list in
+  normal form, which drops a stored need that names no stage and trims a stored name, as every
+  write does (§4.3 allows it). With `Expect::Any`, a draft that became equal to the stored list
+  between the op's two reads of the item is written as a save that changes nothing in meaning;
+  every front end passes the hash it showed, so none sees this.
   **Events** are those of every stage op, because `replace_stages` goes through `change()` as
   `edit_stages` does: no `stage` event (no status changes, §4.4); one `state` event (`from`, `to`)
   when the derived state of the todo changes (a draft that removes the last unfinished stage

@@ -358,7 +358,7 @@ shown with those changes; check it and save again". Stages in the item now but n
 are put back into the draft as cards marked "added elsewhere", so saving cannot drop what the author never
 saw; stages in `was` but no longer in the item (removed elsewhere) are left out of the draft and named in the
 sentence. 422: the op's refusals in plain sentences ("a stage cannot need itself or a stage that needs it:
-Fix, Review", "a todo keeps at least one stage", "a stage name is empty") with the draft kept. Nothing is written.
+Fix, Review", "a todo needs at least one stage", "a stage name is empty") with the draft kept. Nothing is written.
 
 **No script.** The page is one form like the workflow editor without a script: the actions (add, up, down,
 remove, needs) post the form and the server draws it again with what was typed; Save is the last button.
