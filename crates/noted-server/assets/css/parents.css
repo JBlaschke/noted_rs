@@ -1,17 +1,24 @@
 /* The parent tree (M11, D46): the Move pop-over, the Parent field of the editor and of the new-item
-   page, and the wider view. The indent of a row comes from its depth class and stops after six
-   levels; no rule here is a pixel width of a panel. */
-.ptree { display: grid; gap: var(--s2); min-width: 0; max-width: 100%; }
+   page, and the wider view. A row is one line (the title is cut with "…" in the three small places);
+   the highlight of a ticked or hovered row covers the whole row, from the left edge of the list
+   to the right; the indent of a row comes from its depth class and stops after six levels. */
+.ptree { --row-h: max(1.6rem, var(--target)); --fold-w: 1.25rem; display: grid; gap: var(--s2); min-width: 0;
+  max-width: 100%; }
 .ptree [hidden], .ptree li[hidden], .ptree-form [data-cancel][hidden] { display: none; }
 .ptree p { margin: 0; }
+.ptree-body { display: grid; gap: var(--s2); min-width: 0; }
 .ptree-find { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
 .ptree-q { flex: 1 1 10rem; min-width: 0; width: auto; }
 .ptree-find .ptree-count { flex: none; color: var(--muted); font-size: .8rem; }
-.ptree-state { display: grid; gap: 0; font-size: .9rem; overflow-wrap: anywhere; }
-.ptree-key { color: var(--muted); font-size: .8rem; font-weight: 550; }
-.ptree-path { color: var(--fg); }
-.ptree-list { position: relative; max-height: 18rem; overflow: auto; overscroll-behavior: contain;
-  padding-block: var(--s1); border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+/* "Now under" and "Chosen" are one line each, cut at the front so that the end of the path stays
+   in view; the whole path is the `title` of the text. */
+.ptree-state { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; font-size: .9rem; }
+.ptree-key { flex: 0 0 4.6rem; color: var(--muted); font-size: .8rem; font-weight: 550; }
+.ptree-path { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--fg); direction: rtl;
+  text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.ptree-list { position: relative; max-height: min(20rem, 40vh); overflow: auto; overscroll-behavior: contain;
+  scroll-padding-block: var(--s1); padding-block: var(--s1); border: 1px solid var(--line);
+  border-radius: 6px; background: var(--card); }
 /* `.item-content` rules of the item page are more specific than one class, so these name `.ptree` twice. */
 .ptree.ptree .ptree-list ul { list-style: none; margin: 0; padding: 0; }
 .ptree.ptree .ptree-list li { margin: 0; padding: 0; border-top: 0; }
@@ -19,53 +26,73 @@
 .ptree li.d0 { --level: 0; } .ptree li.d1 { --level: 1; } .ptree li.d2 { --level: 2; }
 .ptree li.d3 { --level: 3; } .ptree li.d4 { --level: 4; } .ptree li.d5 { --level: 5; }
 .ptree li.d6 { --level: 6; }
+/* The fold triangle is part of the first line of its row, centred with the radio; a leaf keeps the
+   same indent, so the titles of one level line up. */
 .ptree-list details > summary { display: flex; align-items: flex-start; list-style: none; cursor: pointer;
   padding-inline-start: calc(var(--level) * 14px); }
 .ptree-list details > summary::-webkit-details-marker { display: none; }
-.ptree-list details > summary::before { content: "▸"; flex: none; width: 1.25rem; min-height: var(--target);
-  display: inline-flex; align-items: center; justify-content: center; color: var(--muted); font-size: .8rem; }
-.ptree-list details[open] > summary::before { content: "▾"; }
+.ptree-list details > summary::before { content: "▸"; flex: none; box-sizing: border-box; width: var(--fold-w);
+  height: var(--row-h); display: inline-flex; align-items: center; justify-content: center; color: var(--muted);
+  font-size: 1rem; line-height: 1; }
+.ptree-list details[open] > summary::before { transform: rotate(90deg); }
 .ptree-list details > summary > .ptree-row { flex: 1 1 auto; min-width: 0; padding-inline-start: 0; }
-.ptree-below { flex: none; align-self: center; margin-inline: var(--s1) var(--s2); color: var(--muted);
-  font-size: .75rem; white-space: nowrap; }
+.ptree-below { flex: none; display: inline-flex; align-items: center; height: var(--row-h);
+  margin-inline: var(--s1) var(--s2); color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .ptree-list details[open] > summary > .ptree-below { display: none; }
 .ptree-row { display: flex; align-items: flex-start; gap: var(--s2); box-sizing: border-box; min-width: 0;
-  padding-block: 3px; padding-inline-end: var(--s2); color: var(--fg); font-size: .95rem; font-weight: 400;
-  cursor: pointer; border-radius: 4px; }
-.ptree-list li > .ptree-row { padding-inline-start: calc(var(--level) * 14px + 1.25rem); }
+  padding-block: 0; padding-inline-end: var(--s2); color: var(--fg); font-size: .95rem; font-weight: 400;
+  cursor: pointer; }
+.ptree-list li > .ptree-row { padding-inline-start: calc(var(--level) * 14px + var(--fold-w)); }
 .ptree-list li.d0 > details > summary { padding-inline-start: 0; }
-.ptree-row:hover { background: var(--hover); }
-.ptree-row:has(input:checked) { background: var(--selected); }
-.ptree-row > input { flex: none; margin: .3rem 0 0; }
-.ptree-text { display: grid; min-width: 0; flex: 1 1 auto; }
-.ptree-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s1); min-width: 0; }
-.ptree-name { display: flex; align-items: baseline; gap: var(--s1); min-width: 0; }
+/* The row is the `summary` of a branch and the label of a leaf: hover, tick and focus colour all of it. */
+.ptree-list summary:hover, .ptree-list li > .ptree-row:hover { background: var(--hover); }
+.ptree-list summary:has(input:checked), .ptree-list li > .ptree-row:has(input:checked) { background: var(--selected); }
+.ptree-list summary:focus-visible { outline: none; }
+.ptree-list summary:focus-visible, .ptree-list summary:has(input:focus-visible),
+.ptree-list li > .ptree-row:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--accent); }
+.ptree-row > input { flex: none; width: 1rem; height: 1rem; margin: calc((var(--row-h) - 1rem) / 2) 0 0; }
+.ptree-row > input:focus-visible { outline: none; }
+.ptree-text { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1 1 auto; }
+.ptree-line { display: flex; align-items: center; gap: 0 var(--s2); min-width: 0; min-height: var(--row-h); }
+.ptree-name { display: flex; align-items: baseline; gap: var(--s1); min-width: 0; flex: 1 1 auto; }
 .ptree-name > .kind { flex: none; font-size: .85rem; }
-.ptree-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.ptree-now, .ptree-note { flex: none; padding: 0 .4rem; border: 1px solid currentcolor; border-radius: 999px;
-  font-size: .7rem; line-height: 1.4; }
+.ptree-title { min-width: 0; overflow: hidden; overflow-wrap: anywhere; text-overflow: ellipsis; white-space: nowrap; }
+.ptree-wide .ptree-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  line-clamp: 2; white-space: normal; }
+.ptree-now, .ptree-note { flex: none; margin-inline-start: auto; padding: 0 .4rem; border: 1px solid currentcolor;
+  border-radius: 999px; font-size: .7rem; line-height: 1.4; white-space: nowrap; }
 .ptree-now { color: var(--accent); }
 .ptree-note { color: var(--muted); }
-.ptree-in { min-width: 0; overflow: hidden; color: var(--muted); font-size: .78rem; text-overflow: ellipsis;
-  white-space: nowrap; }
+.ptree-in { min-width: 0; overflow: hidden; margin-top: -.15rem; padding-bottom: .2rem; color: var(--muted);
+  font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
 .ptree-this { color: var(--muted); cursor: default; }
 .ptree-this .ptree-title { font-style: italic; }
-.ptree-this:hover { background: none; }
-.ptree-list li > .ptree-this { padding-inline-start: calc(var(--level) * 14px + 1.25rem + 1.25rem); }
+.ptree-list .ptree-this:hover { background: none; }
+.ptree-list li > .ptree-this { padding-inline-start: calc(var(--level) * 14px + var(--fold-w) + 1.5rem); }
 .ptree-gone .ptree-title { font-style: italic; }
 .ptree-lost { --level: 0; }
 .ptree-heading { padding: var(--s2) .35rem var(--s1); border-top: 1px solid var(--line); margin-top: var(--s1);
   color: var(--muted); font-size: .78rem; font-weight: 600; letter-spacing: .02em; }
 .ptree-empty, .ptree-more, .ptree-wider, .ptree-list ~ p[role=status] { color: var(--muted); font-size: .85rem; }
+/* The Parent field of the editor and of the new-item page: the parent's own title on at most two lines. */
+.ptree-value { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; }
 .ptree-wide .ptree-list { max-height: none; overflow: visible; }
 .ptree-wide { max-width: 52rem; }
 .ptree-form { display: grid; gap: var(--s3); max-width: 52rem; margin: 0; }
 .ptree-form .button-row { margin-block: 0; }
 .ptree-subject { margin: 0 0 var(--s3); overflow-wrap: anywhere; }
 .ptree:not(.ptree-wide) { max-width: 360px; }
+/* The wider view's panel (the subject, Find, the two lines and the buttons) is part of the flow on one
+   column: its parts are items of the page's grid, and the buttons come after the list. */
+.ptree-panel { display: contents; }
+.ptree-wide > .ptree-body { order: 1; }
+.ptree-panel > .button-row { order: 2; }
 /* On a phone the open panel gets the whole row, as it does from 900 px, so it does not squeeze the value. */
 .side-edit:has(> .pop[open] .ptree) { grid-column: 1 / -1; }
+@media (pointer: coarse) {
+  .ptree { --fold-w: 44px; }
+}
 /* desktop */
 @media (min-width: 900px) {
   /* In the editor's Details column the open pop-over's summary rides on the value line, as it does in the
@@ -75,7 +102,37 @@
   .editor-details .side-edit:has(> .pop[open]) > .pop > summary { inset-block-start: calc(.86rem * 1.5); }
   .editor-details .side-row:has(> .side-edit > .pop[open]) > .side-value { min-height: var(--control-h);
     padding-inline-end: 6rem; overflow-wrap: anywhere; }
+  /* The wider view is two columns: the tree on the left, the panel on the right, which stays in view
+     while the tree scrolls. */
+  .ptree-form { max-width: none; }
+  .ptree-wide { max-width: none; grid-template-columns: minmax(0, 64rem) minmax(15rem, 22rem); align-items: start;
+    column-gap: var(--s5); }
+  .ptree-wide > .ptree-body { grid-column: 1; grid-row: 1; }
+  .ptree-panel { display: grid; gap: var(--s2); grid-column: 2; grid-row: 1; position: sticky;
+    inset-block-start: calc(var(--header-h) + var(--s4)); padding: var(--s3); border: 1px solid var(--line);
+    border-radius: var(--radius); background: var(--card); }
 }
 @media (min-width: 1280px) {
-  .ptree-list { max-height: 22rem; }
+  .ptree-list { max-height: min(22rem, 40vh); }
+  /* The item page's open Move panel is wider than the side column and lies over the main column: it is
+     fixed to the page, under the pencil that opened it and at the right edge of the column, so that
+     nothing of the main column moves (the column's own `overflow: auto` would cut anything in the
+     flow). Where the box would not fit under the pencil it takes the top of the window, under the
+     header. A browser that does not know anchor positioning keeps the panel in
+     the column. */
+  @supports (anchor-name: --a) and (top: anchor(--a bottom)) {
+    [data-side] { anchor-name: --ptree-side; }
+    [data-side] .pop:has(.ptree) > summary { anchor-name: --ptree-summary; }
+    [data-side] .pop[open]:has(.ptree) { margin-inline: 0; padding: 0; border: 0; background: none; }
+    [data-side] .pop[open] > .pop-panel:has(.ptree) { position: fixed; z-index: 30; box-sizing: border-box;
+      top: anchor(--ptree-summary bottom); right: anchor(--ptree-side right); bottom: auto; left: auto;
+      width: min(30rem, 40vw); max-height: calc(100dvh - 2 * var(--s4)); margin: var(--s1) 0 0;
+      padding: var(--s3); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--card); box-shadow: var(--shadow); position-try-fallbacks: --ptree-top; }
+    [data-side] .pop-panel .ptree:not(.ptree-wide) { max-width: none; }
+    @position-try --ptree-top {
+      top: calc(var(--header-h) + var(--s3)); right: anchor(--ptree-side right); bottom: auto; left: auto;
+      margin: 0; max-height: calc(100dvh - var(--header-h) - 2 * var(--s3));
+    }
+  }
 }

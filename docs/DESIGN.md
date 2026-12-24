@@ -7124,23 +7124,44 @@ the wireframes).**
   (`ParentTree { index, name, chosen, exclude, query, place }`, pure given an `Index`; `place` is
   `Place::{Item, Editor, New, Wide}`, which page it is drawn in, and decides the sentence for rows
   that are left out), draws the
-  component in three places and one page. (1) The item page's Parent pop-over (side column, so
-  the panel is in the flow): the Find field, the lines "Now under" and "Chosen", the tree, the
-  link "Wider view" (`GET /items/{id}/move`), [Cancel] and [Move] (`action=to`). (2) The editor
-  page's Parent field: a row with the parent's path as wrapped text and a "Choose…" pop-over
-  with the same tree and no "Wider view" (the page may hold unsaved text), its radios posted
-  with the page's one form. (3) The new-item page's Parent field, as (2) with no item to leave
-  out and no "now"; the `parent` of the address is chosen and its path open. (4) The wider view,
-  a page in the main column with the same markup, no panel and no "Wider view" link, whose Find
-  field is a `GET` form (`?q=`) that makes the server draw the matching rows with their
-  ancestors, all open; it posts to `POST /items/{id}/move`. The markup is nested lists:
+  component in three places and one page. (1) The item page's Parent pop-over (side column; in
+  the flow below 1280 px, from 1280 px an overlay of up to `min(30rem, 40vw)` that lies over the
+  main column at the right edge of the side column, with the shadow and border of the M10
+  overlays, so that nothing of the main column moves; where it does not fit under the pencil it
+  takes the top of the window): the Find field, the lines "Now under" and "Chosen", the tree,
+  the link "Wider view" (`GET /items/{id}/move`), [Cancel] and [Move] (`action=to`). The tree's
+  list scrolls inside the panel (`max-height` of `min(20rem, 40vh)`, `min(22rem, 40vh)` from
+  1280 px), never the page, so that [Move] and [Cancel] stay in view while the panel is open,
+  and the panel opens with the chosen row aligned to a row boundary. (2) The editor page's
+  Parent field: a row with the parent's own title on at most two lines (cut with "…", the whole
+  path as its `title`) and a "Choose…" pop-over with the same tree and no "Wider view" (the page
+  may hold unsaved text), its radios posted with the page's one form; the pop-over stays in its
+  column. (3) The new-item page's Parent field, as (2) with no item to leave out and no "now";
+  the `parent` of the address is chosen and its path open. (4) The wider view, a page in the
+  main column with the same markup and no "Wider view" link, whose Find field is a `GET` form
+  (`?q=`) that makes the server draw the matching rows with their ancestors, all open; it posts
+  to `POST /items/{id}/move`. From 900 px it is two columns: the tree on the left (as wide as
+  the main column allows, up to 64rem) and a panel on the right, `position: sticky`, with
+  "Moving TITLE", the Find form, "Now under", "Chosen" and the buttons [Move] and "Back to
+  item" (`div.ptree-panel`; the list and the sentences of the tree are one `div.ptree-body`);
+  below 900 px it is one column and the buttons come after the tree. (A breakpoint of 1100 px
+  was asked for and is not used: D39 allows 900, 1280 and 1920 px only, and the panel fits
+  beside the tree from 900 px with a width of 15 to 22rem.) Without a script the panel is the
+  server's drawing. The markup is nested lists:
   `div[data-tree]` holds a `ul`; a row is `li[data-tree-item=ID]` with a radio `name=parent`
   (`value` the id; the first row, "Top level", has the value `""`) and its label; a branch is a
   `details` whose `summary` is the row, closed unless it is on the path to the chosen row or
-  holds a match. Rows: the title (two lines at most, cut with "…", the whole title as its
-  `title` attribute), a mark for a todo, the number of items below a closed branch, the word
-  "now" on the current parent, and from depth seven (a root is at depth 0) a second line "in
-  PARENT" (the parent's title, one line, cut). **The markup stops nesting at 32 levels**
+  holds a match. Rows: the title (**one line in the three small places, cut with "…"; two
+  lines at most in the wider view**; the whole title is its `title` attribute), a mark for a
+  todo, the number of items below a closed branch and the word "now" on the current parent (both
+  stay on the first line, right-aligned, and never wrap), and from depth seven (a root is at
+  depth 0) a second line "in PARENT" (the parent's title, one line, cut). **A row is
+  highlighted over its whole width**, from the left edge of the list to the right (the
+  "N below" inside), when it is ticked and when it is hovered (the `--selected` and `--hover`
+  colours of `base.css`); the focus ring stays on the row. The fold triangle is part of the
+  first line of its row, centred with the radio (a glyph of about 1rem, 44 px only under a
+  coarse pointer) and turns when the branch is open; a leaf keeps the same indent, so the
+  titles of one level line up. **The markup stops nesting at 32 levels**
   (`NEST` in `parent_tree.rs`): a row at depth 32 or deeper is a row of the list of the deepest
   branch, in outline order, with its "in PARENT" line, so that every row at any stored depth is
   a real `label` with its radio (a browser's parser flattens markup nested past 512 elements,
@@ -7168,7 +7189,11 @@ the wireframes).**
   with the path of the ticked radio (each ancestor cut at 28 characters, the last segment
   whole, and no more than the last four segments, with "…" in front when ancestors are left
   out or the row above is not among the rows that were drawn: the server draws "Now under" and
-  "Chosen" the same way); a search closes again the branches that an earlier, wider search
+  "Chosen" the same way). **"Now under" and "Chosen" are one line each**, in the pop-over, the
+  editor and the new-item page, cut at the front so that the end of the path stays in view (the
+  whole path is the `title` of the text), and "Chosen" is `hidden` while it equals "Now under"
+  (nothing chosen yet: only "Now under" shows; the script shows it again at the first tick that
+  differs); a search closes again the branches that an earlier, wider search
   opened and that no longer hold a match, and keeps the ones that were open before it began;
   the chosen row is scrolled into view when the panel opens; Esc in the field clears it
   and does nothing else. [Cancel] restores only what the pop-over changed: the checked radio,

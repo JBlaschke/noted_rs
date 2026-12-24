@@ -740,13 +740,15 @@ fn draw(tree: &ParentTree<'_>, panel: Option<(Html, Html)>) -> Html {
         (state_line("Chosen", &chosen, &chosen_title, Some(now.is_some() && model.chosen_is_now())))
     };
     let list = html! {
-        div.ptree-list data-tree=(tree.name) { (rows(&model)) }
-        @if model.choosable == 0 && tree.exclude.is_some() {
-            p.ptree-empty role="status" { "There is no other item to move this under" }
-        } @else if !model.needle.is_empty() && model.matched == 0 {
-            p.ptree-empty role="status" { "No item has that in its title" }
+        div.ptree-body {
+            div.ptree-list data-tree=(tree.name) { (rows(&model)) }
+            @if model.choosable == 0 && tree.exclude.is_some() {
+                p.ptree-empty role="status" { "There is no other item to move this under" }
+            } @else if !model.needle.is_empty() && model.matched == 0 {
+                p.ptree-empty role="status" { "No item has that in its title" }
+            }
+            @if let Some(more) = omitted(&model) { (more) }
         }
-        @if let Some(more) = omitted(&model) { (more) }
     };
     html! {
         div.ptree.ptree-wide[wide] {

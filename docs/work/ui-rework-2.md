@@ -88,8 +88,13 @@ The component is one function, `parent_tree`, drawn in four places: the Move pop
 (1), the Parent field of the editor page's details column (2), the Parent field of the new-item page (3)
 and a page of its own, "the wider view" (4).
 
-**(1) Item page at 1280 px, side column (about 340 px), Move pop-over open.** In the side column a
-pop-over panel is in the flow, so the tree pushes the rows below it down:
+**(1) Item page at 1280 px, side column (about 340 px), Move pop-over open.** Below 1280 px a
+pop-over panel in the side column is in the flow, so the tree pushes the rows below it down. From 1280 px
+the open panel is wider than the column (up to `min(30rem, 40vw)`) and lies over the main column at the
+column's right edge, with the shadow and border of the M10 overlays; nothing of the main column moves.
+The list scrolls inside the panel, never the page, so [Move] and [Cancel] stay in view. "Now under" and
+"Chosen" are one line each, cut at the front, and "Chosen" is hidden while it equals "Now under"
+(the drawing below shows both, as when a row other than the current one is ticked):
 
 ```
  Parent   Projects › Website › Launch      [↑] [↓] [Move…]
@@ -117,16 +122,21 @@ pop-over panel is in the flow, so the tree pushes the rows below it down:
 `v` and `>` are the native triangles of a `<details>` that has the row as its `<summary>`; `(o)` is the
 checked radio. Rows:
 
-* A row is: the triangle (a branch only), the radio, a mark for a note or a todo (the one the Items view
-  draws), the title (wraps, at most two lines, the rest cut with "…", the whole title in the `title`
-  attribute), and, on a closed branch, the number of items below it in brackets.
+* A row is: the triangle (a branch only; part of the first line, centred with the radio, about 1rem, a
+  leaf keeps the same indent), the radio, a mark for a note or a todo (the one the Items view draws), the
+  title (**one line in the three small places, cut with "…**; two lines at most in the wider view; the whole
+  title in the `title` attribute), and, on the same line and right-aligned, the number of items below a
+  closed branch and the word "now" (neither wraps). The ticked row and the hovered row are highlighted over
+  the whole width of the list.
 * Indentation is 14 px per level for the first six levels and none beyond. A row at depth seven or
   deeper carries a second small line, "in *parent title*" (one line, cut), so that the place is
   readable although the indentation stopped. This is server-made text, not a style trick.
 * The branches on the path to the chosen row are open; the others are closed. The row of the current parent
   carries the word "now" (a word, not only a colour).
-* "Now under" and "Chosen" are not clamped: they wrap in full. Each ancestor in the path is cut at 28
-  characters and the last segment is not.
+* "Now under" and "Chosen" are one line each and cut at the front, so that the end of the path stays in view
+  (the whole path is the `title` of the text); "Chosen" is hidden while it equals "Now under". Each ancestor in
+  the path is cut at 28 characters and the last segment is not, and no more than the last four segments are
+  shown.
 * The item itself is listed dimmed at its place with the words "this item" and **no radio**; the
   items below it are not listed (a row says "and 5 below it"). Nothing that would make a cycle can be chosen.
 * The list never has more than `limits::MAX_ITEM_ROWS` (2000) rows. The path to the current parent
@@ -143,8 +153,8 @@ checked radio. Rows:
   (`pages/item.rs:616`) and the Items view draws them there (DESIGN §10.2 "Items"). The TUI outline takes the
   same rows from `Index::items` (`ItemRow::lost`).
 
-**(2) Editor page, details column (about 300 px).** A row "Parent" with the path of the parent in
-wrapped text and a `[Choose…]` pop-over button; the pop-over holds the same tree with the Find field,
+**(2) Editor page, details column (about 300 px).** A row "Parent" with the parent's own title on at most
+two lines (cut with "…", the whole path in its `title`) and a `[Choose…]` pop-over button; the pop-over holds the same tree with the Find field,
 without a "Wider view" link, on every draw of the page (the link would leave a page that can hold
 unsaved text, and a 409 or 422 draws it again with `data-unsaved`; the editor guards leaving, `data-protect-open`,
 but a second way out is not needed, and a page that cannot tell its state does not offer one); the move to a parent
@@ -155,8 +165,11 @@ the `parent` given in the address (`/items/new?parent=ID`) is chosen and its pat
 reason of (2) and because the item does not exist yet.
 
 **(4) The wider view, `GET /items/{id}/move`, 1280 px and 1920 px.** A page in the main column (about 900 and
-1200 px wide) with the same markup and no panel: the Find field, "Now under", the tree at full width (the
-indent stops after six levels, so a title has room), and "Move" and "Back to item". The page is also
+1200 px wide) with the same markup. From 900 px it is two columns: the tree on the left (up to 64rem) and a
+sticky panel on the right with "Moving TITLE", the Find form, "Now under", "Chosen" and "Move" and "Back to
+item" (the tree is two lines per title at most, and the indent stops after six levels, so a title has room);
+below 900 px it is one column. (1100 px was asked for as the edge; D39 allows no fourth breakpoint, and the
+panel fits from 900 px.) The page is also
 what a browser without a script uses to search: the field is a `GET` form (`?q=text`) and the server answers
 with the matching rows and their ancestors, all open. A move posts to `POST /items/{id}/move` exactly as the
 pop-over does.
@@ -167,7 +180,7 @@ pop-over does.
 |---|---|
 | Empty (no other item) | The tree has "Top level" and the dimmed item, and the sentence "There is no other item to move this under". Move is disabled. |
 | One level, ten items | Nothing is folded; the path line is one segment. |
-| Long titles | Rows wrap to two lines and are cut with "…"; "Chosen" shows the whole title. At 1920 px in the wider view a title of 100 characters fits on one line. |
+| Long titles | A row is one line cut with "…" (the whole title in `title=`; two lines in the wider view); "Now under" and "Chosen" are one line cut at the front, the whole path in `title=`. At 1920 px in the wider view a title of 100 characters fits on one line. |
 | Deep (7 levels or more) | The indent stops; the row has its "in …" line; the path line shows the place. |
 | Many (over 2000) | The bound and the sentence of the page (above); on the item page the wider view searches the whole index, on the editor and new-item pages nothing does and the sentence says where to go. |
 | Lost items | After the roots, under the dim row "Lost and found", each with its subtree, and choosable. |
@@ -185,7 +198,9 @@ pop-over does.
 * `GET /items/{id}/move` (new): the wider view. Query `q`. 404 for an id that is not an item.
 * New hooks (named, with meaning): `data-tree` (the root list of the tree), `data-tree-item` (a row, its
   value the item id), `data-tree-search` (the Find field; `hidden` until the script runs), `data-tree-count`
-  (the "n of N" text), `data-tree-chosen` (the "Chosen" line the script rewrites). Gone: the value `parent` of
+  (the "n of N" text), `data-tree-chosen` (the text of a path line, or of the editor's Parent value, that the
+  script rewrites; value `title` on the editor's value), `data-tree-parent` (on a row below the top: the id of
+  the row above it, which the script follows to build a path; added in the review round of WP-154). Gone: the value `parent` of
   `data-pick` (the picker component stays for labels and filters).
 * Helper `pages::parent_tree::parent_tree(&ParentTree) -> Html`, pure given an `Index`:
   `ParentTree { index, name, chosen, exclude, query }`. It replaces `parent_picker`, `parent_select`
@@ -617,7 +632,7 @@ M11 needs nothing else of it.
   `POST /items/{id}/workflow/preview`; `POST /items/{id}/repositories`. A repository is edited and deleted by
   the existing `POST /items/{id}/resources/{rid}` and `…/delete`. The field `then` (value `stages`) of `POST /items`;
   the fields `was` and `drop` of the stage form; the fields `git`, `git_ref`, `git_path`, `git_web` of the resource form.
-* **Hooks:** `data-tree`, `data-tree-item`, `data-tree-search`, `data-tree-count`, `data-tree-chosen` (§2.4);
+* **Hooks:** `data-tree`, `data-tree-item`, `data-tree-search`, `data-tree-count`, `data-tree-chosen`, `data-tree-parent` (§2.4);
   `data-effects` (the list "What saving does" of the stage page, rewritten by the preview); `data-origin` (the
   line "Started from …"); `data-repo` (a repository card), `data-clone` (the `<code>` that holds the clone command)
   and `data-copy` (the button that copies the text of the `data-clone` in the same card). Gone: the value `parent` of `data-pick`.

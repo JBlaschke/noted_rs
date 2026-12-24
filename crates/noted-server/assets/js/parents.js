@@ -179,10 +179,13 @@
     tree.scrollTop += first - pad;
   }
 
+  // The panel opens with its buttons in view: the page (or the side column) moves by the least that
+  // shows the whole panel.
   function open(pop) {
     for (const tree of pop.querySelectorAll('[data-tree]')) {
       opened.set(tree, folds(tree));
       reveal(tree);
+      (tree.closest('form') || tree).scrollIntoView({block: 'nearest', inline: 'nearest'});
     }
   }
 
