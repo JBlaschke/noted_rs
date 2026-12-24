@@ -1032,7 +1032,7 @@ fn an_edit_that_changes_no_address_in_meaning_rewrites_it_and_keeps_the_archive(
     let p = patch(Some(SPACED), Some(Some("renamed")));
     let change = ops::edit_resource(&s, &lovelace, ARCHIVED, p, expect, ACTOR).unwrap();
     assert!(change.is_some());
-    assert_eq!(changed(&before, &files(s.dir())), [path.clone()]);
+    assert_eq!(changed(&before, &files(s.dir())), [path.as_str()]);
     let now = archived(&s);
     assert_eq!(now.url, RULE);
     assert_eq!(now.title.as_deref(), Some("renamed"));
@@ -1052,7 +1052,7 @@ fn an_edit_that_changes_no_address_in_meaning_rewrites_it_and_keeps_the_archive(
             .unwrap()
             .is_some()
     );
-    assert_eq!(changed(&before, &files(s.dir())), [path.clone()]);
+    assert_eq!(changed(&before, &files(s.dir())), [path.as_str()]);
     let now = archived(&s);
     assert_eq!((now.url.as_str(), now.archive.is_some()), (RULE, true));
 
@@ -1071,7 +1071,7 @@ fn an_edit_that_changes_no_address_in_meaning_rewrites_it_and_keeps_the_archive(
     assert_eq!((now.archive, now.archived_at), (None, None));
     assert_eq!(
         changed(&before, &files(s.dir())),
-        [path.clone()],
+        [path.as_str()],
         "the blob stays"
     );
 
