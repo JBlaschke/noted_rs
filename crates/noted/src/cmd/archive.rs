@@ -3,7 +3,7 @@
 use crate::{Context, cli, resolve};
 use anyhow::{Context as _, ensure};
 use noted_archive::{ArchiveOptions, archive_url};
-use noted_core::{Expect, Hash, ItemId, Resource, Store, ops};
+use noted_core::{Expect, Hash, ItemId, Resource, Store, item::address_as_pasted, ops};
 
 /// Archive the selected resources, carrying forward only our own successful writes.
 pub fn archive(ctx: &Context, args: &cli::ArchiveArgs) -> anyhow::Result<()> {
@@ -15,7 +15,7 @@ pub fn archive(ctx: &Context, args: &cli::ArchiveArgs) -> anyhow::Result<()> {
         .iter()
         .filter(|r| r.file.is_none())
         .filter(|r| match &args.url {
-            Some(url) => r.url == *url,
+            Some(url) => r.url == *url || r.url == address_as_pasted(url),
             None => args.all || r.archive.is_none(),
         })
         .collect();

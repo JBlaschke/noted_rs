@@ -805,15 +805,17 @@ fn check_id<'a>(out: &mut Vec<Problem>, path: &str, id: &'a str, seen: &mut Hash
     }
 }
 
-// The spelling that `is_http_url` accepts for an address as a person pastes it (M11).
-//
-// Tabs and line breaks go (a wrapped paste), then the blanks around it. After the authority
-// of an `http` or `https` address, every character that `is_http_url` refuses (a control
-// character, white space, one of `\ < > " ` { } | ^`) becomes the `%XX` of its UTF-8 bytes,
-// and a `%` that starts no escape becomes `%25`. Nothing else changes: the scheme and the
-// authority are left for the validator, escapes are not decoded or re-cased, and an address
-// that `is_http_url` accepts comes back byte for byte.
-pub(crate) fn address_as_pasted(raw: &str) -> String {
+/// The spelling that `is_http_url` accepts for an address as a person pastes it (M11): what
+/// `ops::add_resource` and `ops::edit_resource` store, so that a command can match typed text
+/// against a stored address.
+///
+/// Tabs and line breaks go (a wrapped paste), then the blanks around it. After the authority
+/// of an `http` or `https` address, every character that `is_http_url` refuses (a control
+/// character, white space, one of `\ < > " ` { } | ^`) becomes the `%XX` of its UTF-8 bytes,
+/// and a `%` that starts no escape becomes `%25`. Nothing else changes: the scheme and the
+/// authority are left for the validator, escapes are not decoded or re-cased, and an address
+/// that `is_http_url` accepts comes back byte for byte.
+pub fn address_as_pasted(raw: &str) -> String {
     let joined: String = raw
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))

@@ -599,3 +599,59 @@ fn link_takes_an_address_as_the_bar_shows_it_and_stores_it_encoded() {
     );
     assert_eq!(paths(&store, start), Vec::<String>::new());
 }
+
+// R151-3: `noted archive REF --url URL` finds a link by the address as typed, as the rule would
+// store it, or by the stored spelling. 127.0.0.1 is refused by the archiver before any network
+// use, so the match is shown by the message that follows it.
+#[test]
+fn archive_url_finds_a_link_by_the_address_as_typed() {
+    let dir = fixture("store-v12");
+    let d = dir.path();
+    let store = Store::open(d).unwrap();
+    let raw = "http://127.0.0.1/a b?q={x}";
+    run(d, &["link", T1, raw], 0, false);
+    let urls = list(d, &["show", T1, "--json"])["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["url"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(urls.contains(&"http://127.0.0.1/a%20b?q=%7Bx%7D".to_owned()));
+
+    let start = head(&store);
+    let (_, stderr) = run(d, &["archive", T1, "--url", raw], 1, false);
+    assert!(stderr.contains("0 of 1 links archived"), "{stderr}");
+    let (_, stderr) = run(
+        d,
+        &["archive", T1, "--url", " http://127.0.0.1/a b?q={x}\n"],
+        1,
+        false,
+    );
+    assert!(stderr.contains("0 of 1 links archived"), "{stderr}");
+    let (_, stderr) = run(
+        d,
+        &["archive", T1, "--url", "http://127.0.0.1/other"],
+        1,
+        false,
+    );
+    assert!(stderr.contains("URL not found on item"), "{stderr}");
+    assert_eq!(paths(&store, start), Vec::<String>::new());
+
+    // A stored address that is readable but not in the rule's form (it can come from a sync or a
+    // hand edit of the file) is still found by its own spelling.
+    let file = d.join(format!("items/{T1}.md"));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("http://127.0.0.1/a%20b?q=%7Bx%7D"));
+    fs::write(
+        &file,
+        text.replace("http://127.0.0.1/a%20b?q=%7Bx%7D", "http://127.0.0.1/c d"),
+    )
+    .unwrap();
+    let (_, stderr) = run(
+        d,
+        &["archive", T1, "--url", "http://127.0.0.1/c d"],
+        1,
+        false,
+    );
+    assert!(stderr.contains("0 of 1 links archived"), "{stderr}");
+}
