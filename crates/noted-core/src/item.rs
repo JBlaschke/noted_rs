@@ -1209,27 +1209,91 @@ more = {"odd.key" = []}
         }
     }
 
+    // The head of an address that the validator accepts: a scheme in any case, optional
+    // userinfo, a name or an IPv6 literal, an optional port.
+    fn valid_head() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec!["http", "https", "HTTP", "HttpS"]),
+            prop::option::of("[a-z0-9]{1,6}(:[a-z0-9]{1,6})?@"),
+            prop_oneof![
+                "[a-z0-9.-]{1,12}",
+                Just("[::1]".to_owned()),
+                Just("[2001:db8::1]".to_owned()),
+            ],
+            prop::option::of("[0-9]{1,4}"),
+        )
+            .prop_map(|(scheme, userinfo, host, port)| {
+                format!(
+                    "{scheme}://{}{host}{}",
+                    userinfo.unwrap_or_default(),
+                    port.map(|p| format!(":{p}")).unwrap_or_default()
+                )
+            })
+    }
+
+    // Tails: the characters a person may paste, those the rule rewrites, and the hard ones.
+    fn any_tail() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec![
+                "a", "Z", "0", "%", "%4", "%41", "%7b", "%zz", " ", "\t", "\n", "\r\n", "\"", "<",
+                ">", "`", "{", "}", "|", "^", "\\", "/", "?", "#", "&", "=", ":", "α", "日", "😀",
+                "\u{a0}", "\u{85}", "\u{2003}", "\u{7}", "\u{2028}", "'", "~", "@",
+            ]),
+            0..40,
+        )
+        .prop_map(|atoms| atoms.concat())
+    }
+
+    // Tails that the validator accepts, so that the "untouched" branch runs.
+    fn valid_tail() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec![
+                "a", "Z", "0", "%41", "%7b", "%2F", "/", "?", "#", "&", "=", ":", "α", "日", "😀",
+                "'", "~", "@", "(", ")", "*", ";", ",", "!", "$", "+", "[", "]",
+            ]),
+            0..40,
+        )
+        .prop_map(|atoms| atoms.concat())
+    }
+
+    // Blanks around a paste, ASCII and not.
+    fn blanks() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(vec![
+                " ", "\t", "\n", "\r", "\u{a0}", "\u{85}", "\u{2003}", "\u{7}",
+            ]),
+            0..4,
+        )
+        .prop_map(|atoms| atoms.concat())
+    }
+
     proptest! {
         #[test]
         fn a_rewritten_address_is_stable_and_accepted_when_its_head_is(
-            host in "[a-z0-9.-]{1,12}",
-            tail in prop::collection::vec(
-                prop::sample::select(vec![
-                    "a", "Z", "0", "%", "%4", "%41", "%7b", " ", "\t", "\n", "\r\n", "\"", "<", ">", "`",
-                    "{", "}", "|", "^", "\\", "/", "?", "#", "&", "=", ":", "α", "日", "\u{a0}", "\u{7}",
-                    "\u{2028}", "'", "~", "@",
-                ]),
-                0..40,
-            ),
-            blanks in "[ \t\n]{0,3}",
+            head in valid_head(),
+            sep in prop::sample::select(vec!["/", "?", "#"]),
+            tail in any_tail(),
+            before in blanks(),
+            after in blanks(),
         ) {
-            let raw = format!("{blanks}https://{host}/{}{blanks}", tail.concat());
+            let raw = format!("{before}{head}{sep}{tail}{after}");
             let stored = address_as_pasted(&raw);
             prop_assert_eq!(address_as_pasted(&stored), stored.clone());
             prop_assert!(is_http_url(&stored), "{:?} -> {:?}", raw, stored);
             if is_http_url(&raw) {
                 prop_assert_eq!(&stored, &raw);
             }
+        }
+
+        #[test]
+        fn a_valid_address_is_stored_byte_for_byte(
+            head in valid_head(),
+            sep in prop::sample::select(vec!["/", "?", "#"]),
+            tail in valid_tail(),
+        ) {
+            let raw = format!("{head}{sep}{tail}");
+            prop_assert!(is_http_url(&raw), "the strategy must give a valid address: {:?}", raw);
+            prop_assert_eq!(address_as_pasted(&raw), raw);
         }
 
         #[test]

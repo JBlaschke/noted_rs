@@ -225,8 +225,9 @@ fn an_address_that_is_not_an_http_url_is_invalid_with_the_key_of_the_url() {
     let (_dir, s) = fixture("store-basic");
     let lovelace = id(LOVELACE);
     // M11: blanks, control characters, `%zz` and the like inside the path, query or fragment are
-    // rewritten (see `a_pasted_address_is_rewritten_...`); what is refused is what the rewrite
-    // leaves wrong: the scheme and the authority, and an address with no `://`.
+    // rewritten (see `a_pasted_address_is_stored_as_a_browser_would_encode_it` in `item.rs`);
+    // what is refused is what the rewrite leaves wrong: the scheme and the authority, and an
+    // address with no `://`.
     let bad = [
         "",
         "   ",
