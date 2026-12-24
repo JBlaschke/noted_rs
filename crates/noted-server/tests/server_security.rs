@@ -35,6 +35,8 @@ fn user() -> UserEntry {
 
 const PEEK: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/peek";
 const WIDER_VIEW: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/move";
+const STAGE_PAGE: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/workflow";
+const STAGE_PREVIEW: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/workflow/preview";
 
 fn get(path: &str) -> Builder {
     Request::get(path).header(header::HOST, "localhost:7890")
@@ -407,6 +409,31 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
         StatusCode::NOT_FOUND,
     )
     .await;
+    for route in [STAGE_PAGE, STAGE_PREVIEW] {
+        let stages = || post(route).header(header::COOKIE, &session);
+        for (request, body) in [
+            (stages().header("sec-fetch-site", "same-origin"), "".into()),
+            (
+                stages().header("sec-fetch-site", "same-origin"),
+                "csrf=fake-wrong".to_owned(),
+            ),
+            (stages(), valid.clone()),
+            (
+                stages().header("origin", "http://elsewhere.test:7890"),
+                valid.clone(),
+            ),
+        ] {
+            send(&app, request, body, StatusCode::FORBIDDEN).await;
+        }
+        // Past the guards the store decides: this one has no such item.
+        send(
+            &app,
+            stages().header("sec-fetch-site", "same-origin"),
+            valid.clone(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
     for origin in [
         "null",
         "https://localhost:7890",
@@ -684,6 +711,14 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
         StatusCode::UNAUTHORIZED,
     )
     .await;
+    let redirect = send(&app, get(STAGE_PAGE), "", StatusCode::SEE_OTHER).await;
+    assert_eq!(
+        redirect.headers()[header::LOCATION],
+        "/login?next=%2Fitems%2F01M9SY6DNVZS8JAG15ZS5YMNRZ%2Fworkflow"
+    );
+    for route in [STAGE_PAGE, STAGE_PREVIEW] {
+        send(&app, post(route), "", StatusCode::UNAUTHORIZED).await;
+    }
     send(&app, get("/login"), "", StatusCode::OK).await;
     let login = "name=fixture&password=fake-fixture-password&next=%2F%2Fforeign.test";
     for (site, expected) in [
