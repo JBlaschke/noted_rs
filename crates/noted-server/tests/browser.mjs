@@ -959,7 +959,7 @@ async function checkOnce(name, run, {timeout = 120000} = {}) {
     const reason = knownRedOf(name);
     outcome = {name, ok: false, error: message, known: reason};
     if (reason) {
-      knownRed.push([name, reason]);
+      knownRed.push([name, reason, message.split('\n')[0]]);
       console.log(`KNOWN-RED ${name}: ${reason}\n    ${message}`);
     } else {
       failedNames.push(name);
@@ -5242,7 +5242,8 @@ for (const [width, touch] of vimVariants) {
   if (REPEAT > 1) console.log(`NOTE BROWSER_REPEAT=${REPEAT}: every selected check ran ${REPEAT} times, named "name #i"`);
   const passed = results.filter(r => r.ok).length;
   console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed; ${knownRed.length} known red`);
-  for (const [n, reason] of knownRed) console.log(`  KNOWN-RED ${n}: ${reason}`);
+  // The first line of the error beside the reason: a known red that fails for another reason than its finding shows here.
+  for (const [n, reason, why] of knownRed) console.log(`  KNOWN-RED ${n}: ${reason}\n      failed with: ${why}`);
   for (const n of knownGreen) console.log(`  NOTE known red but passed: ${n}`);
   for (const n of failedNames) console.log(`  FAILED ${n}`);
   let noCheckRan = false;
