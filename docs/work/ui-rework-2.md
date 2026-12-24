@@ -525,7 +525,10 @@ A repository's address passes `repository::check_address`:
 
 * Forms: `https://`, `http://`, `ssh://`, `git://` with `[user@]host[:port]/path`, or the scp-like
   `[user@]host:path`. Nothing else: no local path, no `file://`, no `ext::`/`fd::` helper (an scp-like path may
-  not start with `:`), no scheme that `git` would hand to a program.
+  not start with `:`), no scheme that `git` would hand to a program, and not `git+ssh://` or `ssh+git://`
+  (git reads them as `ssh://`; the sentence says to write `ssh://`). In the scp-like form a host of one character
+  is refused, because git on Windows reads `C:path` as a path on a drive. A host in square brackets (IPv6) is
+  accepted in every form (`ssh://[::1]/path`, `[::1]:path`).
 * The whole string has no whitespace or control character, no `\ < > " ` { } | ^ # ?` (a `#` or `?` gets the
   sentence "put the branch in the Branch field"), does not start with `-` (an address must never become an
   option of `git clone`), and is at most `limits::MAX_GIT_ADDRESS_BYTES` (1024) bytes. The host is non-empty, made of
@@ -533,7 +536,9 @@ A repository's address passes `repository::check_address`:
 * **Credentials are refused, not cleaned (Q33).** An `http`, `https` or `git` address with any `user@` or
   `user:password@` part is refused: "an address with a user name, a password or a token is not stored". A
   user name alone is allowed for `ssh://` and scp-like addresses (`git@host:path` is the common form); a `:`
-  in it is refused. Cleaning would change what the owner typed and could point at a different repository.
+  in it is refused. Cleaning would change what the owner typed and could point at a different repository. **The
+  check sees only the user part:** a token typed into the path (`https://host/<token>/repo.git`) is not detected,
+  and the Add forms say beside the field "do not put a password or a token in the address".
 * `git_ref`: not empty, at most `MAX_GIT_REF_BYTES` (255), no whitespace or control character, none of `~ ^ : ? * [ \`,
   not `..`, not `@{`, does not start with `-` or `/`, does not end with `/`, `.` or `.lock`.
 * `git_path`: relative (no leading `/`), no `..` part, no control character, at most `MAX_GIT_PATH_BYTES` (1024); a
