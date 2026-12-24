@@ -150,6 +150,11 @@ async fn browser_m9() {
             "BROWSER_REPEAT {n:?} is not a whole number from 1 to 100"
         );
     }
+    // Each run of a check takes its own flow todo, so a repeated run needs that many sets of them.
+    let repeat = std::env::var("BROWSER_REPEAT")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(1);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixtures = root.join("../../tests/fixtures");
     let temp = tempfile::tempdir().unwrap();
@@ -187,8 +192,9 @@ async fn browser_m9() {
             }
         }
         if name == "flow" {
-            // Twelve todos with three stages each: the todo list's advance buttons.
-            for i in 1..=12 {
+            // Twelve todos with three stages each, for every run of a check (`BROWSER_REPEAT`):
+            // the todo list's advance buttons.
+            for i in 1..=12 * repeat {
                 let todo = ops::NewItem {
                     kind: Kind::Todo,
                     title: format!("Flow todo {i:02}"),
