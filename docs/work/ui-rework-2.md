@@ -302,7 +302,8 @@ stages belong to this todo." and never "Started from workflow 'Simple'"; a todo 
 the slug as its origin. This is **Q42**, default yes. What it costs: one field, `NewItem::own_stages` (default
 `false`; refused together with `workflow: Some`), one branch of `create_item`, the flag `--own-stages` of
 `noted add`, one select option in the browser (`new_item()` maps `-`), one entry in each of the TUI's two workflow
-choosers, and two test literals of `NewItem` that gain `..Default::default()`. No format, no schema and no sync
+choosers, and three literals of `NewItem` that gain `..Default::default()` (two in tests, one in the editor page's `new_item()`; all
+WP-153's, and WP-156 replaces the last by its field). No format, no schema and no sync
 change: `todo.workflow` is optional in v1.1 as well. The alternative (every todo starts from the default workflow
 and says so) is today's behaviour and costs nothing.
 

@@ -2611,7 +2611,7 @@ inside it (preview 1 is before the core knows the format; preview 2 is after wav
 |---|---|
 | `noted-server/src/{lib,app,assets}.rs` | only the lines named under "Lines in files that M10 froze": WP-154 (`pub mod parent_tree;`, the route `GET /items/{id}/move`, the lines of `parents.css` and `parents.js` in `ASSETS` and in the two `concat!`) → WP-156 (`pub mod stage_edit;`, the four stage routes) → WP-158 (`pub mod repositories;`, the route `POST /items/{id}/repositories`) |
 | `pages/item.rs`, `tests/item_page.rs` | WP-151 (the link lines) → WP-154 (the lines of the Parent pop-over: `parent_entries`, `parent_picker`, `parent_select`, `parent_row`, `save_move` and the redraw of `move_item`, and the cases of §11) → WP-156 (the Stages section's header: the origin line and "Edit stages") → WP-158 (the Resources lines: the third button, the card, the branch of the writer by `kind()`, the four fields of the edit form; and `pages/activity.rs` line 151, the label of a resource) |
-| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`, the select's last choice and its mapping in `new_item()`, `workflow_name` for no workflow) |
+| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-153 (**one line**: `..Default::default()` at the end of the `NewItem` literal of `new_item()`, line 542, nothing else; `noted-server` does not compile without it once `NewItem::own_stages` exists, and WP-154 cannot add it first because clippy's `needless_update` refuses it while the field is absent. It is the only line that WP-153 and WP-154 share in wave 2, away from the Parent field; the second to merge keeps both hunks, and if git reports a conflict in the literal it keeps WP-154's lines and `..Default::default()` as the last line of the literal) → WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`, the select's last choice and its mapping in `new_item()`, which replaces WP-153's `..Default::default()` by `own_stages: …` because a literal that names all eight fields fails `needless_update`, `workflow_name` for no workflow) |
 | `pages/{parent_tree,stage_edit,repositories}.rs`, `tests/{parent_tree,stage_edit,repositories}.rs` | WP-154, WP-156, WP-158, each alone |
 | `pages/workflows.rs`, `tests/workflows.rs` | WP-156, only the lines that make the editor's markup shareable (visibility and, at most, one parameter); the Workflows page's output and tests do not change |
 | `css/parents.css`, `js/parents.js` | WP-154 alone |
@@ -2655,8 +2655,9 @@ After: WP-151 merged and this design merged
   `own_stages` (Q42); `noted-core/tests/replace_stages.rs` (new);
   `crates/noted/src/cli.rs` and `cmd/todo.rs` (only `todo stage` and its four subcommands, and
   `AddArgs::own_stages`), the one line of `cmd/items.rs` `add` that reads the flag, and the
-  `NewItem` literals of `noted-server/tests/{sync_page,browser}.rs` (`..Default::default()`,
-  nothing else);
+  `NewItem` literals of `noted-server/tests/{sync_page,browser}.rs` and the one in `new_item()` of
+  `noted-server/src/pages/item_edit.rs` (line 542), each `..Default::default()` and nothing else
+  (without the last, `noted-server` does not compile on this branch);
   `crates/noted/tests/todo_stage_commands.rs` (new); the lines of `crates/noted/tests/skeleton.rs`
   and the commands block of `README.md` that name the new commands; of `docs/DESIGN.md` only what
   tier H allows, listed in the report.
@@ -2697,7 +2698,7 @@ signed-in origin; the Parent field of the editor page, which holds unsaved text;
 path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link lines of
 `pages/item.rs`) and this design merged
 * Owns: `noted-server/src/pages/parent_tree.rs` (new), `css/parents.css` and `js/parents.js`
-  (new), the lines of `pages/item.rs` and `pages/item_edit.rs` that the table gives it, the
+  (new), the lines of `pages/item.rs` and `pages/item_edit.rs` that the table gives it (not the last line of the literal in `new_item()`, which is WP-153's), the
   lines that "Lines in files that M10 froze" names, `tests/parent_tree.rs` (new), the cases of
   `tests/item_page.rs` and `tests/item_edit.rs` that §11 lists, and the lines of
   `tests/{frame,server_security}.rs` that name `GET /items/{id}/move`; of `docs/DESIGN.md` only
