@@ -1948,6 +1948,25 @@ const moveTo = async (t, id, column) => {
   await t.until(`${card(id)}.querySelector('details[data-protect-open]').open`, 'Move to opened').catch(async e => { throw Error(`${e.message}: ${j(await t.js(`(() => { const c = ${card(id)}; const s = c.querySelector('details[data-protect-open] > summary'); const r = s.getBoundingClientRect(); return {col: c.closest('[data-column]')?.dataset.column, closedHalf: c.closest('details[data-closed]')?.open, rect: [r.x, r.y, r.width, r.height], scroll: scrollY, hash: c.dataset.hash}; })()`))}`); });
   await t.click(`${qa(`[data-card="${id}"] form[data-card-form] button`)}.find(b => b.name === 'column' && b.value === ${j(column)})`);
 };
+// `moveTo` returns at the click, and the card's form posts natively also with a script (board.js takes only the toast's Undo).
+// A navigation or the end of a check that follows at once supersedes that POST, and the move is then not stored (5 of 5 in
+// target/wp142red/diag-r3.log). A setup or cleanup move therefore waits for the answer's page and checks that it shows the card
+// in `column`.
+const moveLanded = async (t, id, column, what) => {
+  await t.submitted(() => moveTo(t, id, column), what, 200);
+  const now = await columnOf(t, id);
+  assert.equal(now, column, `${what}: the answer shows the card in ${j(now)}`);
+};
+// Puts a card back where the check found it. A cleanup that fails prints a NOTE (the check's result stands), so that the next check
+// does not start from a wrong board in silence.
+async function putBack(t, id, column, cell) {
+  try {
+    await boardTab(t);
+    if ((await columnOf(t, id)) !== column) await moveLanded(t, id, column, `put ${id} back in ${column}`);
+  } catch (e) {
+    console.log(`NOTE cleanup failed in ${cell}: ${String(e.message ?? e).split('\n')[0]}`);
+  }
+}
 for (const [width, touch] of [[1280, false], [390, true]]) for (const script of [false, true]) {
   await check(`board.move-to.${script ? 'with' : 'without'}-javascript.${width}px.${variant(touch)}`, async () => {
     const t = await openTab({origin: origins.board, width, touch, script, label: 'move to'});
@@ -2006,7 +2025,7 @@ await check('board.closed-half-opened-stays-open-after-refresh-and-reload', asyn
   await boardTab(c);
   bad.ok(await c.js(`!${closedHalf(column)}.open`), 'a new tab starts folded');
   // Put T4 back.
-  await moveTo(b, T4, home);
+  await putBack(b, T4, home, 'board.closed-half-opened-stays-open-after-refresh-and-reload');
   bad.done();
 });
 await check('board.dragged-closed-card-shows-in-the-targets-closed-half', async () => {
@@ -2559,7 +2578,7 @@ await check('board.record-scroll-left-on-peer-change.1280px', async () => {
   await a.until(`${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(home === 'done' ? 'blocked' : 'done')}`, 'the peer change arrives');
   const after = await a.js(`(() => { let e = ${body('doing')}; while (e && e.scrollWidth <= e.clientWidth + 1) e = e.parentElement; return e?.scrollLeft ?? null; })()`);
   console.log(`NOTE board scroll container ${scroller}: scrollLeft ${left} before the peer change, ${after} after`);
-  await moveTo(b, T4, home);
+  await putBack(b, T4, home, 'board.record-scroll-left-on-peer-change.1280px');
 });
 
 // ================================================================ round 2: live update, reconnect, no JavaScript and the stale form
@@ -2659,7 +2678,7 @@ await check('flow.move-to.live-update-on-the-board', async () => {
   bad.eq(await columnOf(a, T2), away, 'the column of the card in the first tab');
   bad.eq(await a.js('window.__same'), 'kept', 'the first tab was not reloaded');
   bad.ok((await a.js(`${card(T2)}.dataset.hash`)) !== hash, 'the card carries the new version');
-  await moveTo(b, T2, home);
+  await putBack(b, T2, home, 'flow.move-to.live-update-on-the-board');
   bad.done();
 });
 
@@ -2717,7 +2736,7 @@ await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
   bad.eq(await columnOf(a, T3), away, 'the column of the card after the tab returned');
   bad.eq(await a.js('window.__same'), 'kept', 'the returning tab was not reloaded');
   bad.ok(streams(a) > opened, 'the returning tab opened its stream again (this is the assertion that shows a missed reconnect: a tab whose stream stayed open while hidden passes the text assertions)');
-  await moveTo(b, T3, home);
+  await putBack(b, T3, home, 'flow.move-to.reconnect-after-the-tab-was-hidden');
   bad.done();
 });
 
@@ -2833,7 +2852,7 @@ for (const script of [true, false]) {
       bad.done();
     } finally {
       if (rule) await release(a, rule).catch(() => {});
-      await boardTab(b); if ((await columnOf(b, T3)) !== home) await moveTo(b, T3, home).catch(() => {});
+      await putBack(b, T3, home, `flow.move-to.stale-form-${script ? 'with' : 'without'}-javascript`);
     }
   });
 }
@@ -2843,7 +2862,7 @@ await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', asyn
   await boardTab(b);
   // The drag goes from "doing" to "blocked", two columns that are side by side in the window (a column scrolled out of view
   // takes no drop); a card that an earlier check left elsewhere is put there first.
-  if ((await columnOf(b, T3)) !== 'doing') { await moveTo(b, T3, 'doing'); await boardTab(b); }
+  if ((await columnOf(b, T3)) !== 'doing') { await moveLanded(b, T3, 'doing', 'the setup puts T3 in "doing"'); await boardTab(b); }
   await boardTab(a);
   const home = await columnOf(a, T3);
   const [first, second] = otherColumns(home);
@@ -2869,7 +2888,7 @@ await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', asyn
     bad.done();
   } finally {
     await release(a, rule).catch(() => {});
-    await boardTab(b); if ((await columnOf(b, T3)) !== home) await moveTo(b, T3, home).catch(() => {});
+    await putBack(b, T3, home, 'flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere');
   }
 });
 
