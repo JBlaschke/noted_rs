@@ -2660,8 +2660,9 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   no change (`Ok(None)`, nothing written, the archived copy kept); different writes it and drops
   the archive as above, unless the stored address too gives the same address when the rule is
   applied to it (a readable address that came by sync or a hand edit and only needs rewriting):
-  that one is written in the rule's form and keeps its copy. `noted archive --url` finds a link
-  whose stored address equals the typed text, else the typed text after the rule. A refused address writes nothing and gives `Invalid` with the key `resources[n].url` as
+  that one is written in the rule's form and keeps its copy. `noted archive --url` finds every
+  link whose stored address is the typed text or the form the rule gives it (the two name the
+  same address). A refused address writes nothing and gives `Invalid` with the key `resources[n].url` as
   before; a stale `expect` is still answered first. Reading, whole-file edits, the server's PUT
   and sync are as strict and as tolerant as they were.
   **A title** of a resource is one line of at most `limits::MAX_TITLE_CHARS` (200) characters:

@@ -340,10 +340,8 @@ async fn resource_post(
                     if f.archive.is_none() {
                         return Ok(());
                     }
-                    let hash = change.hash.ok_or(PageError::NotFound)?;
-                    let stored = load(store, id)?.0;
-                    let url = stored.resource(&rid).ok_or(PageError::NotFound)?.url.clone();
-                    (rid, url, hash)
+                    let url = noted_core::item::address_as_pasted(&f.url);
+                    (rid, url, change.hash.ok_or(PageError::NotFound)?)
                 }
                 ResourceAction::Archive(rid, _) => {
                     let r = item.resource(rid)
