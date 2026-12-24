@@ -1689,39 +1689,23 @@ console.log('ok');
     );
 }
 
-#[test]
-#[ignore = "needs Node; the report shows the run"]
-fn a_refused_drop_says_it_was_not_moved_and_that_it_changed_elsewhere() {
+/// Runs `cases` in Node with `refusal` taken out of `board.js` by its markers.
+fn refusal_cases(cases: &str) {
     let script = assets().join("js/board.js");
-    let program = r#"
+    let program = format!(
+        r#"
 const fs = require('fs'), assert = require('assert');
 const source = fs.readFileSync(process.argv[1], 'utf8');
 const start = source.indexOf('// refusal:begin');
 const end = source.indexOf('// refusal:end');
 assert(start > 0 && end > start, 'the markers are in the script');
 const refusal = new Function(source.slice(start, end) + '; return refusal;')();
-const drop = {failure: 'The card was not moved', conflict: 'it changed elsewhere'};
-const undo = {failure: 'The card was not moved'};
-const page = {status: 200, ok: true, board: true, note: true};
-const refused = status => ({status, ok: false, board: true, note: true});
-// A stale drop: the script's words, not the page's "reload".
-assert.strictEqual(refusal(refused(409), drop, 'ignored'), 'The card was not moved — it changed elsewhere');
-// Another refusal keeps the words that the server drew (a column that is gone, "choose a column").
-assert.strictEqual(refusal(refused(422), drop, 'ignored'), undefined);
-// Undo and a column move have no `conflict`: the server says what changed.
-assert.strictEqual(refusal(refused(409), undo, 'ignored'), undefined);
-// A 409 without a board in its page cannot claim that the board was replaced.
-assert.strictEqual(refusal({status: 409, ok: false, board: false, note: true}, drop, 'ignored'), undefined);
-assert.strictEqual(refusal({status: 409, ok: false, board: false, note: false}, drop, 'ignored'), 'The card was not moved');
-// A refusal without a toast says that the card was not moved; a 503 adds the page's own words.
-assert.strictEqual(refusal({status: 500, ok: false, board: false, note: false}, drop, 'ignored'), 'The card was not moved');
-assert.strictEqual(refusal({status: 503, ok: false, board: false, note: false}, drop, 'board kept changing; retry the move'),
-  'The card was not moved — board kept changing; retry the move');
-// An answer that moved the card leaves the toast of the page.
-assert.strictEqual(refusal(page, drop, 'ignored'), undefined);
-assert.strictEqual(refusal({status: 200, ok: true, board: true, note: false}, drop, 'ignored'), undefined);
+const drop = {{failure: 'The card was not moved', conflict: 'it changed elsewhere'}};
+const undo = {{failure: 'The card was not moved'}};
+{cases}
 console.log('ok');
-"#;
+"#
+    );
     let output = std::process::Command::new("node")
         .arg("-e")
         .arg(program)
@@ -1732,6 +1716,62 @@ console.log('ok');
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn a_refused_drop_says_it_was_not_moved_and_that_it_changed_elsewhere() {
+    refusal_cases(
+        r#"
+const reload = 'a card changed since this page was drawn; reload';
+const page = {status: 200, ok: true, board: true, note: 'Moved Order spare disks to done'};
+const refused = status => ({status, ok: false, board: true, note: reload});
+// A stale drop: the script's words, not the page's "reload".
+assert.strictEqual(refusal(refused(409), drop, 'ignored'), 'The card was not moved — it changed elsewhere');
+// Undo and a column move have no `conflict`: the server says what changed.
+assert.strictEqual(refusal(refused(409), undo, 'ignored'), undefined);
+// A 409 without a board in its page cannot claim that the board was replaced.
+assert.strictEqual(refusal({status: 409, ok: false, board: false, note: reload}, drop, 'ignored'), undefined);
+assert.strictEqual(refusal({status: 409, ok: false, board: false, note: ''}, drop, 'ignored'), 'The card was not moved');
+// A refusal without a toast says that the card was not moved; a 503 adds the page's own words.
+assert.strictEqual(refusal({status: 500, ok: false, board: false, note: ''}, drop, 'ignored'), 'The card was not moved');
+assert.strictEqual(refusal({status: 503, ok: false, board: false, note: ''}, drop, 'board kept changing; retry the move'),
+  'The card was not moved — board kept changing; retry the move');
+// An answer that moved the card leaves the toast of the page.
+assert.strictEqual(refusal(page, drop, 'ignored'), undefined);
+assert.strictEqual(refusal({status: 200, ok: true, board: true, note: ''}, drop, 'ignored'), undefined);
+"#,
+    );
+}
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn a_drop_refused_with_a_reason_says_it_was_not_moved_and_why() {
+    refusal_cases(
+        r#"
+const refused = (status, note) => ({status, ok: false, board: true, note});
+const noRank = 'no place between 01M8S1XAQ5Y1WSVDHG0MDZ67K9 and 01M9FFQXW3BXVFA0N05TY65W3N; move 01M9FFQXW3BXVFA0N05TY65W3N further down first';
+// A drop that the server refuses with a sentence says that the card was not moved, then the sentence.
+assert.strictEqual(refusal(refused(422, noRank), drop, 'ignored'), `The card was not moved — ${noRank}`);
+assert.strictEqual(refusal(refused(422, 'choose a column'), drop, 'ignored'), 'The card was not moved — choose a column');
+assert.strictEqual(refusal(refused(422, 'review is not a column'), drop, 'ignored'),
+  'The card was not moved — review is not a column');
+// The sentence is used as the page drew it, whether or not the page carries a board.
+assert.strictEqual(refusal({status: 422, ok: false, board: false, note: 'choose a column'}, drop, 'ignored'),
+  'The card was not moved — choose a column');
+// Undo and a column move have no `conflict`: the page's toast keeps the server's words.
+assert.strictEqual(refusal(refused(422, noRank), undo, 'ignored'), undefined);
+assert.strictEqual(refusal(refused(422, 'review is not a column'), undo, 'ignored'), undefined);
+// A 422 without a toast is still "not moved"; a 409 and a 503 stay as they were.
+assert.strictEqual(refusal(refused(422, ''), drop, 'ignored'), 'The card was not moved');
+assert.strictEqual(refusal(refused(409, 'a card changed since this page was drawn; reload'), drop, 'ignored'),
+  'The card was not moved — it changed elsewhere');
+assert.strictEqual(refusal(refused(503, ''), drop, 'board kept changing; retry the move'),
+  'The card was not moved — board kept changing; retry the move');
+// A move that went through leaves the page's toast alone, even for a drop.
+assert.strictEqual(refusal({status: 200, ok: true, board: true, note: 'Moved to done'}, drop, 'ignored'), undefined);
+"#,
     );
 }
 
