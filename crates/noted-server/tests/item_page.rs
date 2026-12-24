@@ -2404,3 +2404,120 @@ async fn a_file_is_renamed_and_removed_through_the_edit_and_delete_forms_and_its
     assert!(b.store.has_blob(&hash));
     b.submit(&delete, 409).await;
 }
+
+// M11 (WP-151): the address as the address bar shows it, through the Add link and Edit forms.
+// The host and the token are made up.
+fn pasted_address() -> String {
+    let token = "FAKE".repeat(16);
+    let mut url = format!(
+        "https://example.org/science/workflows?region=xx-test-1&configoverride={{\"features\":{{\"url\":\"https://storage.example.org/p/{token}/o/demo.json\""
+    );
+    let mut n = 0;
+    while url.len() < 900 {
+        url.push_str(&format!(",\"flag-{n}\":false"));
+        n += 1;
+    }
+    url.push_str("}}");
+    url
+}
+
+fn encoded_address(raw: &str) -> String {
+    raw.replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('"', "%22")
+}
+
+#[tokio::test]
+async fn a_pasted_address_is_accepted_by_the_add_and_edit_forms_and_stored_encoded() {
+    let b = Browser::new("store-basic", false).await;
+    let path = format!("/items/{BASIC_TODO}");
+    let raw = pasted_address();
+    let stored = encoded_address(&raw);
+    assert!(raw.len() >= 900 && !stored.contains(['{', '"', ' ']));
+
+    // Add link: the address with its blanks and a wrapped line break.
+    let mut add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+    add.set("url", &format!("  {}\n{}\n", &raw[..400], &raw[400..]));
+    add.set("title", "pasted");
+    add.values.remove("archive");
+    let before = state_of(&b);
+    let done = b.submit(&add, 303).await;
+    assert!(
+        done.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .starts_with(&path)
+    );
+    assert_eq!(
+        changed_paths(&before.0, &state_of(&b).0),
+        item_paths(BASIC_TODO)
+    );
+    let (item, _) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+    let added = item.resources.last().unwrap().clone();
+    assert_eq!(added.url, stored);
+    assert_eq!(added.title.as_deref(), Some("pasted"));
+
+    // The page shows the stored address in the card's link and in the Edit field.
+    let page = b.get(&path).await;
+    let rid = &added.id;
+    assert!(
+        page.select(&format!("#resource-{rid} a[href='{stored}']"))
+            .exists()
+    );
+    let mut edit = Form::read(
+        &page,
+        &format!("form[action$='/resources/{rid}'] button:not([name])"),
+    );
+    assert_eq!(edit.values["url"], stored);
+
+    // Edit: the same address as the bar shows it is no change; nothing is written.
+    edit.set("url", &raw);
+    let before = state_of(&b);
+    b.submit(&edit, 303).await;
+    assert_eq!(state_of(&b), before);
+
+    // Edit: another pasted address is stored encoded.
+    edit.set("url", "https://example.org/a b?q={\"x\":1}");
+    b.submit(&edit, 303).await;
+    assert_eq!(
+        resource_of(&b, BASIC_TODO, rid).url,
+        "https://example.org/a%20b?q=%7B%22x%22:1%7D"
+    );
+
+    // Edit of the archived link: the same address keeps the copy; a different one drops it.
+    let page = b.get(&path).await;
+    let mut archived = Form::read(
+        &page,
+        "form[action$='/resources/r8c1dn'] button:not([name])",
+    );
+    let url = archived.values["url"].clone();
+    archived.set("url", &format!(" {url}\n"));
+    let before = state_of(&b);
+    b.submit(&archived, 303).await;
+    assert_eq!(state_of(&b), before);
+    assert!(resource_of(&b, BASIC_TODO, "r8c1dn").archive.is_some());
+
+    // An address that cannot be repaired is refused, nothing is written, the typed text comes back.
+    let mut bad = Form::read(
+        &b.get(&path).await,
+        &format!("form[action$='/resources/{rid}'] button:not([name])"),
+    );
+    bad.set("url", "https://exa mple.org/a b");
+    let before = state_of(&b);
+    let refused = document(b.submit(&bad, 422).await).await;
+    assert_eq!(state_of(&b), before);
+    let form = refused.select(&format!("form[action$='/resources/{rid}'][data-unsaved]"));
+    assert_eq!(
+        form.select("input[name=url]").attr("value").as_deref(),
+        Some("https://exa mple.org/a b")
+    );
+    let mut bad_add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+    bad_add.set("url", "https://exa mple.org/ b");
+    bad_add.values.remove("archive");
+    let refused = document(b.submit(&bad_add, 422).await).await;
+    assert_eq!(
+        Form::read(&refused, "form[action$='/resources'] button").values["url"],
+        "https://exa mple.org/ b"
+    );
+    assert_eq!(state_of(&b), before);
+}
