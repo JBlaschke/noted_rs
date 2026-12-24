@@ -57,7 +57,9 @@
   /* The stage page of a todo: the same editor, with the stages' statuses and what a save does. */
   .stage-back { margin: 0; }
   .stage-who { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); min-width: 0; }
-  .stage-elsewhere { margin: 0; padding: var(--s1) var(--s2); border-inline-start: 3px solid var(--accent); }
+  .stage-elsewhere, .stage-now { margin: 0; padding: var(--s1) var(--s2); color: var(--fg); }
+  .stage-card.stage-added { border-inline-start: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+  .stage-card.stage-changed { border-inline-start: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--card)); }
   .stage-effects { display: grid; gap: var(--s2); margin-block-start: var(--s3); padding-block-start: var(--s3); border-top: 1px solid var(--line); }
   .stage-effects h3 { margin: 0; font-size: 1rem; }
   .stage-effects ul { display: grid; gap: var(--s1); margin: 0; padding-inline-start: 1.25rem; }

@@ -20,7 +20,7 @@ use noted_core::limits::GRAPH_MAX_NODES;
 use noted_core::ops::{self, OpError, StageDraft};
 use noted_core::{Expect, Hash, Item, ItemId, Stage, StageStatus, Todo};
 use serde::{Deserialize, Deserializer};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The fields of the stage page's form: one `stage_name`, `stage_key` and `stage_id` per card,
 /// one `need` per ticked prerequisite, one `was` per stage that the page drew and one `drop` per
@@ -102,6 +102,8 @@ struct Row {
     has: Has,
     /// Another writer added this stage after the page was drawn.
     elsewhere: bool,
+    /// What the item holds now for a stage whose draft differs (a stale save).
+    now: Option<String>,
 }
 
 impl Row {
@@ -113,6 +115,7 @@ impl Row {
             needs: Vec::new(),
             has: ALL,
             elsewhere: false,
+            now: None,
         }
     }
 
@@ -293,6 +296,7 @@ impl StageForm {
                     name: i < self.stage_name.len(),
                 },
                 elsewhere: false,
+                now: None,
             };
             // The blank card keeps its key for the next blank card: a named one gets its own.
             let taken = submitted == ADD_KEY && row.named();
@@ -359,6 +363,36 @@ impl StageForm {
             blank_named,
         }
     }
+}
+
+/// The ids of `draft` that keep their order relative to `stored` (a longest common subsequence),
+/// so that one stage that moved is the only one that is named as moved.
+fn keeping_place<'a>(draft: &[&'a str], stored: &[&str]) -> HashSet<&'a str> {
+    let (n, m) = (draft.len(), stored.len());
+    let mut len = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            len[i][j] = if draft[i] == stored[j] {
+                len[i + 1][j + 1] + 1
+            } else {
+                len[i + 1][j].max(len[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut kept = HashSet::new();
+    while i < n && j < m {
+        if draft[i] == stored[j] {
+            kept.insert(draft[i]);
+            i += 1;
+            j += 1;
+        } else if len[i + 1][j] >= len[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
 }
 
 /// The key of each stage of a todo on the page: its id, unless a key of the page's own could be
@@ -487,6 +521,7 @@ impl Draft {
                 needs: Vec::new(),
                 has: ALL,
                 elsewhere: true,
+                now: None,
             });
             back.push(stage.id.clone());
         }
@@ -509,6 +544,96 @@ impl Draft {
                 .collect();
         }
         back
+    }
+
+    /// Marks each kept card whose name, needs or place differ from the stage as the item has it
+    /// now (a stale save), whoever made the difference: the draft stays as typed and saving it
+    /// writes it over what the card names. Returns how many cards are marked.
+    fn mark_differences(&mut self, todo: &Todo) -> usize {
+        let kept: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| {
+                let row = &self.rows[i];
+                row.named() && !row.elsewhere && todo.stage(&row.id).is_some()
+            })
+            .collect();
+        let live: HashMap<&str, &Row> = self
+            .rows
+            .iter()
+            .filter(|r| r.named())
+            .map(|r| (r.key.as_str(), r))
+            .collect();
+        let held: HashSet<&str> = live
+            .values()
+            .filter(|r| todo.stage(&r.id).is_some())
+            .map(|r| r.id.as_str())
+            .collect();
+        let draft_order: Vec<&str> = kept.iter().map(|&i| self.rows[i].id.as_str()).collect();
+        let stored_order: Vec<&str> = todo
+            .stages
+            .iter()
+            .map(|s| s.id.as_str())
+            .filter(|id| draft_order.contains(id))
+            .collect();
+        let in_place = keeping_place(&draft_order, &stored_order);
+        let mut marks: Vec<(usize, String)> = Vec::new();
+        for &i in &kept {
+            let row = &self.rows[i];
+            let Some(stage) = todo.stage(&row.id) else {
+                continue;
+            };
+            let mut parts: Vec<String> = Vec::new();
+            if row.name.trim() != stage.name.trim() {
+                let name = stage.name.trim();
+                parts.push(format!(
+                    "named {}",
+                    if name.is_empty() { "(no name)" } else { name }
+                ));
+            }
+            let wanted: BTreeSet<String> = row
+                .needs
+                .iter()
+                .filter_map(|key| live.get(key.as_str()))
+                .map(|r| {
+                    if held.contains(r.id.as_str()) {
+                        r.id.clone()
+                    } else {
+                        format!("new:{}", r.key)
+                    }
+                })
+                .collect();
+            let stored: BTreeSet<String> = stage
+                .needs
+                .iter()
+                .filter(|need| held.contains(need.as_str()))
+                .cloned()
+                .collect();
+            if wanted != stored {
+                let names: Vec<&str> = stage
+                    .needs
+                    .iter()
+                    .filter_map(|need| todo.stage(need))
+                    .map(|s| s.name.trim())
+                    .collect();
+                parts.push(if names.is_empty() {
+                    "needs none".to_owned()
+                } else {
+                    format!("needs {}", names.join(", "))
+                });
+            }
+            if !in_place.contains(row.id.as_str())
+                && let Some(place) = todo.stages.iter().position(|s| s.id == row.id)
+            {
+                parts.push(format!("place {}", place + 1));
+            }
+            if !parts.is_empty() {
+                marks.push((i, parts.join(" · ")));
+            }
+        }
+        let count = marks.len();
+        for (i, now) in marks {
+            self.rows[i].now = Some(now);
+        }
+        count
     }
 
     /// The write that the draft asks for: one draft per stage with a name.
@@ -730,7 +855,7 @@ fn stage_card(card: &Card<'_>) -> Html {
     };
     let stored = card.todo.stage(&row.id);
     html! {
-        li.stage-card id=(id) {
+        li.stage-card.stage-added[row.elsewhere].stage-changed[row.now.is_some()] id=(id) {
             @if keep(has.id) { input type="hidden" name="stage_id" value=(&row.id); }
             @if keep(has.key) { input type="hidden" name="stage_key" value=(&row.key); }
             div.stage-head {
@@ -749,7 +874,10 @@ fn stage_card(card: &Card<'_>) -> Html {
                 }
             }
             @if row.elsewhere {
-                p.page-muted.stage-elsewhere { "Added elsewhere: another change put this stage here after you opened the page." }
+                p.stage-elsewhere { strong { "Added elsewhere: " } "another change put this stage here after you opened the page." }
+            }
+            @if let Some(now) = &row.now {
+                p.stage-now { strong { "In the item now: " } (now) }
             }
             @if keep(has.name) {
                 label.stage-name { "Name" input name="stage_name" value=(&row.name) autocomplete="off"; }
@@ -1149,10 +1277,20 @@ pub async fn save(
                 let gone = draft.leave_out(todo);
                 was.retain(|stage| todo.stage(stage).is_some());
                 was.extend(draft.put_back(todo, &was));
+                let marked = draft.mark_differences(todo);
                 let mut said = STALE.to_owned();
                 if !gone.is_empty() {
                     said.push_str(". Removed in the meantime and left out: ");
                     said.push_str(&gone.join(", "));
+                }
+                match marked {
+                    0 => {}
+                    1 => said.push_str(
+                        ". 1 card is marked \"In the item now\": it differs from the item as it is now, and saving again writes your draft over it",
+                    ),
+                    n => said.push_str(&format!(
+                        ". {n} cards are marked \"In the item now\": they differ from the item as it is now, and saving again writes your draft over them"
+                    )),
                 }
                 sentence = Some(said);
             }

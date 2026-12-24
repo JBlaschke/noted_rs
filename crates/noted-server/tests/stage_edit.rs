@@ -430,6 +430,9 @@ async fn a_stale_hash_is_409_even_when_the_draft_equals_the_stored_item() {
         let page = document(response).await;
         assert!(alert(&page).contains("This todo changed after you opened this page"));
         assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        // Nothing differs from the item now, so no card is marked and the banner says so.
+        assert!(!page.select(".stage-now, .stage-changed").exists());
+        assert!(!alert(&page).contains("marked"));
         // The page carries the current version, and saving that is the no-op it should be.
         let retry = Post::read(&page, SAVE, order);
         assert_eq!(retry.values("hash"), [hash_of(&b, T2).to_string()]);
@@ -579,6 +582,181 @@ async fn a_stage_removed_elsewhere_is_named_and_left_out_and_a_new_one_is_never_
     send(&b, &retry, 303).await;
     let names: Vec<_> = stages(&b, T4).into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["Quote", "Pay"]);
+}
+
+/// The 409 redraw of `post` after another writer's `change`: nothing is written, and the page
+/// is the draft with the version of now.
+async fn stale_after(b: &Browser, id: &str, post: &Post, change: StagesEdit) -> Document {
+    edit(b, id, change);
+    let before = snapshot(b);
+    let events_before = events(b, id);
+    let page = document(send(b, post, 409).await).await;
+    assert_eq!(snapshot(b), before, "a stale save writes nothing");
+    assert_eq!(events(b, id), events_before);
+    assert!(page.select("main form[data-draft][data-unsaved]").exists());
+    assert_eq!(values_of(&page, "hash"), [hash_of(b, id).to_string()]);
+    page
+}
+
+fn now_lines(page: &Document) -> Vec<(String, String)> {
+    page.select("li.stage-card:has(.stage-now)")
+        .iter()
+        .map(|card| {
+            (
+                card.select("input[name=stage_id]")
+                    .attr("value")
+                    .unwrap()
+                    .to_string(),
+                card.select(".stage-now").text().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_rename_made_elsewhere_marks_the_card_with_the_name_now_and_saving_again_is_the_authors_choice()
+ {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, post) = editor(&b, T1, order).await;
+        let change = StagesEdit::Rename {
+            stage: "s20001".into(),
+            name: "Renamed by B".into(),
+        };
+        let page = stale_after(&b, T1, &post, change).await;
+        // The draft is as typed, and the card says what the item holds now: nothing else is marked.
+        assert_eq!(values_of(&page, "stage_name")[0], "Request Okta PAM OPA");
+        assert_eq!(
+            now_lines(&page),
+            [(
+                "s20001".to_owned(),
+                "In the item now: named Renamed by B".to_owned()
+            )]
+        );
+        assert!(page.select("#stage-0").is(".stage-changed"));
+        assert!(!page.select("#stage-1").is(".stage-changed"));
+        let said = alert(&page);
+        assert!(
+            said.contains("1 card is marked \"In the item now\"")
+                && said.contains("saving again writes your draft over it"),
+            "{said}"
+        );
+        // `was` stays ids only.
+        assert_eq!(values_of(&page, "was"), ["s20001", "s20002", "s20003"]);
+        // Saving the redraw writes the draft over B's name: the author was told.
+        let retry = Post::read(&page, SAVE, order);
+        send(&b, &retry, 303).await;
+        assert_eq!(stages(&b, T1)[0].name, "Request Okta PAM OPA");
+    }
+}
+
+#[tokio::test]
+async fn a_move_made_elsewhere_marks_the_stage_that_moved_with_its_place_now() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T1, Order::Rendered).await;
+    let change = StagesEdit::Move {
+        stage: "s20003".into(),
+        to: 0,
+    };
+    let page = stale_after(&b, T1, &post, change).await;
+    assert_eq!(
+        now_lines(&page),
+        [("s20003".to_owned(), "In the item now: place 1".to_owned())]
+    );
+    // The draft keeps the order that the author saw.
+    assert_eq!(
+        &values_of(&page, "stage_id")[..3],
+        ["s20001", "s20002", "s20003"]
+    );
+    assert!(alert(&page).contains("1 card is marked"));
+    let retry = Post::read(&page, SAVE, Order::Rendered);
+    send(&b, &retry, 303).await;
+    let ids: Vec<_> = stages(&b, T1).into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, ["s20001", "s20002", "s20003"]);
+}
+
+#[tokio::test]
+async fn a_change_of_needs_made_elsewhere_marks_the_card_with_the_needs_now() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T1, Order::Rendered).await;
+    let change = StagesEdit::SetNeeds {
+        stage: "s20003".into(),
+        needs: vec!["s20001".into()],
+    };
+    let page = stale_after(&b, T1, &post, change).await;
+    assert_eq!(
+        now_lines(&page),
+        [(
+            "s20003".to_owned(),
+            "In the item now: needs Request Okta PAM OPA".to_owned()
+        )]
+    );
+    // The chips are the draft's: every one that was ticked still is.
+    assert_eq!(
+        page.select("main form[data-draft] input[name=need][checked]")
+            .length(),
+        3
+    );
+    assert_eq!(
+        page.select("#stage-2 input[name=need][checked]").length(),
+        2
+    );
+
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T1, Order::Rendered).await;
+    let change = StagesEdit::SetNeeds {
+        stage: "s20003".into(),
+        needs: vec![],
+    };
+    let page = stale_after(&b, T1, &post, change).await;
+    assert_eq!(
+        now_lines(&page),
+        [(
+            "s20003".to_owned(),
+            "In the item now: needs none".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_draft_that_equals_the_item_now_marks_nothing_and_a_name_is_shown_as_text() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T2, Order::Rendered).await;
+    let patch = ops::ItemPatch {
+        title: Some("Another title".into()),
+        ..Default::default()
+    };
+    ops::update_item(&b.store, &item_id(T2), patch, Expect::Any, "other-device").unwrap();
+    let before = snapshot(&b);
+    let page = document(send(&b, &post, 409).await).await;
+    assert_eq!(snapshot(&b), before);
+    assert!(
+        !page
+            .select(".stage-now, .stage-changed, .stage-added")
+            .exists()
+    );
+    assert!(!alert(&page).contains("marked"), "{}", alert(&page));
+
+    // A name that is markup is text in the mark.
+    let (_, post) = editor(&b, T2, Order::Rendered).await;
+    let page = stale_after(
+        &b,
+        T2,
+        &post,
+        StagesEdit::Rename {
+            stage: "s30001".into(),
+            name: "<b>Bold</b> & \"quoted\"".into(),
+        },
+    )
+    .await;
+    assert!(!page.select(".stage-now b").exists());
+    assert_eq!(
+        now_lines(&page),
+        [(
+            "s30001".to_owned(),
+            "In the item now: named <b>Bold</b> & \"quoted\"".to_owned()
+        )]
+    );
 }
 
 #[tokio::test]
