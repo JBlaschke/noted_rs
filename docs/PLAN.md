@@ -2709,7 +2709,8 @@ path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link l
   (`parents.js`) adds Find, the live "Chosen" line, the scroll to the chosen row and Cancel's
   restore, and nothing else; the page is complete without it.
 * Accept: the case "Parent tree" of §11, each line by a test, among them the bound
-  (`MAX_ITEM_ROWS`, with the sentence), the item and its subtree not offered, "Top level" as the
+  (`MAX_ITEM_ROWS`, with the sentence of each page), lost items under "Lost and found" and
+  choosable (a copy of `store-damaged`), the item and its subtree not offered, "Top level" as the
   value `""`, a gone parent as "Unavailable parent (ID)", a 409 and a 422 with the choice ticked
   and nothing written, the wider view's `?q=`, and that the editor and new-item pages post
   `parent` with their form; `node --check js/parents.js`; no `data-pick=parent` and no inline

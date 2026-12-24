@@ -130,18 +130,29 @@ checked radio. Rows:
 * The item itself is listed dimmed at its place with the words "this item" and **no radio**; the
   items below it are not listed (a row says "and 5 below it"). Nothing that would make a cycle can be chosen.
 * The list never has more than `limits::MAX_ITEM_ROWS` (2000) rows. The path to the current parent
-  is always drawn; the rest fills up in tree order; when rows are left out the panel says "Showing 2000
-  of 3154 items. Find the rest in the wider view." and the wider view's search answers from the whole index
-  (its answer is bounded by the same number).
+  is always drawn; the rest fills up in tree order; when rows are left out the panel says what to do
+  **by the page**, because only the item page has the wider view and the script's Find searches only the
+  rows that were drawn: on the item page "Showing 2000 of 3154 items. Find the rest in the wider view."
+  (the wider view's search answers from the whole index, bounded by the same number); on the editor page
+  "Showing 2000 of 3154 items. Use the item page to move it under an item that is not listed."; on the
+  new-item page "Showing 2000 of 3154 items. Create it, then use Move on its page to put it under an item
+  that is not listed."
+* **Lost items.** An item that is lost (its parent is gone, or it is in a parent cycle: `Index::lost`) is
+  drawn after the roots under a dim row "Lost and found" (a heading: no radio, no triangle) with its subtree,
+  at the depth of a root, and can be chosen as a parent like any other row; `parent_entries` lists them today
+  (`pages/item.rs:616`) and the Items view draws them there (DESIGN §10.2 "Items"). The TUI outline takes the
+  same rows from `Index::items` (`ItemRow::lost`).
 
 **(2) Editor page, details column (about 300 px).** A row "Parent" with the path of the parent in
 wrapped text and a `[Choose…]` pop-over button; the pop-over holds the same tree with the Find field,
-without the "Wider view" link when the page has unsaved text (the link would leave the page; the
-editor already guards leaving, `data-protect-open`, but a second way out is not needed) and with
-"Wider view" otherwise. The field posts `parent` with the rest of the editor form, as the `<select>` did.
+without a "Wider view" link, on every draw of the page (the link would leave a page that can hold
+unsaved text, and a 409 or 422 draws it again with `data-unsaved`; the editor guards leaving, `data-protect-open`,
+but a second way out is not needed, and a page that cannot tell its state does not offer one); the move to a parent
+that is not listed is the item page's. The field posts `parent` with the rest of the editor form, as the `<select>` did.
 
 **(3) New-item page.** The same Parent field. The tree has no item to leave out and no "now"; the row of
-the `parent` given in the address (`/items/new?parent=ID`) is chosen and its path open. No wider view.
+the `parent` given in the address (`/items/new?parent=ID`) is chosen and its path open. No wider view, for the
+reason of (2) and because the item does not exist yet.
 
 **(4) The wider view, `GET /items/{id}/move`, 1280 px and 1920 px.** A page in the main column (about 900 and
 1200 px wide) with the same markup and no panel: the Find field, "Now under", the tree at full width (the
@@ -158,7 +169,8 @@ pop-over does.
 | One level, ten items | Nothing is folded; the path line is one segment. |
 | Long titles | Rows wrap to two lines and are cut with "…"; "Chosen" shows the whole title. At 1920 px in the wider view a title of 100 characters fits on one line. |
 | Deep (7 levels or more) | The indent stops; the row has its "in …" line; the path line shows the place. |
-| Many (over 2000) | The bound and the sentence above; the wider view searches the whole index. |
+| Many (over 2000) | The bound and the sentence of the page (above); on the item page the wider view searches the whole index, on the editor and new-item pages nothing does and the sentence says where to go. |
+| Lost items | After the roots, under the dim row "Lost and found", each with its subtree, and choosable. |
 | Current parent missing | The line says "Unavailable parent (ID)" (the text `item_edit.rs` already tests, `the_page_of_an_item_that_is_gone_shows_the_parent_the_draft_chose`), and no row says "now". |
 | Search | Case-insensitive substring of the title. A row stays when it or a row below it matches; the ancestors of a match open; the rest is hidden; "n of N" counts the matches. An empty search restores the folds the owner had. "No item has that in its title" when nothing matches. Esc in the field clears it and does nothing else. |
 | Stale (409) | The item changed after the page was drawn. The item page is drawn again with the pop-over open, `data-unsaved`, the chosen radio ticked and its path opened, the plain sentence, and the current version beside it (as now). The `hash` of the form is the one the author saw. |

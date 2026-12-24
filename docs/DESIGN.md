@@ -6888,8 +6888,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     confirmation), Labels (the picker of §10.3 with `POST /items/{id}/labels`: `label`, `was`,
     `new`), Due (`POST /items/{id}` with `intent=due` and `due`, v1.2's due form; [Save] [Clear]
     [Cancel]; "Clear" posts `clear=1` and wins over a typed date) and Parent (`POST /items/{id}/move` with `action=to` and `parent`, as in v1.2,
-    with a picker of the possible parents in tree order, indented, the item and its descendants
-    left out; **Changed (M11, D46):** the picker is the tree of "Parent tree" below; the row also has "↑" and "↓", the `up` and `down` actions with their
+    with the tree of "Parent tree" below (M11, D46), which leaves out the item and its
+    descendants; the row also has "↑" and "↓", the `up` and `down` actions with their
     `neighbour`). A refused form (409, 422) draws the page
     with that row's panel open, the typed values and `data-unsaved`; the others stay closed. A
     live refresh keeps an open panel (`data-protect-open`) and replaces the rest
@@ -6942,20 +6942,17 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   create-only** (`ItemForm.kind` and `workflow` are "Create only" in v1.2, and no op changes
   either of an item that exists): on `/items/new` they are controls (a radio pair; a `<select>`
   for a todo only); on `/items/{id}/edit` they are plain values, with no input and no name, as
-  the item page shows them. **Changed (M11, D46): the Parent control is the tree of "Parent
-tree" below, a pop-over of the details column whose radios are named `parent` and are posted
-with or without a script; the `<select>` and the script-only Parent picker described in this
-paragraph and the next are gone, and what is said of them applies to the Labels picker
-only.** **The Labels and Parent pickers are script-only and unnamed:** with
-  a script the Labels summary is the pills and its picker (§10.3 "Picker") writes into the
-  value of the `tags` text field, and the Parent summary is the parent's title and its picker
-  (one choice) sets the `parent` `<select>`; without a script the text field and the `<select>`
-  of v1.2 are the controls. With a script they stay in the form and are the only things posted,
-  but are not shown (the `hidden` attribute); the summary is drawn from the picker's rows, which
-  the server draws (a label's pill as the item page draws it, a parent's title without the
-  indent), and follows every change of the field (a tick, Cancel, typing): a word that no row
-  has shows as typed, and no label shows as "None". The picker's own inputs carry no `name` here, so the only fields
-  that are posted are the ones listed next. The page is **one form with one `hash`** (the
+  the item page shows them. **Parent is the tree of "Parent tree" below (M11, D46):** a row with the parent's path as
+  wrapped text and a "Choose…" pop-over of the details column whose radios are named `parent`;
+  they are posted with or without a script, and no other control of the page posts `parent`.
+  **Labels is the one script-only, unnamed picker:** with a script its summary is the pills and
+  its picker (§10.3 "Picker", kind `Into`) writes into the value of the `tags` text field;
+  without a script the text field is the control. With a script the field stays in the form and
+  is the only thing posted for the labels, but is not shown (the `hidden` attribute); the summary
+  is drawn from the picker's rows, which the server draws (a label's pill as the item page draws
+  it), and follows every change of the field (a tick, Cancel, typing): a word that no row has
+  shows as typed, and no label shows as "None". The picker's own inputs carry no `name`, so the
+  only fields that are posted are the ones listed next. The page is **one form with one `hash`** (the
   item's), with the fields `title`, `tags`, `due`, `parent`, `kind`, `workflow`, `body`,
   `escaped_body`, `hash` and `intent`; no field is added or renamed (`kind` and `workflow` are
   posted by the create page only).
@@ -6970,10 +6967,10 @@ only.** **The Labels and Parent pickers are script-only and unnamed:** with
     item against `hash`, checks the parent against the live index, and writes the item, the
     `moved` event and, if the labels changed, the `labels` event in one batch, with the new
     parent and its ancestors as dependencies of that batch: never two writes, and a stale save
-    writes nothing. No op is added and `ItemPatch` is not changed. The edit page's `<select>`
-    (v1.2 draws it on `/items/new` only) keeps the item's present parent selected (an unknown
-    one as "Unavailable parent") and leaves out the item and its descendants (`parent_select`
-    with `exclude`), so a save that does not touch it is no move.
+    writes nothing. No op is added and `ItemPatch` is not changed. The edit page's Parent tree
+    keeps the item's present parent ticked (an unknown one as the row "Unavailable parent (ID)")
+    and leaves out the item and its descendants (`parent_tree` with `exclude`), so a save that
+    does not touch it posts the present parent and is no move.
   * **The item's place among its new siblings.** `save_edited_item` calls `prepare` with no
     placement window and never computes a `position`: `edited` carries the `position` key the
     item had, so the item keeps that key, byte for byte, under the new parent (`ops.rs`,
@@ -7085,12 +7082,13 @@ the wireframes).**
   `title` attribute), a mark for a todo, the number of items below a closed branch, the word
   "now" on the current parent, and from depth seven a second line "in PARENT" (the parent's
   title, one line, cut). The item itself is a dimmed row "this item" with no radio, and the line
-  "and N below it" in place of its subtree. At most `MAX_ITEM_ROWS` rows are drawn (the path to
-  the current parent first, then tree order); when rows are left out the panel says "Showing
-  2000 of N items. Find the rest in the wider view." (on the editor and new-item pages: "Find the
-  rest by typing in Find", which then needs the script; the wider view's search is not
-  reachable from there, so those pages say "Use the item page to move it under an item that is
-  not listed"). **States:** no other item: "Top level" and the dimmed row, with the sentence
+  "and N below it" in place of its subtree. An item that is lost (its parent is gone, or it is in a parent cycle: `Index::lost`) is drawn after the roots under a dim row "Lost and found" (a heading: no radio, no triangle) with its subtree, at the depth of a root, and **can be chosen as a parent like any other row**, as `parent_entries` lists it today (`pages/item.rs`) and as the Items view draws it (§10.2 "Items": after the others under "Lost and found"); the TUI outline gets the same rows from `Index::items` (`ItemRow::lost`). At most `MAX_ITEM_ROWS` rows are
+  drawn (the path to the current parent first, then tree order); when rows are left out the
+  panel says, by page, because Find searches only the rows that were drawn and only the item
+  page has the wider view: on the item page "Showing 2000 of N items. Find the rest in the wider
+  view."; on the editor page "Showing 2000 of N items. Use the item page to move it under an
+  item that is not listed."; on the new-item page "Showing 2000 of N items. Create it, then use
+  Move on its page to put it under an item that is not listed." **States:** no other item: "Top level" and the dimmed row, with the sentence
   "There is no other item to move this under" and [Move] disabled; a current parent that is
   gone: the line "Unavailable parent (ID)" and no row marked "now" (the sentence the present
   tests read); a search with no match: "No item has that in its title". **Script (a gesture,
@@ -7593,7 +7591,7 @@ form post without JavaScript.
   (the Board's `to`, for one). **Save** is the form's submit button and writes once; **Cancel**
   is a link to the same page and, with a script, also closes the panel and puts the ticks back.
   **`Into`**: the picker sits inside a larger form whose fields stay as they are (the editor's
-  `tags`, one comma-separated text field, and `parent`, one `<select>`). Its boxes have no name
+  `tags`, one comma-separated text field). Its boxes have no name
   and the block is `hidden` until a script shows it; the script writes the ticked values into
   the form's own field of that name, which stays the only thing posted. Without a script that
   form shows its v1.2 field and nothing else, and no key is ever repeated. Without a script an
@@ -8648,7 +8646,7 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     event of a write is one `labels` event;
   * the same posts work with no script (the tests post the form fields as a browser does);
     Cancel is a link and writes nothing;
-  * Parent: the picker offers no descendant of the item and not the item; `action=to`,
+  * Parent: the tree (M11, D46) offers no descendant of the item and not the item; `action=to`,
     `up` and `down` are as v1.2 (`tree_actions_respect_original_confirmations_and_neighbours`
     moves to `item_page.rs` unchanged);
   * Due: Save writes `due` with `intent=due`, Clear writes none; the body's CR LF, lone CR,
@@ -8698,8 +8696,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     one of its descendants is 422 (`OpError::Cycle`), an id that is no item is 422
     (`OpError::NotFound`): each draws the editor with every typed field and `data-unsaved`, and
     the store is unchanged byte for byte; a stale `hash` with a changed `parent` is 409 and
-    writes nothing; the edit page's `<select>` offers neither the item nor a descendant and keeps
-    an unknown present parent as "Unavailable parent";
+    writes nothing; the edit page's Parent tree (M11, D46) offers neither the item nor a descendant and
+    keeps an unknown present parent as the row "Unavailable parent (ID)";
   * Kind and Workflow are create-only: the HTML of `/items/{id}/edit` has no control named
     `kind` or `workflow` (the values are text), the HTML of `/items/new` has both, and a post to
     an item that exists with `kind` or `workflow` changes neither;
@@ -8708,9 +8706,10 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `submitted_text`), including when the body is posted escaped (`escaped_body`); the details
     fields add no field that needs a byte rule of their own (`tags`, `due`, `parent` and
     `title` are single-line values, a line break or NUL in one is a 422, never written);
-  * the pickers of Labels and Parent are script-only and unnamed: the form's controls that have a
-    `name` are exactly `title`, `tags`, `due`, `parent`, `body`, `hash`, `intent` and, on
-    `/items/new`, `kind` and `workflow` (the test reads the page's HTML); a labels change beside the
+  * the Labels picker is script-only and unnamed and the Parent tree is named by its radios: the
+    form's controls that have a `name` are exactly `title`, `tags`, `due`, `parent` (the radios),
+    `body`, `hash`, `intent` and, on `/items/new`, `kind` and `workflow` (the test reads the
+    page's HTML); a labels change beside the
     text through the picker's value in `tags` writes once; `:w`
     saves the whole form and `:q` leaves only when the whole form is clean (`node` test of
     `editor-glue.js` with a stub editor);
@@ -9145,7 +9144,12 @@ weaken it. Each case below names the package and the file it goes in.
   "Unavailable parent (ID)" and no "now"; a title with markup characters is escaped; a title of
   400 characters is cut with its whole text in the `title` attribute; a row at depth seven has
   its "in PARENT" line and a row at depth six has none; the rows never exceed `MAX_ITEM_ROWS`,
-  the path to the current parent is in them, and the sentence says how many are left out; the
+  the path to the current parent is in them, and the sentence says how many are left out, with
+  the words of the page (the wider view on the item page; "Use the item page …" on the editor
+  page; "Create it, then use Move …" on the new-item page, which has no "Wider view" link and no
+  sentence that names Find); on a copy of `store-damaged` the orphan and the two cycles are drawn
+  after the roots under "Lost and found", the heading has no radio, and each lost item has one
+  and can be chosen; the
   wider view `GET /items/{id}/move?q=` draws only the matching rows and their ancestors, all
   open, and "No item has that in its title" for none; 404 for an id that is not an item; `POST
   /items/{id}/move` is the existing route and these cases post to it with the radio's value: to a
