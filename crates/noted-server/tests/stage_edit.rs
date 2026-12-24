@@ -1933,3 +1933,38 @@ async fn the_workflow_filters_know_no_entry_for_own_stages_and_a_slug_does_not_m
             .contains("my own stages")
     );
 }
+
+// R156-5: a picture that dag.js leaves without a width is drawn at a floor of its own width, so
+// that a label stays 9 px or more and the box scrolls, not the page. The sheet names a layer by
+// the x of its first node, so it must agree with `pages::dag` on where a layer starts.
+#[test]
+fn the_graph_floor_names_every_layer_by_the_x_the_drawing_gives_it() {
+    use noted_server::pages::dag::{NODE_W, OFFSET_X, origin};
+    let css = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/css/workflows.css"
+    ))
+    .unwrap();
+    // The labels are 12 units and the root font is 15 px (`:root` of base.css).
+    for layers in 4..=24_usize {
+        let x = origin(layers - 1, 0).0;
+        let natural = (x + NODE_W + OFFSET_X) as f64;
+        let selector = format!("svg:not([width]):has(> g[transform^=\"translate({x} \"])");
+        let rule = css
+            .lines()
+            .find(|line| line.contains(&selector))
+            .unwrap_or_else(|| panic!("no floor for {layers} layers (x = {x})"));
+        let rem: f64 = rule
+            .split("min-width:")
+            .nth(1)
+            .and_then(|rest| rest.split("rem").next())
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no min-width in {rule}"));
+        let scale = rem * 15.0 / natural;
+        assert!(
+            (0.75..=1.0).contains(&scale),
+            "{layers} layers: the floor draws it at scale {scale:.2}, a label of {:.1} px",
+            12.0 * scale
+        );
+    }
+}
