@@ -552,3 +552,50 @@ printf '%s' "$1" > draft-path
     );
     assert_eq!(fs::read(draft).unwrap(), typed.as_bytes());
 }
+
+// M11 (WP-151): `noted link` takes an address as the address bar shows it. The host and the
+// token are made up.
+#[test]
+fn link_takes_an_address_as_the_bar_shows_it_and_stores_it_encoded() {
+    let dir = fixture("store-v12");
+    let d = dir.path();
+    let store = Store::open(d).unwrap();
+    let token = "FAKE".repeat(16);
+    let mut raw = format!(
+        "  https://example.org/science/workflows?region=xx-test-1&configoverride={{\"features\":{{\"url\":\"https://storage.example.org/p/{token}/o/demo.json\""
+    );
+    let mut n = 0;
+    while raw.len() < 900 {
+        raw.push_str(&format!(",\"flag-{n}\":false"));
+        n += 1;
+    }
+    raw.push_str("}}\n");
+    let stored = raw
+        .trim()
+        .replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('"', "%22");
+
+    let start = head(&store);
+    run(d, &["link", T1, &raw, "--title", "pasted"], 0, false);
+    assert_eq!(paths(&store, start), [format!("items/{T1}.md")]);
+    let urls = |dir: &Path| -> Vec<String> {
+        list(dir, &["show", T1, "--json"])["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["url"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(urls(d).contains(&stored), "{:?}", urls(d));
+    assert!(run(d, &["show", T1], 0, false).0.contains(&stored));
+
+    // An address that cannot be repaired is refused as before, and nothing is written.
+    let start = head(&store);
+    let (_, stderr) = run(d, &["link", T1, "https://exa mple.org/a b"], 1, false);
+    assert!(
+        stderr.contains("expected an absolute HTTP or HTTPS URL"),
+        "{stderr}"
+    );
+    assert_eq!(paths(&store, start), Vec::<String>::new());
+}
