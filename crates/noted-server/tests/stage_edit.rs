@@ -1034,11 +1034,12 @@ async fn a_made_up_post_is_refused_and_writes_nothing() {
     send(&b, &unknown_row, 400).await;
     let mut no_hash = post.clone();
     no_hash.without("hash");
-    let page = document(send(&b, &no_hash, 422).await).await;
-    assert!(alert(&page).contains("invalid item version"));
+    // A version that cannot be read is a version nobody saw: stale, not a different refusal.
+    let page = document(send(&b, &no_hash, 409).await).await;
+    assert!(alert(&page).contains("This todo changed after you opened this page"));
     let mut bad_hash = post.clone();
     bad_hash.set("hash", 0, "not a hash");
-    send(&b, &bad_hash, 422).await;
+    send(&b, &bad_hash, 409).await;
     let mut unknown_id = post.clone();
     unknown_id.set("stage_id", 0, "zzzzzz");
     send(&b, &unknown_id, 422).await;
@@ -1051,6 +1052,56 @@ async fn a_made_up_post_is_refused_and_writes_nothing() {
     stray.push("drop", "s99999");
     send(&b, &stray, 303).await;
     assert_eq!(snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn an_unreadable_hash_is_stale_and_no_redraw_ever_invents_a_version() {
+    let added = StagesEdit::Add {
+        name: "Added by B".into(),
+        after: None,
+    };
+    // A save: the redraw puts back what the author never saw, names it, and carries the version
+    // of now; saving that keeps it.
+    for bad in ["zz", ""] {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T4, Order::Rendered).await;
+        edit(&b, T4, added.clone());
+        let before = snapshot(&b);
+        post.set("hash", 0, bad);
+        let page = document(send(&b, &post, 409).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert!(alert(&page).contains("This todo changed after you opened this page"));
+        assert_eq!(page.select("li.stage-card .stage-elsewhere").length(), 1);
+        assert_eq!(values_of(&page, "hash"), [hash_of(&b, T4).to_string()]);
+        let retry = Post::read(&page, SAVE, Order::Rendered);
+        send(&b, &retry, 303).await;
+        let names: Vec<_> = stages(&b, T4).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Quote", "Order", "Added by B"]);
+    }
+    // An action that draws the page again keeps the hash as it came, absent or not: the next
+    // save is refused as stale, and then it puts the stage back.
+    for action in ["draw", "add"] {
+        for bad in [Some("zz"), None] {
+            let b = Browser::new("store-v12", true).await;
+            let (_, mut post) = editor(&b, T4, Order::Rendered).await;
+            edit(&b, T4, added.clone());
+            match bad {
+                Some(text) => post.set("hash", 0, text),
+                None => post.without("hash"),
+            }
+            let mut again = post.at(&format!("/items/{T4}/workflow"));
+            again.push("action", action);
+            let page = document(send(&b, &again, 200).await).await;
+            assert_eq!(values_of(&page, "hash"), [bad.unwrap_or_default()]);
+            let retry = Post::read(&page, SAVE, Order::Rendered);
+            let page = document(send(&b, &retry, 409).await).await;
+            assert_eq!(page.select("li.stage-card .stage-elsewhere").length(), 1);
+            let retry = Post::read(&page, SAVE, Order::Rendered);
+            send(&b, &retry, 303).await;
+            let names: Vec<_> = stages(&b, T4).into_iter().map(|s| s.name).collect();
+            assert!(names.contains(&"Added by B".to_owned()), "{names:?}");
+        }
+    }
 }
 
 #[tokio::test]

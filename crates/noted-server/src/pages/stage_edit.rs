@@ -1177,15 +1177,10 @@ fn save_stages(
     let Some(todo) = &loaded.item.todo else {
         return Ok(Done::NotATodo);
     };
-    let posted: Hash = match form.hash.as_deref().unwrap_or_default().parse() {
-        Ok(hash) => hash,
-        Err(_) => {
-            return Ok(refuse(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid item version",
-                loaded,
-            ));
-        }
+    // A version that cannot be read is a version the author did not see: stale, so that the
+    // redraw puts back and marks what the item has now.
+    let Ok(posted) = form.hash.as_deref().unwrap_or_default().parse::<Hash>() else {
+        return Ok(stale(loaded));
     };
     if posted != loaded.hash {
         return Ok(stale(loaded));
@@ -1328,7 +1323,7 @@ async fn again(
     row: Option<&str>,
 ) -> Result<Response, PageError> {
     let dashboard = state.dashboard();
-    let Loaded { item, hash, origin } = state.blocking(move |store, _| look(store, id)).await?;
+    let Loaded { item, origin, .. } = state.blocking(move |store, _| look(store, id)).await?;
     let Some(todo) = &item.todo else {
         return Ok(plain(
             &user,
@@ -1350,7 +1345,9 @@ async fn again(
             sentence = Some(OpError::LastStage.to_string());
         }
     }
-    let version = form.hash.clone().unwrap_or_else(|| hash.to_string());
+    // The version stays as the form carried it, absent or unreadable included: the next save is
+    // then refused as stale instead of taking a version that its author never saw.
+    let version = form.hash.clone().unwrap_or_default();
     Ok(show(
         &user,
         dashboard,
