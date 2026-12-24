@@ -2752,7 +2752,10 @@ option of `git`) · wave 4 · After: WP-151 and WP-153 merged
   block of §4.2 parses and is written back as it is, that the schema is raised in the same batch
   and the batch's paths are exactly the item and `noted.toml`, that an address with a leading `-`,
   `file://`, `ext::`, whitespace, a credential or a forbidden character is refused with the key of
-  the part, that `clone_command` never starts an argument with `-` and quotes what it must, that
+  the part, that `clone_command()` returns `None` for a stored address `--upload-pack=touch x`
+  and for a stored ref that starts with `-` and otherwise writes `git clone -- ADDRESS` with the
+  quoting of §5.4 (a `'` in a value is `'\''`), that `open_url()` is `None` for a stored
+  `javascript:…` web address, that
   two sides editing different keys of one repository merge, and that an item whose stored `git`
   fails its check is read, shown with a diagnostic, has its title edited and is written back with
   the address byte for byte (a hand-edited `--upload-pack=…` and a `file://` address; `validate`
@@ -2778,8 +2781,10 @@ WP-157 and WP-156 merged
   "Attach file"; a repository's card shows the label, the title, the host, the address, the parts,
   the clone command in `code[data-clone]`, the note, Copy (`data-copy`, a script gesture; absent
   without the script), Open (only with an `open_url()`, `rel="noopener noreferrer"`), Edit (the
-  four fields) and Delete; no Archive, no download; a stored bad address is drawn as text with
-  "this address is not valid" and no Open. The writer of the card tells the kinds apart by
+  four fields) and Delete; no Archive, no download; a card whose stored address or reference fails
+  its check (`clone_command()` is `None`) is drawn with the address as text, "this address fails
+  its check" and the reason, no `code[data-clone]`, no Copy; a web address that fails its check is
+  text and not an `href`. The writer of the card tells the kinds apart by
   `Resource::kind()` and by nothing else.
 * Accept: the cases "Repositories, browser" and the kind-counting cases of §11, each line by a
   test; the three gates; `node --check js/ui.js`; no inline script or style.
@@ -2802,7 +2807,8 @@ WP-152 merged (and WP-153: `cli.rs` and the README block)
   `skeleton.rs` and the commands block of `README.md` that name `repo`.
 * Do: `ui-rework-2.md` §4.2, `DESIGN.md` §5.6 "Repositories and the move outline in the TUI", §6
   "M11 commands" (the second block) and §9 "M11" (Repositories). The Resources panel shows a
-  repository as a row and two lines with the clone command to select; the keys `g`, `r`, `e`,
+  repository as a row and two lines with the clone command to select (a stored address that fails
+  its check: the sentence of the check in place of the command); the keys `g`, `r`, `e`,
   `d`, `o` (the letter of the add key is proposed: if `g` is taken by then, the package chooses
   the nearest free one and says so); `x` and `s` are not offered; each request carries the
   item's hash as drawn. `noted repo` adds; `show` and `show --json` print it; `unlink` removes any
@@ -2919,6 +2925,6 @@ what stays, the look and the report, in short; the orchestrator keeps it.
 | The workflow editor writes half a decision | D42: one form, one `hash`, one `ops::save_workflow`; gestures edit the draft only; WP-139's second review. |
 | A tree browser with a script puts hidden state or a stale choice into a form | Without the script the browser is a complete form of radios, the script only folds, finds and restores; a 409 and a 422 draw the choice again and nothing is written (D46); WP-154's second review. |
 | A todo's stages are saved from a draft that the author never saw in full | `replace_stages` checks `expect` (the item's `hash`) first, so a draft made from an older item is a 409 and nothing is written; the page draws the current stages again and asks for the box `drop` before a stage that has a status or a note goes (D47); WP-153's and WP-156's second reviews. |
-| A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential; `clone_command` puts `--` before the address and quotes what it must; `noted` never runs `git` (D48, D49); WP-157's second review. |
+| A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential when the part is written. Reading is tolerant, so a hand-edited or merged `--upload-pack=…` is stored and shown: `clone_command()` returns `None` for a stored address or reference that fails its check (the front ends show the address as text and no Copy), writes `git clone -- ADDRESS` otherwise, and quotes by the one rule of `DESIGN.md` §5.4; `open_url()` skips a web address that fails its check; `noted` never runs `git` (D48, D49); WP-157b's second review. |
 | A build before M11 (the owner runs previews, and a `noted serve` of an earlier one) meets a repository item | It reads the item as unreadable, and sync stops at that item in both directions, in every round, until that server or client is upgraded: a 422 ends the whole round (`engine.rs`), the later items and every events document stay behind, nothing local is lost. The four keys still join schema 2 (Q31) and the rule is an order of upgrade that nothing fences: every `noted serve` and every syncing device runs an M11 build before the first repository is added. §4.7 "Git resources" (c) has the detail, WP-157a tests it with a remote that answers 422, WP-162 writes it in the README, and the message that hands over the first preview that can add a repository says it first. The owner reads Q31 before WP-157a starts. |
 | A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157 lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |

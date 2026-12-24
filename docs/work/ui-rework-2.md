@@ -402,7 +402,7 @@ unless the kind is one `match`: that is the first rule of the design (D48), `Res
  | Repository   noted_rs · example.org                                              |
  | git@example.org:team/noted_rs.git                              [Copy] [Open]     |
  | branch main · folder docs/                                                       |
- | git clone git@example.org:team/noted_rs.git && git -C noted_rs checkout main     |
+ | git clone -- git@example.org:team/noted_rs.git && git -C noted_rs checkout main  |
  | The design lives here.                                          [Edit] [Delete]  |
  +----------------------------------------------------------------------------------+
 ```
@@ -417,10 +417,16 @@ unless the kind is one `match`: that is the first rule of the design (D48), `Res
   stages only), so no other page changes.
 
 **The clone command** is one pure function in the core, `Repository::clone_command()`, so that the page, the TUI
-and the CLI show the same text: `git clone ADDRESS`, and, when there is a branch, tag or commit and the
+and the CLI show the same text: `git clone -- ADDRESS`, and, when there is a branch, tag or commit and the
 directory git would make can be named (the last part of the path without `.git` and without a trailing `/`),
-` && git -C DIR checkout REF`. An argument that has a character outside `A-Za-z0-9@%+=:,./_-` is put in single
-quotes with an inner `'` written `'\''`. A folder is shown beside the command, not in it.
+` && git -C DIR checkout REF`. Each of ADDRESS, DIR and REF is written bare when it has only characters of
+`A-Za-z0-9@%+=:,./_-` and otherwise in single quotes with an inner `'` written `'\''` (POSIX quoting; a `'` is not
+refused by the checks, so this is what makes it harmless). A folder is shown beside the command, not in it.
+The function returns `Option<String>`: **`None` when the stored address or reference fails its check.** Reading is
+tolerant, so a hand-edited or merged `git = "--upload-pack=touch x"` is stored, and quoting does not make it safe (it
+is still one option of `git clone`); the front ends then show the address as text with "this address fails its
+check" and the reason, and no Copy (`DESIGN.md` §5.4). `open_url()` skips a web address that fails its check, so a
+`javascript:…` is never an `href`.
 
 **Open.** `Repository::open_url()` is the web address when one is stored, else the address itself when it is an
 `http` or `https` one, else none. No list of hosts is kept and nothing is derived from a host name (Q38); an
@@ -432,7 +438,7 @@ quotes with an inner `'` written `'\''`. A folder is shown beside the command, n
  Resources
  > repo  noted_rs · example.org            main  docs/
          git@example.org:team/noted_rs.git
-         git clone git@example.org:team/noted_rs.git && git -C noted_rs checkout main
+         git clone -- git@example.org:team/noted_rs.git && git -C noted_rs checkout main
    link  Slurm sacctmgr manual             slurm.schedmd.com
    file  design.pdf                        1.2 MB
 ```
@@ -485,7 +491,7 @@ receive and push of the item (`store/mod.rs`, `validate_mutation`; `engine.rs`, 
 behave so. `validate` reports exactly three problems of a repository (two or more of the three kinds, a part with
 no `git`, an `archive` on a repository). `check_address`, `check_ref`, `check_folder` and `check_web` live in
 `repository.rs`; the ops call them on the parts they write; a stored failure is a diagnostic of the second class
-that `noted doctor` lists and the pages show as text ("this address is not valid", no Copy, no Open), and it never
+that `noted doctor` lists and the pages show as text ("this address fails its check", no Copy, no Open), and it never
 refuses a write or a transfer: such an item can have its title edited and is written back byte for byte (§4.2
 rule 4 of `DESIGN.md`; WP-157a tests the format side, WP-157b the ops).
 
