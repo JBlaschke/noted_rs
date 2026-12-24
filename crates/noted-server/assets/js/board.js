@@ -29,12 +29,18 @@
   // What the toast says after the answer to a post: the script's own words as a string, or
   // undefined when the toast that the page drew (if it drew one) is what to show. The first
   // argument is what came back: the status, whether it was a 200 (`ok`), whether the page carried
-  // a board and whether its toast has words; `text` is the page's text, which a 503 explains
-  // with. A 409 with a `conflict` is the one answer that the script words itself: the page's
-  // toast tells a user without a script to reload, but the board has been replaced already.
+  // a board and the text of its toast ('' when it has none); `text` is the page's text, which a
+  // 503 explains with. A post with a `conflict` is a drop, and the script words every refusal of
+  // it: a 409 is "it changed elsewhere" (the page's toast tells a user without a script to
+  // reload, but the board has been replaced already) and a 422 is the page's sentence, which
+  // names the neighbours, after `failure`. Undo and a column move show the page's toast.
   function refusal({status, ok, board, note}, {failure, conflict}, text) {
-    if (status === 409 && conflict && board) return `${failure} — ${conflict}`;
-    if (note || ok) return undefined;
+    if (ok) return undefined;
+    if (conflict !== undefined) {
+      if (status === 409 && board) return `${failure} — ${conflict}`;
+      if (status === 422 && note) return `${failure} — ${note}`;
+    }
+    if (note) return undefined;
     return status === 503 ? `${failure} — ${text}` : failure;
   }
   // refusal:end
@@ -332,7 +338,7 @@
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       const note = page.querySelector('[data-move-message] [data-toast]');
       const fresh = page.querySelector('[data-board]');
-      const words = refusal({status: response.status, ok: response.ok, board: !!fresh, note: !!note?.childNodes.length},
+      const words = refusal({status: response.status, ok: response.ok, board: !!fresh, note: note?.textContent.trim() ?? ''},
         {failure, conflict}, page.body.textContent.trim());
       if (words !== undefined) say(words);
       else if (note?.childNodes.length) show(note);
