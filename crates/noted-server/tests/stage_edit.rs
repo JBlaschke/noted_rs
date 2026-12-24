@@ -1,0 +1,1215 @@
+//! The stage page of a todo (§10.2 "The stage page", D47, WP-156): one form, one write through
+//! `ops::replace_stages`, the item's `hash` as drawn and one `was` per stage that was drawn.
+#[allow(dead_code)] // each test binary uses a part of the shared browser
+#[path = "dashboard_forms/by_fixture.rs"]
+mod by_fixture;
+use axum::{http::header, response::Response};
+use by_fixture::{Browser, document};
+use dom_query::Document;
+use noted_core::{
+    DocPath, Expect, Hash, Index, ItemId, Kind, Stage, StageStatus, TodoState,
+    ops::{self, NewItem, Placement, StageDraft, StagesEdit},
+};
+
+/// `store-v12`: Lovelace (done with a note, in progress with a note, not started).
+const T1: &str = "01M8RQKSEG0000000000000002";
+/// Hopper: three stages not started, two with a note.
+const T2: &str = "01M8RQKTDR0000000000000003";
+/// The login node: a stored cycle and a need on a stage that is not there.
+const T3: &str = "01M8RQKVD00000000000000004";
+/// Spare disks: a blocked stage and a stage that needs it, no note.
+const T4: &str = "01M8RQKWC80000000000000005";
+/// One stage, not started.
+const T5: &str = "01M8RQKXBG0000000000000006";
+/// Done, two stages, both done.
+const T6: &str = "01M8RQKYAR0000000000000007";
+/// A note.
+const N1: &str = "01M8RQKRF80000000000000001";
+
+const SAVE: &str = "form[data-draft] > .button-row button[type=submit]";
+
+/// The order of the posted fields: as this page draws them, and as the Workflows page orders
+/// the fields of its form (`was` and `drop` are this page's own and go last).
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    Rendered,
+    Workflows,
+}
+const ORDERS: [Order; 2] = [Order::Rendered, Order::Workflows];
+
+/// What a browser posts: the successful controls of the form, the pressed button last.
+#[derive(Clone, Debug)]
+struct Post {
+    action: String,
+    fields: Vec<(String, String)>,
+}
+
+impl Post {
+    fn read(page: &Document, button: &str, order: Order) -> Self {
+        let form = page.select("main form[data-draft]");
+        assert_eq!(form.length(), 1, "one editor form");
+        let mut fields = Vec::new();
+        for control in form
+            .select("input[name], select[name], textarea[name]")
+            .iter()
+        {
+            let checkable = control.is("input[type=checkbox], input[type=radio]");
+            if control.is("[disabled]") || (checkable && !control.is("[checked]")) {
+                continue;
+            }
+            let value = if control.is("textarea") {
+                control.text().to_string()
+            } else {
+                control.attr("value").unwrap_or_default().to_string()
+            };
+            fields.push((control.attr("name").unwrap().to_string(), value));
+        }
+        let pressed = form.select(button);
+        assert_eq!(pressed.length(), 1, "{button}");
+        assert!(!pressed.is("[disabled]"), "{button} is off");
+        let action = pressed
+            .attr("formaction")
+            .or_else(|| form.attr("action"))
+            .unwrap()
+            .to_string();
+        if let Some(name) = pressed.attr("name") {
+            fields.push((
+                name.to_string(),
+                pressed.attr("value").unwrap_or_default().to_string(),
+            ));
+        }
+        if matches!(order, Order::Workflows) {
+            let (own, rest): (Vec<_>, Vec<_>) = fields
+                .into_iter()
+                .partition(|(name, _)| name == "was" || name == "drop");
+            fields = rest.into_iter().chain(own).collect();
+        }
+        Self { action, fields }
+    }
+
+    fn values(&self, name: &str) -> Vec<&str> {
+        self.fields
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    fn set(&mut self, name: &str, n: usize, value: &str) {
+        self.fields
+            .iter_mut()
+            .filter(|(key, _)| key == name)
+            .nth(n)
+            .unwrap_or_else(|| panic!("no {name} #{n}"))
+            .1 = value.into();
+    }
+
+    fn push(&mut self, name: &str, value: &str) {
+        self.fields.push((name.into(), value.into()));
+    }
+
+    fn remove(&mut self, name: &str, value: &str) {
+        let before = self.fields.len();
+        self.fields.retain(|(k, v)| !(k == name && v == value));
+        assert_eq!(self.fields.len() + 1, before, "no {name}={value}");
+    }
+
+    fn without(&mut self, name: &str) {
+        self.fields.retain(|(key, _)| key != name);
+    }
+
+    fn at(&self, action: &str) -> Self {
+        Self {
+            action: action.into(),
+            fields: self.fields.clone(),
+        }
+    }
+}
+
+async fn send(b: &Browser, post: &Post, status: u16) -> Response {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&post.fields)
+        .finish();
+    b.request("POST", &post.action, &body, status).await
+}
+
+async fn page_of(b: &Browser, id: &str) -> Document {
+    b.get(&format!("/items/{id}/workflow")).await
+}
+
+async fn editor(b: &Browser, id: &str, order: Order) -> (Document, Post) {
+    let page = page_of(b, id).await;
+    let post = Post::read(&page, SAVE, order);
+    (page, post)
+}
+
+fn item_id(id: &str) -> ItemId {
+    id.parse().unwrap()
+}
+
+fn stages(b: &Browser, id: &str) -> Vec<Stage> {
+    ops::load_item(&b.store, &item_id(id))
+        .unwrap()
+        .0
+        .todo
+        .unwrap()
+        .stages
+}
+
+fn hash_of(b: &Browser, id: &str) -> Hash {
+    b.store
+        .read(&DocPath::item(&item_id(id)))
+        .unwrap()
+        .unwrap()
+        .1
+}
+
+fn snapshot(b: &Browser) -> (Vec<(DocPath, Hash)>, u64) {
+    (b.store.list().unwrap(), b.store.head_seq())
+}
+
+fn events(b: &Browser, id: &str) -> Option<Vec<u8>> {
+    b.store
+        .read(&DocPath::events(&item_id(id)))
+        .unwrap()
+        .map(|(bytes, _)| bytes)
+}
+
+/// The paths written after `seq`, once each, in order of writing.
+fn written_since(b: &Browser, seq: u64) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for change in b.store.feed_changes(seq, 100).unwrap().changes {
+        if !paths.contains(&change.path.to_string()) {
+            paths.push(change.path.to_string());
+        }
+    }
+    paths
+}
+
+fn location(response: &Response) -> String {
+    response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn values_of(page: &Document, name: &str) -> Vec<String> {
+    page.select(&format!("main form[data-draft] input[name={name}]"))
+        .iter()
+        .map(|c| c.attr("value").unwrap_or_default().to_string())
+        .collect()
+}
+
+fn alert(page: &Document) -> String {
+    page.select("main p[role=alert]").text().to_string()
+}
+
+fn put(b: &Browser, title: &str, own_stages: bool) -> ItemId {
+    let new = NewItem {
+        title: title.into(),
+        kind: Kind::Todo,
+        place: Placement::Last(None),
+        own_stages,
+        ..Default::default()
+    };
+    ops::create_item(
+        &b.store,
+        &Index::build(&b.store).unwrap(),
+        new,
+        "fixture-device",
+    )
+    .unwrap()
+    .0
+}
+
+fn edit(b: &Browser, id: &str, edit: StagesEdit) {
+    ops::edit_stages(&b.store, &item_id(id), edit, Expect::Any, "other-device").unwrap();
+}
+
+#[tokio::test]
+async fn the_page_draws_the_editor_with_the_statuses_the_hash_and_one_was_per_stage() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (page, post) = editor(&b, T1, order).await;
+        assert_eq!(
+            page.select("main h1").text().as_ref(),
+            "Stages of Onboard new user: A. Lovelace"
+        );
+        assert!(
+            page.select("main a[href='/items/01M8RQKSEG0000000000000002']")
+                .text()
+                .contains("Back to item")
+        );
+        assert_eq!(
+            page.select("[data-origin]").text().as_ref(),
+            "Started from workflow New user account. These stages belong to this todo; the workflow is not changed."
+        );
+        let form = page.select("main form.workflow-editor[data-draft]");
+        assert_eq!(
+            form.attr("action").unwrap().as_ref(),
+            format!("/items/{T1}/workflow")
+        );
+        assert!(!form.is("[data-unsaved]"));
+        assert_eq!(post.values("hash"), [hash_of(&b, T1).to_string()]);
+        assert_eq!(post.values("was"), ["s20001", "s20002", "s20003"]);
+        assert_eq!(post.values("needs_present"), ["1"]);
+        assert_eq!(
+            &post.values("stage_id")[..3],
+            ["s20001", "s20002", "s20003"]
+        );
+        assert_eq!(
+            &post.values("stage_key")[..3],
+            ["s20001", "s20002", "s20003"]
+        );
+        assert_eq!(
+            &post.values("stage_name")[..3],
+            [
+                "Request Okta PAM OPA",
+                "Provision Slurm account",
+                "Send welcome mail"
+            ]
+        );
+        assert_eq!(
+            post.values("need"),
+            ["s20002:s20001", "s20003:s20001", "s20003:s20002"]
+        );
+        // The blank card that a script copies, and no field that the item does not have.
+        assert_eq!(post.values("stage_key")[3], "new");
+        assert_eq!(post.values("stage_id")[3], "");
+        assert_eq!(post.values("stage_name")[3], "");
+        assert!(!page.select("main [name=stage_description], main [name=description], main select, main textarea").exists());
+        // The statuses are read-only: on the nodes of the graph and as words in the cards.
+        let nodes = page.select("main svg[data-dag] [data-dag-node]");
+        assert_eq!(nodes.length(), 3);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| n.attr("data-dag-node").unwrap().to_string())
+                .collect::<Vec<_>>(),
+            ["s20001", "s20002", "s20003"]
+        );
+        assert!(page.select("main svg[data-dag] .s-done").exists());
+        assert!(page.select("main svg[data-dag] .s-in-progress").exists());
+        let card = page.select("#stage-1").text();
+        assert!(
+            card.contains("In progress") && card.contains("has a note"),
+            "{card}"
+        );
+        // Nothing goes, so there is nothing to agree to.
+        assert!(page.select("[data-effects]").exists());
+        assert!(!page.select("input[name=drop]").exists());
+        // Save is the last button that submits, Cancel is a link to the item.
+        assert_eq!(page.select(SAVE).text().as_ref(), "Save stages");
+        assert_eq!(
+            page.select("a[data-cancel]").attr("href").unwrap().as_ref(),
+            format!("/items/{T1}")
+        );
+        // The script's buttons are there and hidden; the row buttons post on their own.
+        assert!(page.select("button[name=add_stage][hidden]").exists());
+        assert!(page.select("button[name=remove_need][hidden]").exists());
+        assert!(page.select("#stage-0 button[value=up]").is("[disabled]"));
+        assert!(page.select("#stage-2 button[value=down]").is("[disabled]"));
+        assert!(
+            !page
+                .select("#stage-1 button[value=remove]")
+                .is("[disabled]")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_note_has_no_stage_page() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T1, Order::Rendered).await;
+    let before = snapshot(&b);
+    let response = b
+        .request("GET", &format!("/items/{N1}/workflow"), "", 404)
+        .await;
+    assert!(
+        document(response)
+            .await
+            .select("main")
+            .text()
+            .contains("only a todo has stages")
+    );
+    let note = post.at(&format!("/items/{N1}/workflow"));
+    let response = send(&b, &note, 404).await;
+    assert!(
+        document(response)
+            .await
+            .select("main")
+            .text()
+            .contains("only a todo has stages")
+    );
+    send(&b, &note.at(&format!("/items/{N1}/workflow/preview")), 404).await;
+    assert_eq!(snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn a_save_writes_the_draft_in_one_write_and_goes_back_to_the_item() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let before = stages(&b, T2);
+        let (_, mut post) = editor(&b, T2, order).await;
+        post.set("stage_name", 2, "Send the mail");
+        post.set("stage_name", 3, "Wrap up");
+        post.push("need", "new:s30003");
+        let seq = b.store.head_seq();
+        let response = send(&b, &post, 303).await;
+        assert_eq!(location(&response), format!("/items/{T2}"));
+        let after = stages(&b, T2);
+        assert_eq!(after.len(), 4);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], before[1]);
+        assert_eq!(after[2].id, "s30003");
+        assert_eq!(after[2].name, "Send the mail");
+        assert_eq!(after[2].needs, before[2].needs);
+        assert_eq!(after[2].status, StageStatus::NotStarted);
+        assert_eq!(after[3].name, "Wrap up");
+        assert_eq!(after[3].status, StageStatus::NotStarted);
+        assert_eq!(after[3].needs, ["s30003"]);
+        assert!(!before.iter().any(|s| s.id == after[3].id));
+        assert_eq!(written_since(&b, seq), [format!("items/{T2}.md")]);
+        let item = ops::load_item(&b.store, &item_id(T2)).unwrap().0;
+        assert_eq!(item.todo.unwrap().workflow.as_deref(), Some("onboarding"));
+        // The page now shows what was saved, from a new version.
+        let (page, again) = editor(&b, T2, order).await;
+        assert_eq!(again.values("was").len(), 4);
+        assert_eq!(
+            &again.values("stage_name")[..4],
+            [
+                "Request Okta PAM OPA",
+                "Provision Slurm account",
+                "Send the mail",
+                "Wrap up"
+            ]
+        );
+        assert!(!page.select("form[data-unsaved]").exists());
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_changes_nothing_writes_nothing() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, post) = editor(&b, T1, order).await;
+        let before = snapshot(&b);
+        let events_before = events(&b, T1);
+        let item = b.store.read(&DocPath::item(&item_id(T1))).unwrap().unwrap();
+        let response = send(&b, &post, 303).await;
+        assert_eq!(location(&response), format!("/items/{T1}"));
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(events(&b, T1), events_before);
+        assert_eq!(
+            b.store.read(&DocPath::item(&item_id(T1))).unwrap().unwrap(),
+            item
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stale_hash_is_409_even_when_the_draft_equals_the_stored_item() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, post) = editor(&b, T2, order).await;
+        // Another writer changes something that is not a stage; the draft still equals the stages.
+        let patch = ops::ItemPatch {
+            title: Some("Onboard new user: G. Hopper (renamed)".into()),
+            ..Default::default()
+        };
+        ops::update_item(&b.store, &item_id(T2), patch, Expect::Any, "other-device").unwrap();
+        let before = snapshot(&b);
+        let events_before = events(&b, T2);
+        let response = send(&b, &post, 409).await;
+        assert_eq!(
+            snapshot(&b),
+            before,
+            "a stale save writes nothing, not even a no-op bump"
+        );
+        assert_eq!(events(&b, T2), events_before);
+        let page = document(response).await;
+        assert!(alert(&page).contains("This todo changed after you opened this page"));
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        // The page carries the current version, and saving that is the no-op it should be.
+        let retry = Post::read(&page, SAVE, order);
+        assert_eq!(retry.values("hash"), [hash_of(&b, T2).to_string()]);
+        assert_eq!(retry.values("stage_name"), post.values("stage_name"));
+        send(&b, &retry, 303).await;
+        assert_eq!(snapshot(&b), before);
+    }
+}
+
+#[tokio::test]
+async fn a_stale_save_keeps_the_typed_draft_and_shows_what_changed_elsewhere() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T1, order).await;
+        post.set("stage_name", 0, "Ask Okta");
+        post.set("stage_name", 3, "Draft stage");
+        // Meanwhile: a stage is added, one is removed and one changes its status.
+        edit(
+            &b,
+            T1,
+            StagesEdit::Add {
+                name: "Elsewhere stage".into(),
+                after: None,
+            },
+        );
+        edit(
+            &b,
+            T1,
+            StagesEdit::Remove {
+                stage: "s20003".into(),
+            },
+        );
+        ops::set_stage(
+            &b.store,
+            &item_id(T1),
+            "s20002",
+            StageStatus::Blocked,
+            Expect::Any,
+            "other-device",
+        )
+        .unwrap();
+        let added = stages(&b, T1)
+            .into_iter()
+            .find(|s| s.name == "Elsewhere stage")
+            .unwrap();
+        let before = snapshot(&b);
+        let page = document(send(&b, &post, 409).await).await;
+        assert_eq!(snapshot(&b), before);
+        // The draft, as typed.
+        let names = values_of(&page, "stage_name");
+        assert!(
+            names.contains(&"Ask Okta".to_owned()) && names.contains(&"Draft stage".to_owned()),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Send welcome mail".to_owned()));
+        // What changed: the current statuses, the current hash, a card for the stage that
+        // nobody saw and the sentence for the one that is gone.
+        assert!(page.select("#stage-1").text().contains("Blocked"));
+        assert_eq!(values_of(&page, "hash"), [hash_of(&b, T1).to_string()]);
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        let said = alert(&page);
+        assert!(
+            said.contains("This todo changed after you opened this page"),
+            "{said}"
+        );
+        assert!(
+            said.contains("Removed in the meantime and left out: Send welcome mail"),
+            "{said}"
+        );
+        assert_eq!(page.select("li.stage-card .stage-elsewhere").length(), 1);
+        let card = page.select("li.stage-card:has(.stage-elsewhere)");
+        assert_eq!(
+            card.select("input[name=stage_id]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            added.id
+        );
+        assert_eq!(
+            card.select("input[name=stage_name]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            "Elsewhere stage"
+        );
+        assert!(card.text().contains("added elsewhere") || card.text().contains("Added elsewhere"));
+        assert!(!values_of(&page, "was").contains(&"s20003".to_owned()));
+        assert!(values_of(&page, "was").contains(&added.id));
+        // Saving what is shown keeps every one of them.
+        let retry = Post::read(&page, SAVE, order);
+        send(&b, &retry, 303).await;
+        let saved = stages(&b, T1);
+        let names: Vec<_> = saved.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Ask Okta",
+                "Provision Slurm account",
+                "Draft stage",
+                "Elsewhere stage"
+            ]
+        );
+        assert_eq!(saved[1].status, StageStatus::Blocked);
+        assert_eq!(
+            saved[1].note.as_deref(),
+            Some("Waiting for the project code")
+        );
+        assert_eq!(saved[0].status, StageStatus::Done);
+        assert!(saved.iter().all(|s| s.id != "s20003"));
+    }
+}
+
+#[tokio::test]
+async fn a_stage_removed_elsewhere_is_named_and_left_out_and_a_new_one_is_never_dropped() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T4, Order::Rendered).await;
+    edit(
+        &b,
+        T4,
+        StagesEdit::Remove {
+            stage: "s50002".into(),
+        },
+    );
+    edit(
+        &b,
+        T4,
+        StagesEdit::Add {
+            name: "Pay".into(),
+            after: None,
+        },
+    );
+    let page = document(send(&b, &post, 409).await).await;
+    assert!(
+        alert(&page).contains("Removed in the meantime and left out: Order"),
+        "{}",
+        alert(&page)
+    );
+    assert_eq!(values_of(&page, "stage_name")[0], "Quote");
+    assert_eq!(page.select(".stage-elsewhere").length(), 1);
+    // A needs line on the removed stage went with it: no chip names it.
+    assert!(
+        !values_of(&page, "need")
+            .iter()
+            .any(|n| n.contains("s50002"))
+    );
+    let retry = Post::read(&page, SAVE, Order::Rendered);
+    send(&b, &retry, 303).await;
+    let names: Vec<_> = stages(&b, T4).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["Quote", "Pay"]);
+}
+
+#[tokio::test]
+async fn dropping_a_stage_with_a_status_or_a_note_needs_the_drop_box() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T1, order).await;
+        post.set("stage_name", 1, "");
+        let before = snapshot(&b);
+        let events_before = events(&b, T1);
+        let page = document(send(&b, &post, 422).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert!(
+            alert(&page).contains(
+                "tick the box to drop Provision Slurm account, which is in progress and has a note"
+            ),
+            "{}",
+            alert(&page)
+        );
+        // The draft is kept, with the box that asks for the agreement.
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        assert_eq!(values_of(&page, "stage_name")[1], "");
+        let drop = page.select("input[name=drop][required]");
+        assert_eq!(drop.length(), 1);
+        assert_eq!(drop.attr("value").unwrap().as_ref(), "s20002");
+        assert!(!drop.is("[checked]"));
+        assert!(
+            page.select("label.stage-drop")
+                .text()
+                .contains("Drop Provision Slurm account, which is in progress and has a note")
+        );
+        assert!(page.select("[data-effects]").text().contains(
+            "Removes Provision Slurm account, which is in progress and has a note; that is lost."
+        ));
+        // With the box ticked the write is made, and it is a write of the stages only.
+        let mut ticked = Post::read(&page, SAVE, order);
+        ticked.push("drop", "s20002");
+        let seq = b.store.head_seq();
+        send(&b, &ticked, 303).await;
+        let saved = stages(&b, T1);
+        assert_eq!(
+            saved.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["s20001", "s20003"]
+        );
+        assert_eq!(saved[1].needs, ["s20001"]);
+        assert_eq!(written_since(&b, seq), [format!("items/{T1}.md")]);
+        assert_eq!(
+            events(&b, T1),
+            events_before,
+            "a removed stage writes no stage event"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stage_with_only_a_note_needs_the_drop_box_and_one_without_history_does_not() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+    post.set("stage_name", 0, "");
+    let page = document(send(&b, &post, 422).await).await;
+    assert!(
+        alert(&page).contains("which has a note"),
+        "{}",
+        alert(&page)
+    );
+    // No history: not started, no note.
+    let (_, mut plain) = editor(&b, T4, Order::Rendered).await;
+    plain.set("stage_name", 1, "");
+    let seq = b.store.head_seq();
+    send(&b, &plain, 303).await;
+    assert_eq!(stages(&b, T4).len(), 1);
+    assert_eq!(written_since(&b, seq), [format!("items/{T4}.md")]);
+}
+
+#[tokio::test]
+async fn the_preview_draws_the_draft_and_what_saving_does_and_writes_nothing() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T1, order).await;
+        let before = snapshot(&b);
+        let preview = post.at(&format!("/items/{T1}/workflow/preview"));
+        let response = send(&b, &preview, 200).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let fragment = document(response).await;
+        assert_eq!(fragment.select("svg[data-dag] [data-dag-node]").length(), 3);
+        assert!(
+            fragment
+                .select("[data-effects]")
+                .text()
+                .contains("Nothing is removed")
+        );
+        assert!(!fragment.select("input[name=drop]").exists());
+        post.set("stage_name", 1, "");
+        let preview = post.at(&format!("/items/{T1}/workflow/preview"));
+        let fragment = document(send(&b, &preview, 200).await).await;
+        assert_eq!(fragment.select("svg[data-dag] [data-dag-node]").length(), 2);
+        assert!(fragment.select("[data-effects]").text().contains(
+            "Removes Provision Slurm account, which is in progress and has a note; that is lost."
+        ));
+        assert_eq!(fragment.select("input[name=drop][required]").length(), 1);
+        // Another writer's change does not make a preview stale: it writes and checks nothing.
+        edit(
+            &b,
+            T1,
+            StagesEdit::Add {
+                name: "Elsewhere".into(),
+                after: None,
+            },
+        );
+        let moved = snapshot(&b);
+        send(&b, &preview, 200).await;
+        assert_eq!(snapshot(&b), moved);
+        assert_ne!(moved, before);
+    }
+}
+
+#[tokio::test]
+async fn the_effects_name_a_finished_stage_that_now_waits_and_the_save_is_allowed() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T6, Order::Rendered).await;
+    post.set("stage_name", 2, "Verify");
+    post.push("need", "s70002:new");
+    let preview = post.at(&format!("/items/{T6}/workflow/preview"));
+    let fragment = document(send(&b, &preview, 200).await).await;
+    let effects = fragment.select("[data-effects]").text();
+    assert!(
+        effects.contains("Retire is done and now needs Verify, which is not finished."),
+        "{effects}"
+    );
+    assert!(!fragment.select("input[name=drop]").exists());
+    send(&b, &post, 303).await;
+    let saved = stages(&b, T6);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(saved[1].status, StageStatus::Done);
+    assert_eq!(saved[1].needs, [saved[2].id.clone()]);
+    let item = ops::load_item(&b.store, &item_id(T6)).unwrap().0;
+    assert_eq!(
+        item.todo.unwrap().state,
+        TodoState::Open,
+        "a todo that gains a stage is open again"
+    );
+}
+
+#[tokio::test]
+async fn a_cycle_is_422_with_the_sentence_and_the_draft() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (_, mut post) = editor(&b, T2, order).await;
+        post.set("stage_name", 1, "Typed rename");
+        post.push("need", "s30001:s30003");
+        let before = snapshot(&b);
+        let page = document(send(&b, &post, 422).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert!(alert(&page).starts_with("stage cycle"), "{}", alert(&page));
+        assert!(page.select("main form[data-draft][data-unsaved]").exists());
+        assert_eq!(values_of(&page, "stage_name")[1], "Typed rename");
+        assert!(values_of(&page, "need").contains(&"s30001:s30003".to_owned()));
+        assert!(page.select("p.workflow-cycle").exists());
+        // The version is the one the author started from, so the retry is checked against it.
+        assert_eq!(values_of(&page, "hash"), post.values("hash"));
+    }
+}
+
+#[tokio::test]
+async fn the_last_stage_stays() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (page, mut post) = editor(&b, T5, order).await;
+        assert!(
+            page.select("#stage-0 button[value=remove]")
+                .is("[disabled]")
+        );
+        // A made-up post that takes it away is answered with the op's sentence and the draft.
+        post.set("stage_name", 0, "");
+        let before = snapshot(&b);
+        let page = document(send(&b, &post, 422).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert!(
+            alert(&page).contains("a todo needs at least one stage"),
+            "{}",
+            alert(&page)
+        );
+        assert!(page.select("form[data-unsaved]").exists());
+        assert_eq!(stages(&b, T5).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn without_a_script_each_action_posts_the_form_and_the_page_is_drawn_again() {
+    for order in ORDERS {
+        let b = Browser::new("store-v12", true).await;
+        let (page, post) = editor(&b, T2, order).await;
+        let before = snapshot(&b);
+        let version = post.values("hash")[0].to_owned();
+        // ↓ on the first card: the cards change places in the draft, nothing is written.
+        let down = Post::read(&page, "#stage-0 button[value=down]", order);
+        assert_eq!(down.action, format!("/items/{T2}/workflow?row=s30001"));
+        let moved = document(send(&b, &down, 200).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(
+            values_of(&moved, "stage_id")[..3],
+            ["s30002", "s30001", "s30003"]
+        );
+        assert!(moved.select("main form[data-draft][data-unsaved]").exists());
+        assert_eq!(values_of(&moved, "hash"), [version.clone()]);
+        assert_eq!(values_of(&moved, "was"), ["s30001", "s30002", "s30003"]);
+        // The needs stayed on their stages.
+        assert!(values_of(&moved, "need").contains(&"s30002:s30001".to_owned()));
+        // ↑ on the last card, then Save, the last button: one write with the order of the draft.
+        let up = Post::read(&moved, "#stage-2 button[value=up]", order);
+        assert_eq!(up.action, format!("/items/{T2}/workflow?row=s30003"));
+        let moved = document(send(&b, &up, 200).await).await;
+        assert_eq!(
+            values_of(&moved, "stage_id")[..3],
+            ["s30002", "s30003", "s30001"]
+        );
+        let save = Post::read(&moved, SAVE, order);
+        assert_eq!(save.action, format!("/items/{T2}/workflow"));
+        let seq = b.store.head_seq();
+        send(&b, &save, 303).await;
+        let ids: Vec<_> = stages(&b, T2).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["s30002", "s30003", "s30001"]);
+        assert_eq!(written_since(&b, seq), [format!("items/{T2}.md")]);
+        // ✕ takes a card out of the draft and its needs with it.
+        let (page, _) = editor(&b, T4, order).await;
+        let remove = Post::read(&page, "#stage-1 button[value=remove]", order);
+        let removed = document(send(&b, &remove, 200).await).await;
+        assert_eq!(values_of(&removed, "stage_id")[..1], ["s50001"]);
+        assert_eq!(stages(&b, T4).len(), 2);
+        send(&b, &Post::read(&removed, SAVE, order), 303).await;
+        assert_eq!(stages(&b, T4).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn the_no_script_add_and_draw_actions_keep_the_draft() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, mut post) = editor(&b, T2, Order::Rendered).await;
+    post.set("stage_name", 0, "Typed first");
+    let before = snapshot(&b);
+    let mut add = post.at(&format!("/items/{T2}/workflow"));
+    add.push("action", "add");
+    let page = document(send(&b, &add, 200).await).await;
+    assert_eq!(snapshot(&b), before);
+    let names = values_of(&page, "stage_name");
+    assert_eq!(names[0], "Typed first");
+    assert!(names.contains(&"New stage".to_owned()));
+    assert_eq!(
+        page.select("li.stage-card").length(),
+        5,
+        "three, the new one and a blank card"
+    );
+    let mut draw = post.at(&format!("/items/{T2}/workflow"));
+    draw.push("action", "draw");
+    let page = document(send(&b, &draw, 200).await).await;
+    assert_eq!(values_of(&page, "stage_name")[0], "Typed first");
+    // The new card is saved with the name it was given.
+    send(&b, &Post::read(&page, SAVE, Order::Rendered), 303).await;
+    assert_eq!(stages(&b, T2)[0].name, "Typed first");
+}
+
+#[tokio::test]
+async fn a_made_up_post_is_refused_and_writes_nothing() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T2, Order::Rendered).await;
+    let before = snapshot(&b);
+    let mut action = post.at(&format!("/items/{T2}/workflow"));
+    action.push("action", "sideways");
+    send(&b, &action, 400).await;
+    let mut no_row = post.at(&format!("/items/{T2}/workflow"));
+    no_row.push("action", "up");
+    send(&b, &no_row, 400).await;
+    let mut unknown_row = post.at(&format!("/items/{T2}/workflow?row=nowhere"));
+    unknown_row.push("action", "up");
+    send(&b, &unknown_row, 400).await;
+    let mut no_hash = post.clone();
+    no_hash.without("hash");
+    let page = document(send(&b, &no_hash, 422).await).await;
+    assert!(alert(&page).contains("invalid item version"));
+    let mut bad_hash = post.clone();
+    bad_hash.set("hash", 0, "not a hash");
+    send(&b, &bad_hash, 422).await;
+    let mut unknown_id = post.clone();
+    unknown_id.set("stage_id", 0, "zzzzzz");
+    send(&b, &unknown_id, 422).await;
+    let mut repeated_id = post.clone();
+    repeated_id.set("stage_id", 1, "s30001");
+    send(&b, &repeated_id, 422).await;
+    assert_eq!(snapshot(&b), before);
+    // A box for no stage drops nothing.
+    let mut stray = post.clone();
+    stray.push("drop", "s99999");
+    send(&b, &stray, 303).await;
+    assert_eq!(snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn too_many_stages_are_refused_before_anything_is_drawn_or_written() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T5, Order::Rendered).await;
+    let mut big = post.clone();
+    for i in 0..201 {
+        big.push("stage_id", "");
+        big.push("stage_key", &format!("new-{i}"));
+        big.push("stage_name", &format!("Stage {i}"));
+    }
+    let before = snapshot(&b);
+    let preview = big.at(&format!("/items/{T5}/workflow/preview"));
+    let response = send(&b, &preview, 422).await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        document(response)
+            .await
+            .select("p[role=alert]")
+            .text()
+            .contains("at most 200 stages")
+    );
+    let page = document(send(&b, &big, 422).await).await;
+    assert!(page.select("main").text().contains("at most 200 stages"));
+    assert_eq!(snapshot(&b), before);
+    // A todo that already holds more than the page can draw says so and points to the CLI.
+    let drafts: Vec<StageDraft> = (0..201)
+        .map(|i| StageDraft {
+            key: format!("k{i}"),
+            id: (i == 0).then(|| "s60001".to_owned()),
+            name: format!("Stage {i}"),
+            needs: vec![],
+        })
+        .collect();
+    ops::replace_stages(
+        &b.store,
+        &item_id(T5),
+        drafts,
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+    let response = b
+        .request("GET", &format!("/items/{T5}/workflow"), "", 422)
+        .await;
+    let page = document(response).await;
+    assert!(
+        page.select("main")
+            .text()
+            .contains("this todo has 201 stages")
+    );
+    assert!(page.select("main").text().contains("noted todo stage"));
+}
+
+#[tokio::test]
+async fn stored_damage_is_drawn_and_never_blocks_a_save_and_the_page_can_repair_it() {
+    let b = Browser::new("store-v12", true).await;
+    let (page, post) = editor(&b, T3, Order::Rendered).await;
+    // The need on a stage that is not there is not drawn; the cycle is, with its sentence.
+    assert!(!post.values("need").iter().any(|n| n.contains("zzzzzz")));
+    assert_eq!(
+        post.values("need"),
+        ["s40002:s40003", "s40003:s40002"],
+        "both edges of the stored cycle"
+    );
+    assert!(page.select("p.workflow-cycle").exists());
+    // A save of the draft as drawn is not refused for damage that was already stored: the
+    // need that cannot be drawn goes, the cycle stays, one write.
+    let seq = b.store.head_seq();
+    send(&b, &post, 303).await;
+    assert_eq!(written_since(&b, seq), [format!("items/{T3}.md")]);
+    let saved = stages(&b, T3);
+    assert_eq!(saved[0].needs, Vec::<String>::new());
+    assert_eq!(saved[1].needs, ["s40003"]);
+    assert_eq!(saved[2].needs, ["s40002"]);
+    // The edge that is taken off the page is taken off the item, and the stage keeps its status.
+    let (page, mut post) = editor(&b, T3, Order::Rendered).await;
+    assert!(page.select("p.workflow-cycle").exists());
+    post.remove("need", "s40002:s40003");
+    send(&b, &post, 303).await;
+    let saved = stages(&b, T3);
+    assert_eq!(saved[1].needs, Vec::<String>::new());
+    assert_eq!(saved[2].needs, ["s40002"]);
+    assert_eq!(saved[1].status, StageStatus::InProgress);
+    assert!(!page_of(&b, T3).await.select("p.workflow-cycle").exists());
+}
+
+#[tokio::test]
+async fn the_item_page_and_the_editor_page_lead_to_the_stage_page() {
+    let b = Browser::new("store-v12", true).await;
+    let own = put(&b, "Own stages", true).to_string();
+    let item = b.get(&format!("/items/{T1}")).await;
+    let origin = item.select(".item-stages .stage-origin");
+    assert!(
+        origin
+            .text()
+            .contains("Started from workflow New user account"),
+        "{}",
+        origin.text()
+    );
+    let link = origin.select("a[href]");
+    assert_eq!(link.text().as_ref(), "Edit stages");
+    assert_eq!(
+        link.attr("href").unwrap().as_ref(),
+        format!("/items/{T1}/workflow")
+    );
+    assert!(
+        b.get(&format!("/items/{T4}"))
+            .await
+            .select(".item-stages .stage-origin")
+            .text()
+            .contains("Started from workflow Simple")
+    );
+    let item_own = b.get(&format!("/items/{own}")).await;
+    let origin = item_own.select(".item-stages .stage-origin p").text();
+    assert_eq!(origin.as_ref(), "Own stages");
+    // The per-stage forms of the item page are as they were.
+    assert_eq!(item.select("[data-stage-row]").length(), 3);
+    for stage in ["s20001", "s20002", "s20003"] {
+        assert!(
+            item.select(&format!("form[action='/items/{T1}/stages/{stage}']"))
+                .exists()
+        );
+    }
+    assert_eq!(
+        item.select(&format!(
+            "form[action='/items/{T1}/stages'] button[value=rename]"
+        ))
+        .length(),
+        3
+    );
+    assert!(!item.select("form[action$='/workflow']").exists());
+    // The editor page: a row with the count and the way in, and "None" for no workflow.
+    let editor = b.get(&format!("/items/{T1}/edit")).await;
+    // The value of a row of the details, and the text and target of its link.
+    type Row = (String, Option<(String, String)>);
+    let row = |page: &Document, name: &str| -> Option<Row> {
+        page.select(".editor-details .side-row")
+            .iter()
+            .find(|row| row.select(".side-label").text().as_ref() == name)
+            .map(|row| {
+                let link = row.select("a");
+                let link = link.exists().then(|| {
+                    (
+                        link.text().to_string(),
+                        link.attr("href").unwrap().to_string(),
+                    )
+                });
+                (row.select(".side-value").text().to_string(), link)
+            })
+    };
+    let (count, link) = row(&editor, "Stages").expect("a Stages row");
+    assert_eq!(count, "3 stages");
+    assert_eq!(
+        link,
+        Some(("Edit stages".to_owned(), format!("/items/{T1}/workflow")))
+    );
+    assert_eq!(row(&editor, "Workflow").unwrap().0, "New user account");
+    let editor = b.get(&format!("/items/{T5}/edit")).await;
+    assert_eq!(row(&editor, "Stages").unwrap().0, "1 stage");
+    let editor = b.get(&format!("/items/{own}/edit")).await;
+    assert_eq!(row(&editor, "Workflow").unwrap().0, "None");
+    assert_eq!(row(&editor, "Stages").unwrap().0, "1 stage");
+    let note = b.get(&format!("/items/{N1}/edit")).await;
+    assert!(row(&note, "Stages").is_none());
+    assert!(
+        !b.get(&format!("/items/{N1}"))
+            .await
+            .select(".item-stages, a[href$='/workflow']")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn a_todo_can_be_made_with_stages_of_its_own_and_sent_on_to_the_stage_page() {
+    let b = Browser::new("store-v12", true).await;
+    let new = b.get("/items/new?kind=todo").await;
+    // The select keeps its choices and gets one more, the last, which is no slug.
+    let options: Vec<(String, String)> = new
+        .select("select[name=workflow] option")
+        .iter()
+        .map(|o| (o.attr("value").unwrap().to_string(), o.text().to_string()))
+        .collect();
+    assert_eq!(options.first().unwrap().0, "");
+    assert!(options.iter().any(|(value, _)| value == "onboarding"));
+    assert_eq!(
+        options.last().unwrap(),
+        &("-".to_owned(), "None, my own stages".to_owned())
+    );
+    // Two buttons that submit, in this order; the second is the way on to the stages.
+    let buttons: Vec<_> = new
+        .select("form.item-editor .editor-bar button[type=submit]")
+        .iter()
+        .map(|button| button.text().to_string())
+        .collect();
+    assert_eq!(buttons[..2], ["Save", "Create and edit stages"]);
+    let then = new.select("button[name=then]");
+    assert_eq!(then.attr("value").unwrap().as_ref(), "stages");
+    // A note has neither the select nor the second button.
+    let note = b.get("/items/new").await;
+    assert!(
+        !note
+            .select("button[name=then], select[name=workflow]")
+            .exists()
+    );
+
+    let form = |title: &str, kind: &str, workflow: &str, then: Option<&str>| {
+        let csrf = new
+            .select("input[name=csrf]")
+            .attr("value")
+            .unwrap()
+            .to_string();
+        let mut fields = vec![
+            ("csrf".to_owned(), csrf),
+            ("title".into(), title.into()),
+            ("kind".into(), kind.into()),
+            ("parent".into(), String::new()),
+            ("workflow".into(), workflow.into()),
+        ];
+        if let Some(then) = then {
+            fields.push(("then".into(), then.into()));
+        }
+        Post {
+            action: "/items".into(),
+            fields,
+        }
+    };
+    let response = send(&b, &form("Mine", "todo", "-", Some("stages")), 303).await;
+    let at = location(&response);
+    let id = at
+        .strip_prefix("/items/")
+        .unwrap()
+        .strip_suffix("/workflow")
+        .unwrap();
+    let made = ops::load_item(&b.store, &item_id(id)).unwrap().0;
+    let todo = made.todo.unwrap();
+    assert_eq!(todo.workflow, None);
+    assert_eq!(todo.stages.len(), 1);
+    assert_eq!(todo.stages[0].name, "Done");
+    let page = b.get(&at).await;
+    assert_eq!(
+        page.select("[data-origin]").text().as_ref(),
+        "These stages belong to this todo."
+    );
+    assert!(!page.select("main").text().contains("Started from"));
+    // Without `then` the todo is made the same and the redirect is the item's.
+    let response = send(&b, &form("Mine too", "todo", "-", None), 303).await;
+    let plain = location(&response);
+    assert!(!plain.ends_with("/workflow"));
+    let made = ops::load_item(&b.store, &item_id(plain.strip_prefix("/items/").unwrap()))
+        .unwrap()
+        .0;
+    assert_eq!(made.todo.unwrap().workflow, None);
+    // A workflow of the list keeps its slug, and `then` still goes to the page.
+    let response = send(
+        &b,
+        &form("Ready-made", "todo", "onboarding", Some("stages")),
+        303,
+    )
+    .await;
+    let at = location(&response);
+    assert!(at.ends_with("/workflow"));
+    let page = b.get(&at).await;
+    assert!(
+        page.select("[data-origin]")
+            .text()
+            .starts_with("Started from workflow New user account.")
+    );
+    assert_eq!(
+        page.select("li.stage-card").length(),
+        4,
+        "three stages and the blank card"
+    );
+    // A note goes to its page, whatever `then` says; the value `-` for a note is refused.
+    let response = send(&b, &form("A note", "note", "", Some("stages")), 303).await;
+    assert!(!location(&response).ends_with("/workflow"));
+    let before = snapshot(&b);
+    let page = document(send(&b, &form("Note with stages", "note", "-", None), 422).await).await;
+    assert!(
+        page.select("main p[role=alert]")
+            .text()
+            .contains("only a todo has a due date or workflow")
+    );
+    assert_eq!(snapshot(&b), before);
+    // A refused create draws the form again with the choice that was made.
+    let long = form(&"界".repeat(201), "todo", "-", Some("stages"));
+    let page = document(send(&b, &long, 422).await).await;
+    assert_eq!(
+        page.select("select[name=workflow] option[selected]")
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        "-"
+    );
+    assert!(page.select("button[name=then]").exists());
+    assert_eq!(snapshot(&b), before);
+    // The inline form for a child todo offers the same choice.
+    let item = b.get(&format!("/items/{T1}")).await;
+    assert_eq!(
+        item.select("form[action='/items'] select[name=workflow] option")
+            .last()
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        "-"
+    );
+}
+
+#[tokio::test]
+async fn the_stage_page_of_a_todo_made_with_its_own_stages_saves_like_any_other() {
+    let b = Browser::new("store-v12", true).await;
+    let own = put(&b, "Mine", true).to_string();
+    let (page, mut post) = editor(&b, &own, Order::Rendered).await;
+    assert_eq!(
+        page.select("[data-origin]").text().as_ref(),
+        "These stages belong to this todo."
+    );
+    post.set("stage_name", 0, "Plan");
+    post.set("stage_name", 1, "Build");
+    let first = values_of(&page, "stage_id")[0].clone();
+    post.push("need", &format!("new:{first}"));
+    send(&b, &post, 303).await;
+    let saved = stages(&b, &own);
+    assert_eq!(
+        saved.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["Plan", "Build"]
+    );
+    assert_eq!(saved[1].needs, [first]);
+    assert_eq!(
+        ops::load_item(&b.store, &item_id(&own))
+            .unwrap()
+            .0
+            .todo
+            .unwrap()
+            .workflow,
+        None,
+        "a todo with stages of its own still names no workflow"
+    );
+}

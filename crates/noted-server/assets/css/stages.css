@@ -40,3 +40,9 @@
 
 .todo-comparison { max-width: 46rem; }
 [data-comparison] { margin: 0 0 1rem; }
+
+/* The header line of the Stages section: where the stages come from and the way to their page. */
+@media (min-width: 900px) {
+  .stage-origin { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); margin-block-end: var(--s2); }
+  .stage-origin p { margin: 0; color: var(--muted); }
+}

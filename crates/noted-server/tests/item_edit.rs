@@ -893,11 +893,12 @@ async fn the_named_controls_are_exactly_the_ones_the_save_reads() {
     assert!(edit.select("input[name=csrf]").exists());
     assert_eq!(edit.select("input[name^=revision-]").length(), 1);
     // Kind and Workflow are controls where an item is created, and `child` says it is a child.
+    // The button "Create and edit stages" (`then`) is the create's, for a todo only.
     let new = b.get(&format!("/items/new?kind=todo&parent={task}")).await;
     assert_eq!(
         control_names(&new),
         [
-            "body", "due", "intent", "kind", "parent", "tags", "title", "workflow"
+            "body", "due", "intent", "kind", "parent", "tags", "then", "title", "workflow"
         ]
     );
     // A body with a NUL is posted escaped, and says so.

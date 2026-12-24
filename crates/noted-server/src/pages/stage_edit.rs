@@ -702,6 +702,8 @@ struct Card<'a> {
     rejected: bool,
     first: bool,
     last: bool,
+    /// The only stage with a name: its "✕" is off, the todo keeps one.
+    only: bool,
 }
 
 fn stage_card(card: &Card<'_>) -> Html {
@@ -743,7 +745,7 @@ fn stage_card(card: &Card<'_>) -> Html {
                 div.stage-buttons role="group" aria-label={"Stage " (&number)} hidden[card.number.is_none()] {
                     (button("up", "↑", format!("Move stage {number} up"), card.first))
                     (button("down", "↓", format!("Move stage {number} down"), card.last))
-                    (button("remove", "✕", format!("Remove stage {number}"), false))
+                    (button("remove", "✕", format!("Remove stage {number}"), card.only && row.named()))
                 }
             }
             @if row.elsewhere {
@@ -841,9 +843,10 @@ fn editor(view: &View<'_>) -> Html {
                                 rejected: view.rejected,
                                 first: i == 0,
                                 last: i + 1 == all_rows,
+                                only: draft.live().count() < 2,
                             }))
                         }
-                        @if !view.rejected || draft.add_posted {
+                        @if !view.rejected || draft.add_posted || draft.blank_named {
                             (stage_card(&Card {
                                 row: &draft.add,
                                 number: None,
@@ -853,6 +856,7 @@ fn editor(view: &View<'_>) -> Html {
                                 rejected: view.rejected,
                                 first: true,
                                 last: true,
+                                only: false,
                             }))
                         }
                     }
