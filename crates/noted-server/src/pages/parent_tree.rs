@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 const TITLE_CUT: usize = 160;
 /// Characters of an ancestor in a path line; the last segment is never cut.
 const SEGMENT_CUT: usize = 28;
+/// Segments of a path line: the last ones, with "…" in front when the rest is left out.
+const PATH_SEGMENTS: usize = 4;
 /// Characters of the parent's title in the line "in PARENT".
 const PARENT_CUT: usize = 48;
 /// The depth from which a row says where it is: the indent has stopped after six levels.
@@ -126,14 +128,22 @@ fn shown_title(entry: &Entry) -> &str {
     }
 }
 
-/// The path of an item as text: each ancestor cut at 28 characters, the last segment whole.
+/// The path of an item as text: each ancestor cut at 28 characters, the last segment whole, and
+/// no more than the last four segments ("…" first when ancestors are left out).
 fn path_text(index: &Index, entry: &Entry) -> String {
-    let mut parts: Vec<String> = index
-        .ancestors(&entry.id)
-        .iter()
-        .filter_map(|id| index.get(id))
-        .map(|ancestor| cut(shown_title(ancestor), SEGMENT_CUT))
-        .collect();
+    let ancestors = index.ancestors(&entry.id);
+    let left_out = ancestors.len().saturating_sub(PATH_SEGMENTS - 1);
+    let mut parts: Vec<String> = Vec::new();
+    if left_out > 0 {
+        parts.push("…".to_owned());
+    }
+    parts.extend(
+        ancestors
+            .iter()
+            .skip(left_out)
+            .filter_map(|id| index.get(id))
+            .map(|ancestor| cut(shown_title(ancestor), SEGMENT_CUT)),
+    );
     parts.push(shown_title(entry).to_owned());
     parts.join(" › ")
 }
@@ -669,7 +679,7 @@ pub async fn move_page(
                 &item.title
             };
             let content = html! {
-                h1 { "Move " a href={"/items/" (id)} { (title) } }
+                p.ptree-subject { "Moving " a href={"/items/" (id)} { (title) } }
                 form id=(FIND_FORM) method="get" action={"/items/" (id) "/move"} {}
                 form.ptree-form method="post" action={"/items/" (id) "/move"} {
                     (layout::version_fields(&user, hash))

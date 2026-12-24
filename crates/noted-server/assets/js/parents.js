@@ -6,6 +6,7 @@
   'use strict';
 
   const SEGMENT = 28;
+  const PATH = 4;
   const element = node => (node && node.nodeType === 1 ? node : node?.parentElement) || null;
 
   const rowSelector = 'li[data-tree-item]';
@@ -33,7 +34,8 @@
     return letters.length > at ? letters.slice(0, at).join('') + '…' : text;
   };
 
-  // The path of the ticked row: each ancestor cut at 28 characters, the last segment whole.
+  // The path of the ticked row: each ancestor cut at 28 characters, the last segment whole, and
+  // no more than the last four segments ("…" first when ancestors are left out).
   function chosenText(tree) {
     const box = tree.querySelector('input[type=radio]:checked');
     if (!box) return 'Nothing chosen';
@@ -42,7 +44,7 @@
     if (!row) return 'Nothing chosen';
     const titles = [titleOf(row)];
     for (let up = parentRow(row); up; up = parentRow(up)) titles.unshift(cut(titleOf(up), SEGMENT));
-    return titles.join(' › ');
+    return (titles.length > PATH ? ['…', ...titles.slice(-PATH)] : titles).join(' › ');
   }
 
   function showChosen(tree) {

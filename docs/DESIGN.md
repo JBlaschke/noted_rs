@@ -7157,7 +7157,8 @@ the wireframes).**
   case-insensitively by the title, a row stays when it or a row below it matches and the
   branches with a match open; `data-tree-count` reads "n of N"; `data-tree-chosen` is rewritten
   with the path of the ticked radio (each ancestor cut at 28 characters, the last segment
-  whole); the chosen row is scrolled into view when the panel opens; Esc in the field clears it
+  whole, and no more than the last four segments, with "…" in front when ancestors are left
+  out: the server draws "Now under" and "Chosen" the same way); the chosen row is scrolled into view when the panel opens; Esc in the field clears it
   and does nothing else. [Cancel] restores only what the pop-over changed: the checked radio,
   the Find text and the folds; Esc and a click outside only close. **Without a script:** the
   native triangles, radios and Move work, and the wider view's `?q=` searches. **A stale save

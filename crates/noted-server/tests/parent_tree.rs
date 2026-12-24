@@ -427,6 +427,12 @@ async fn a_row_at_depth_seven_says_where_it_is_and_a_row_at_depth_six_does_not()
         chosen_line(&chosen),
         format!("Level 0 › {cut}… › Level 2 › Level 3")
     );
+    // A path keeps its last four segments, with "…" first when the others are left out.
+    let deep = b.get(&format!("/items/new?parent={}", id(9))).await;
+    assert_eq!(
+        chosen_line(&deep),
+        "… › Level 6 › Level 7 › Level 8 › Level 9"
+    );
 }
 
 /// 3,000 notes: thirty roots with ninety-nine children each; the last one (the item that is
