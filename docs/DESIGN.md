@@ -6219,8 +6219,10 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   `x` (archive) and `s` (save a copy) are not offered on a repository: `offers` is false. A
   refused address, ref, folder or web address is the status line's sentence and the prompt
   stays open with what was typed; a stale hash reloads the item and says "changed meanwhile".
-  The TUI runs no `git` and puts nothing on the clipboard (Q41). The Items view's preview
-  and its `links()` list a repository as a row and open its `open_url()`.
+  The TUI runs no `git` and puts nothing on the clipboard (Q41). In the Items view's preview
+  `links()` (`views/items.rs` line 1061) lists a repository that has an `open_url()` as a row
+  (the title, else the address; `Effect::OpenUrl(open_url)`); one with none is only in the Item
+  view's panel, because the list is a list of things to open.
 * **Parity (M11).** The table of `ui-rework-1.md` §10 gets one new gap and closes it in the
   same milestone: **G7**, the command line could not add, rename, remove or move a todo's own
   stages (`noted todo` has `ls`, `set`, `tick`, `cancel`, `reopen`, `needs` and `note`); WP-153
@@ -7069,8 +7071,8 @@ the wireframes).**
   `open_url()`, `rel="noopener noreferrer"`, only when there is one), Edit and Delete (pop-overs
   with their own forms, Edit with the four fields, as for a link). There is no "Archive" and
   no download. A card whose address fails the check (a hand edit) is drawn as text with the
-  sentence "this address is not valid" and no Open. The Items peek and the item page's tracker
-  line list a repository as "repo, NAME, HOST/PATH" and link nothing.
+  sentence "this address is not valid" and no Open. The browser lists an item's resources only
+  on the item page (the Items peek shows none), so no other page changes.
 
 ### 10.3 Layout and mobile rules
 
@@ -9130,7 +9132,7 @@ weaken it. Each case below names the package and the file it goes in.
   with the pop-over open, the typed text and `data-unsaved`; the same for Edit
   (`POST …/resources/{rid}` with the four fields) and Delete; a bad address is refused with the
   op's sentence; the card of a stored bad address is drawn as text with "this address is not
-  valid" and no Open; the Items peek and the tracker line list it as text; `data-copy` is a
+  valid" and no Open; no other page lists it (the Items peek shows no resources); `data-copy` is a
   script gesture: without the script the button is not in the markup, `ui.js` passes
   `node --check`, and the Chromium cell checks that Copy puts the command on the clipboard and
   says so in the toast.
@@ -9144,7 +9146,8 @@ weaken it. Each case below names the package and the file it goes in.
   theme does not give; 80×24 still shows every row narrower. *Repositories* (WP-159): the
   panel's rows, the empty line, `g`, `r`, `e`, `d` and `o` with the hash as drawn, `x` and `s` not
   offered on a repository, a refusal keeps the prompt and the typed text, a stale hash reloads
-  and says "changed meanwhile", `o` with no `open_url` says so; `OpRequest::AddRepository` is
+  and says "changed meanwhile", `o` with no `open_url` says so; the Items preview's `links()` lists
+  a repository that has an `open_url()` and none that has not; `OpRequest::AddRepository` is
   performed by `perform`; the CLI `noted repo`, `show`, `show --json`, `unlink` and `archive` in
   `noted/tests/repo_commands.rs` (new). *Stage graph* (WP-160): `Tab` moves the focus between the
   list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the

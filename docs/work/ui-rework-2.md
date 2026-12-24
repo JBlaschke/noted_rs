@@ -411,7 +411,8 @@ unless the kind is one `match`: that is the first rule of the design (D48), `Res
 * "Add repository" is a pop-over beside "Add link" and "Attach file": Address (required), Title, Branch, tag
   or commit, Folder in the repository, and under "More" Web address. Its Cancel restores only its fields.
   The same fields are in "Edit".
-* The Items view's peek and the item page's tracker line show a repository row as "repo, *name*, *host and path*".
+* No other page of the browser lists resources (the Items peek, `pages/items.rs:586-612`, shows the body and the
+  stages only), so no other page changes.
 
 **The clone command** is one pure function in the core, `Repository::clone_command()`, so that the page, the TUI
 and the CLI show the same text: `git clone ADDRESS`, and, when there is a branch, tag or commit and the
@@ -438,7 +439,8 @@ Keys (WP-159 takes the free letters and lists them in §9): add a repository (pr
 remove `d`, open `o` (only when `open_url()` has something), no archive and no save-a-copy `x`/`s`. Each carries the
 item hash; the request is `OpRequest::AddRepository`, and `EditResource` takes the repository fields. The command is
 drawn in the panel for selecting with the terminal; the TUI puts nothing on the clipboard (Q41). The Items view's
-preview and `links()` list a repository as a row and open its `open_url()`.
+preview's `links()` (`views/items.rs:1061`) lists a repository that has an `open_url()` as a row that opens it; one
+with none is only in the Item view's panel, because that list is a list of things to open.
 
 **CLI.** `noted repo ITEM ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TITLE]` adds one and prints its
 id; `noted show` prints `RID repo TITLE ADDRESS [ref REF] [folder DIR]` and the command on the next line; `noted
