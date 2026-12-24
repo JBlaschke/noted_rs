@@ -478,10 +478,16 @@ repository is added), written as the README's procedure and repeated in the mess
 preview that can add one; §4.7 "Git resources" (c) has the detail and WP-157a tests it with a remote that answers
 422.
 
-Reading is tolerant (D21): a `git` that is not a string is unreadable like a `url` that is not; an address that
-fails the check is a validation problem of the second class, shown by `noted doctor`, never a reason to refuse
-a write or a transfer. Writing is strict: `Item::validate` carries the check, and the ops go through it as they do for
-`url` (`item.rs:296-333`); WP-157 mirrors exactly how an already-invalid `url` is treated.
+Reading is tolerant (D21): a `git` that is not a string is unreadable like a `url` that is not. **The check of an
+address is not in `Item::validate`.** Every problem of `validate` is of the first class and refuses every write,
+receive and push of the item (`store/mod.rs`, `validate_mutation`; `engine.rs`, `validate`): that is why a stored
+`url` that is not `http(s)` blocks every write of its item today (`item.rs:296-306`), and a repository must not
+behave so. `validate` reports exactly three problems of a repository (two or more of the three kinds, a part with
+no `git`, an `archive` on a repository). `check_address`, `check_ref`, `check_folder` and `check_web` live in
+`repository.rs`; the ops call them on the parts they write; a stored failure is a diagnostic of the second class
+that `noted doctor` lists and the pages show as text ("this address is not valid", no Copy, no Open), and it never
+refuses a write or a transfer: such an item can have its title edited and is written back byte for byte (§4.2
+rule 4 of `DESIGN.md`; WP-157a tests the format side, WP-157b the ops).
 
 **Merge.** `same_resource` compares the four keys and `merge_resource` merges each as an optional scalar
 (`merge/item.rs:196-261`): both sides changing one the same way is not a conflict, differently is. A result with
@@ -506,8 +512,9 @@ A repository's address passes `repository::check_address`:
   not `..`, not `@{`, does not start with `-` or `/`, does not end with `/`, `.` or `.lock`.
 * `git_path`: relative (no leading `/`), no `..` part, no control character, at most `MAX_GIT_PATH_BYTES` (1024); a
   trailing `/` is dropped.
-* `git_web`: the check of a link's address (the one WP-151 leaves behind), so a web address goes through
-  whatever encoding WP-151 gives a link.
+* `git_web`: stored as `item::address_as_pasted` makes it (WP-151: the address bar's form becomes the
+  percent-encoded form) and then it must pass `item::is_http_url`, as a link's `url` does; `git` is not put
+  through `address_as_pasted`, it is stored byte for byte as typed.
 * A title is optional; when given it has the checks of a file's title (one line, at most `MAX_TITLE_CHARS`).
 
 ### 4.5 Operations

@@ -2732,12 +2732,15 @@ option of `git`) · wave 4 · After: WP-151 and WP-153 merged
 * Do: D48 and D49, `DESIGN.md` §4.2 "Repository resources", §4.7 "Git resources", §5.1, §5.2
   and §5.4. **The format:** `Resource::{git, git_ref, git_path, git_web}` and the reader and writer
   (`url` is empty for a repository; the key order of §4.2), `Resource::kind` and `ResourceKind`,
-  the rules of `Item::validate` (one of three; the parts need `git`; a repository has no archive;
-  the checks of D49 are problems of the second class), `Item::needs_schema_2`, the byte
+  the rules of `Item::validate` (exactly three problems of a repository: two or more of the three
+  kinds, a part with no `git`, an archive on a repository; **the checks of D49 and §4.2 rule 2 are
+  not in `Item::validate`**: they live in `repository.rs` and are diagnostics of the second
+  class, §4.2 rule 4), `Item::needs_schema_2`, the byte
   pre-filter and classifier of `required_schema`, `same_resource` and `merge_resource` (the four
   keys are scalars; a result with two of the three or none is unmergeable), three constants of
   `limits`. **The module `repository.rs`:** `check_address`, `check_ref`, `check_folder`,
-  `Repository::{clone_command, directory, open_url}`, pure and without I/O. **The ops:**
+  `check_web`, `Repository::{clone_command, directory, open_url}`, pure and without I/O; the ops
+  call the checks on what they write, nothing else does. **The ops:**
   `add_repository`, `ResourcePatch::repository`, the refusals in `set_archive` and
   `edit_resource`. **Sync:** nothing changes (the item travels; a push collects only `archive` and
   `file` blobs), shown by a round-trip case. **The old binary:** the case of
@@ -2750,8 +2753,11 @@ option of `git`) · wave 4 · After: WP-151 and WP-153 merged
   and the batch's paths are exactly the item and `noted.toml`, that an address with a leading `-`,
   `file://`, `ext::`, whitespace, a credential or a forbidden character is refused with the key of
   the part, that `clone_command` never starts an argument with `-` and quotes what it must, that
-  two sides editing different keys of one repository merge, and that a hand-edited bad address is
-  a diagnostic and refuses nothing; `store-v12` and `store-basic` have the bytes they had; the
+  two sides editing different keys of one repository merge, and that an item whose stored `git`
+  fails its check is read, shown with a diagnostic, has its title edited and is written back with
+  the address byte for byte (a hand-edited `--upload-pack=…` and a `file://` address; `validate`
+  reports nothing for it), while a stored `url` that is not `http(s)` still refuses the write;
+  `store-v12` and `store-basic` have the bytes they had; the
   three gates, and `cargo +1.88 build --workspace --locked` (no manifest changes, so it is shown
   to be unchanged).
 * Tests that change: the three test literals that build a `Resource` gain the four `git` fields
