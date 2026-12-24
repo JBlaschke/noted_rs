@@ -92,8 +92,9 @@ and a page of its own, "the wider view" (4).
 pop-over panel in the side column is in the flow, so the tree pushes the rows below it down. From 1280 px
 the open panel is wider than the column (up to `min(30rem, 40vw)`) and lies over the main column at the
 column's right edge, with the shadow and border of the M10 overlays; nothing of the main column moves.
-The list scrolls inside the panel, never the page, so [Move] and [Cancel] stay in view. "Now under" and
-"Chosen" are one line each, cut at the front, and "Chosen" is hidden while it equals "Now under"
+(This is CSS anchor positioning inside an `@supports` rule in `parents.css`; a browser without it keeps the
+panel in the column, in the flow.) The list scrolls inside the panel, never the page, so [Move] and [Cancel]
+stay in view. "Now under" and "Chosen" are one line each, cut at the front, and "Chosen" is hidden while it equals "Now under"
 (the drawing below shows both, as when a row other than the current one is ticked):
 
 ```
@@ -102,16 +103,15 @@ The list scrolls inside the panel, never the page, so [Move] and [Cancel] stay i
 | Move under                                           |
 | [ Find a parent…                      ]   3 of 240   |   hidden until the script runs
 | Now under: Projects › Website › Launch               |
-| Chosen:    Projects › Website › Launch               |   updated by the script
+| Chosen:    Projects › Website › Blog                 |   updated by the script
 | +--------------------------------------------------+ |
-| | ( ) Top level                                    | |   the list scrolls, 60 % of the window
-| | v ( ) Projects (12)                              | |
-| |   v ( ) Website (5)                              | |
-| |     v (o) Launch (2)                  now        | |
-| |         ( ) Phase 2 and the long title that      | |
-| |             wraps onto a second line and then…   | |
-| |     > ( ) Blog (3)                               | |
-| |   > ( ) Admin tool (4)                           | |
+| | ( ) Top level                                    | |   the list scrolls: 20rem or 40 % of the
+| | v ( ) Projects (12)                              | |   window high, whichever is less (22rem
+| |   v ( ) Website (5)                              | |   from 1280 px)
+| |     v ( ) Launch (2)                  now        | |
+| |         ( ) Phase 2 and the long title that wra… | |   one line, cut with "…"
+| |     > (o) Blog (3)                               | |   the ticked row is highlighted over
+| |   > ( ) Admin tool (4)                           | |   its whole width
 | | > ( ) Home (9)                                   | |
 | |   (dim) Prepare the launch checklist  — this item| |   no radio, its subtree is not listed
 | +--------------------------------------------------+ |
@@ -133,10 +133,11 @@ checked radio. Rows:
   readable although the indentation stopped. This is server-made text, not a style trick.
 * The branches on the path to the chosen row are open; the others are closed. The row of the current parent
   carries the word "now" (a word, not only a colour).
-* "Now under" and "Chosen" are one line each and cut at the front, so that the end of the path stays in view
-  (the whole path is the `title` of the text); "Chosen" is hidden while it equals "Now under". Each ancestor in
-  the path is cut at 28 characters and the last segment is not, and no more than the last four segments are
-  shown.
+* "Now under" and "Chosen" are one line each and cut at the front, so that the end of the path stays in view;
+  "Chosen" is hidden while it equals "Now under". Each ancestor in the path is cut at 28 characters and the
+  last segment is not, and no more than the last four segments are shown, with "…" in front when ancestors
+  are left out. The `title` of the text is the same last four segments with every title whole (none cut at 28
+  characters), not the whole path: that keeps the line bounded for a chain of any depth.
 * The item itself is listed dimmed at its place with the words "this item" and **no radio**; the
   items below it are not listed (a row says "and 5 below it"). Nothing that would make a cycle can be chosen.
 * The list never has more than `limits::MAX_ITEM_ROWS` (2000) rows. The path to the current parent
@@ -154,7 +155,7 @@ checked radio. Rows:
   same rows from `Index::items` (`ItemRow::lost`).
 
 **(2) Editor page, details column (about 300 px).** A row "Parent" with the parent's own title on at most
-two lines (cut with "…", the whole path in its `title`) and a `[Choose…]` pop-over button; the pop-over holds the same tree with the Find field,
+two lines (cut with "…", the path of "Chosen" in its `title`) and a `[Choose…]` pop-over button; the pop-over holds the same tree with the Find field,
 without a "Wider view" link, on every draw of the page (the link would leave a page that can hold
 unsaved text, and a 409 or 422 draws it again with `data-unsaved`; the editor guards leaving, `data-protect-open`,
 but a second way out is not needed, and a page that cannot tell its state does not offer one); the move to a parent
@@ -180,7 +181,7 @@ pop-over does.
 |---|---|
 | Empty (no other item) | The tree has "Top level" and the dimmed item, and the sentence "There is no other item to move this under". Move is disabled. |
 | One level, ten items | Nothing is folded; the path line is one segment. |
-| Long titles | A row is one line cut with "…" (the whole title in `title=`; two lines in the wider view); "Now under" and "Chosen" are one line cut at the front, the whole path in `title=`. At 1920 px in the wider view a title of 100 characters fits on one line. |
+| Long titles | A row is one line cut with "…" (the whole title in `title=`; two lines in the wider view); "Now under" and "Chosen" are one line cut at the front, the last four segments of the path, each whole, in `title=`. At 1920 px in the wider view a title of 100 characters fits on one line. |
 | Deep (7 levels or more) | The indent stops; the row has its "in …" line; the path line shows the place. |
 | Many (over 2000) | The bound and the sentence of the page (above); on the item page the wider view searches the whole index, on the editor and new-item pages nothing does and the sentence says where to go. |
 | Lost items | After the roots, under the dim row "Lost and found", each with its subtree, and choosable. |
@@ -211,7 +212,8 @@ pop-over does.
 
 ### 2.5 Reused, and new
 
-Reused: the pop-over (`layout::pop`, panel in the flow in the side column and floating elsewhere), `version_fields`,
+Reused: the pop-over (`layout::pop`, panel in the flow in the side column and floating elsewhere; the tree's Move
+panel is anchored over the main column from 1280 px by `parents.css`), `version_fields`,
 the 409/422 redraw with `Typed::Parent` (`pages/item.rs:1510-1525`), the index's `children()`, `roots()`,
 `ancestors()` (`index/mod.rs:224-247`), `MAX_ITEM_ROWS`. New: the tree markup, its styles, its script, one
 page route, five hooks.
