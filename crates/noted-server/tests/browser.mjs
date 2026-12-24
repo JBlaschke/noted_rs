@@ -2337,18 +2337,36 @@ await check('item.stage-node-opens-its-entry-without-javascript', async () => {
 });
 
 // ---------------------------------------------------------------- links in the tracker
-// v1.3 (§10.2 item page "Side column"): the parent is chosen in the Parent row's pop-over, a picker of radios with "Root"
-// first and the button `action=to` "Move" (v1.2's "Move" disclosure with a select is gone).
-const parentPop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-pick=parent]'))`;
-async function chooseParent(t, id, label) {
+// M11 (§10.2 "Parent tree", D46): the parent is chosen in the Parent row's pop-over, a tree of radios (`data-tree`) whose
+// rows are `data-tree-item` (the item's id, `""` for "Top level"), with the line "Chosen" (`data-tree-chosen`) and the
+// button `action=to` "Move". `parent` is the id of the wanted parent, `""` for the top level.
+const parentPop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-tree]'))`;
+async function chooseParent(t, id, parent, label) {
   await t.go(itemUrl(id));
   await t.click(`${parentPop}.querySelector(':scope > summary')`);
   await t.until(`${parentPop}.open`, 'the Parent pop-over opened');
-  const option = `[...${parentPop}.querySelectorAll('[data-pick=parent] label')].find(l => l.textContent.replace(/^[—\\s]+/, '').trim() === ${j(label)})`;
-  assert.ok(await t.js(`!!${option}`), `the parent picker offers ${label}`);
-  await t.click(option);
-  await t.until(`${option}.querySelector('input[name=parent]').checked`, `${label} is chosen`);
+  const tree = `${parentPop}.querySelector('[data-tree]')`;
+  const row = `${tree}.querySelector('li[data-tree-item="${parent}"]')`;
+  const radio = `${row}.querySelector('input[type=radio][value="${parent}"]')`;
+  assert.ok(await t.js(`!!${radio}`), `the parent tree has a row with a radio for ${label} (${parent || 'top level'})`);
+  assert.ok(await t.js(`${radio}.closest('label').textContent.includes(${j(label)})`), `the row of ${parent || 'top level'} names ${label}: ${await t.js(`${row}.textContent.trim()`)}`);
+  // A row inside a closed branch is reached as a user does: each fold around it is opened by its summary.
+  for (let fold = 0; fold < 64; ++fold) {
+    const outer = `(() => { let last = null; for (let d = ${row}.parentElement.closest('details'); d && ${tree}.contains(d); d = d.parentElement.closest('details')) if (!d.open) last = d; return last; })()`;
+    if (!(await t.js(`!!${outer}`))) break;
+    await t.click(`${outer}.querySelector(':scope > summary')`, {left: true});
+  }
+  await t.click(`${radio}.closest('label')`);
+  await t.until(`${radio}.checked`, `${label} is ticked`);
+  const ticked = await t.js(`[...${tree}.querySelectorAll('input[type=radio]:checked')].map(b => b.closest('li[data-tree-item]').getAttribute('data-tree-item'))`);
+  assert.deepEqual(ticked, [parent], `the one ticked radio is the row of ${label}`);
+  const chosen = `${parentPop}.querySelector('[data-tree-chosen=""]')`;
+  const shown = parent ? label : 'Top level';
+  await t.until(`${chosen}.textContent.split(' › ').at(-1) === ${j(shown)} && ${chosen}.checkVisibility()`, `the line "Chosen" names ${shown}`)
+    .catch(async e => { throw Error(`${e.message}: ${j(await t.js(`${chosen}?.textContent`))}`); });
   await t.submitted(() => t.click(`${parentPop}.querySelector('button[name=action][value=to]')`), 'Move', 200);
+  assert.equal(await t.js(`location.pathname`), `/items/${id}`, 'Move goes back to the item page');
+  assert.deepEqual(await t.js(`[...${tree}.querySelectorAll('input[type=radio]:checked')].map(b => b.value)`), [parent], `the stored parent is ${label}: the page drawn after Move ticks it`);
 }
 await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   const {a, b} = await itemTabs('links');
@@ -2361,7 +2379,7 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   await typeDraft(a, 's60001', ' keep');
   const hash = await revisionOf(a, optionsOf('s60001'));
   // Add the only link: another tab makes T4 a child of T5.
-  await chooseParent(b, T4, 'Renew the TLS certificate');
+  await chooseParent(b, T4, T5, 'Renew the TLS certificate');
   await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length > 0`, 'the tracker gains the child link').catch(() => {});
   bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 2, 'the tracker shows two links to the added child: its node in the graph and its entry in the link list');
   bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives (the same element)');
@@ -2378,7 +2396,7 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   bad.eq(await a.js(`${renameField('s60001')}.value`), draftOf(a, 's60001'), 'the draft survives');
   bad.eq(await revisionOf(a, optionsOf('s60001')), hash, 'the original hash survives');
   // Remove the only link: T4 goes back to the root.
-  await chooseParent(b, T4, 'Root');
+  await chooseParent(b, T4, '', 'Top level');
   await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length === 0`, 'the link disappears').catch(() => {});
   bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 0, 'the tracker has no link after the removal');
   bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives the removal');
