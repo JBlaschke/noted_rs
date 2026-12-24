@@ -5364,7 +5364,12 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
   rows: one input line), then `Items` on the left and the preview on the right, named with the
   selected item's title; the preview has 45 % of the width (50 % when Extra), at least 40
   columns, and never takes the keys. Its content is the Tree's preview of v1.2 (state line,
-  labels, rendered body, and for a todo its stages, as a graph where it fits).
+  labels, rendered body), and for a todo its stages: as the Item view's graph (statuses, names,
+  `needs` edges, tracker links, and a dim `Cycle: X needs Y` line under it for each dependency
+  that closes a cycle) whenever the todo has an edge to draw (a `needs` that names a stage of
+  the todo, or a tracker link) and the drawing fits the pane's width, a stage name shortened
+  down to 12 columns; otherwise as a list, one stage to a row. A Compact frame's preview obeys
+  the same rule. The scroll range of the preview counts the graph's rows.
   ```
   ╭ Filter ───────────────────────────────────────────────────────────────────────────────────╮
   │ / slurm_            kind:todo  state:open  #hpc  due:any  sort:tree               12 of 31 │
