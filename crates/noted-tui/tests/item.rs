@@ -2240,3 +2240,28 @@ fn a_wrapped_paste_into_the_address_prompts_drops_the_line_breaks() {
     };
     assert!(text.ends_with("a b c d"), "{text:?}");
 }
+
+#[test]
+fn an_edit_that_changes_no_address_in_meaning_says_the_link_is_unchanged() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    open(&mut state, &store, T1);
+    keys(&mut state, &store, "\t\ta");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/a b".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "r");
+    let backspace = Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    drive(&mut state, &store, std::iter::repeat_n(backspace, 40));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/a b".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    let message = state.shared.message.as_ref().expect("a message");
+    assert_eq!(message.text, "nothing written; the link is unchanged");
+}

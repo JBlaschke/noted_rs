@@ -730,7 +730,7 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
             }
             if matches!(done.request, OpRequest::EditResource { .. }) && ok.changes.is_empty() {
                 state.shared.message =
-                    Some(Message::info("nothing written; the link is as typed"));
+                    Some(Message::info("nothing written; the link is unchanged"));
             }
             None
         }
