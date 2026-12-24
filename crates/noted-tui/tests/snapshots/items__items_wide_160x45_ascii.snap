@@ -9,9 +9,9 @@ expression: ascii
  | > [~] Onboard new user: A. Lovelace in O~  #.... 1/3    doing      #doing #hpc      || [~] in progress | onboarding                                        |
  |   [ ] Onboard new user: G. Hopper in Ope~  ..... 0/3    todo       #hpc #todo       || #doing #hpc                                                         |
  |   [~] Rebuild the login node in Operatio~  #.... 1/3    doing      #blocked #doing  ||                                                                     |
- |   [!] Order spare disks                    ..... 0/2    blocked    #blocked #hardw~ || [x] Request Okta PAM OPA                                            |
- |   [ ] Renew the TLS certificate            ..... 0/1    todo                        || [~] Provision Slurm account                                         |
- |                                                                                     || [ ] Send welcome mail                                               |
+ |   [!] Order spare disks                    ..... 0/2    blocked    #blocked #hardw~ ||   [x] Request Okta ~-+->  [~] Provision Slu~-+->  [ ] Send welcome~ |
+ |   [ ] Renew the TLS certificate            ..... 0/1    todo                        ||                      +-----------------------+                      |
+ |                                                                                     ||                                                                     |
  |                                                                                     ||                                                                     |
  |                                                                                     ||                                                                     |
  |                                                                                     ||                                                                     |

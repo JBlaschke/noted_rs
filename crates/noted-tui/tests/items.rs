@@ -532,6 +532,315 @@ fn the_preview_scrolls_as_far_as_it_is_drawn() {
     }
 }
 
+const LOVELACE: &str = "01M8RQKSEG0000000000000002";
+const TLS: &str = "01M8RQKXBG0000000000000006";
+
+/// The rows of the preview panel of a frame, without the panel's border, its cell of padding and
+/// trailing blanks. The list and the preview meet at `││` (`||` in ASCII).
+fn preview_rows(frame: &str) -> Vec<String> {
+    frame
+        .lines()
+        .filter_map(|l| l.split_once("││").or_else(|| l.split_once("||")))
+        .map(|(_, right)| {
+            let right = right.trim_end().trim_end_matches(['│', '|']);
+            right
+                .strip_prefix(' ')
+                .unwrap_or(right)
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The preview rows of the todo that a filter line selects, in a fresh frame of a size.
+fn preview_of(store_name: &str, filter: &str, width: u16, height: u16) -> (String, Vec<String>) {
+    let (mut state, store, _dir) = fixture(store_name, width, height);
+    keys(&mut state, &store, &format!("/{filter}\n"));
+    assert_eq!(state.items.focus(), Focus::List);
+    let frame = render_to_string(&state, width, height);
+    let rows = preview_rows(&frame);
+    (frame, rows)
+}
+
+#[test]
+fn a_todo_with_needs_and_no_tracker_link_shows_its_graph_in_the_preview() {
+    // None of the fixture's todos has a todo for a parent or a child: the graph is drawn for
+    // its stages and their `needs` alone, in a Wide and in an Extra frame.
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let (frame, rows) = preview_of("store-v12", "Lovelace", width, height);
+        let context = format!("{width}x{height}\n{frame}");
+        let graph = rows
+            .iter()
+            .find(|r| r.contains('▶'))
+            .unwrap_or_else(|| panic!("no graph in {context}"));
+        // The three stages are in one row, left to right, with an edge into each of the later two.
+        let at = |name: &str| {
+            graph
+                .find(name)
+                .unwrap_or_else(|| panic!("{name} in {context}"))
+        };
+        assert!(at("Request") < at("Provision") && at("Provision") < at("Send"));
+        assert_eq!(graph.matches('▶').count(), 2, "{context}");
+        // The edge from the first stage to the third skips a layer: it runs under the second.
+        assert!(
+            rows.iter()
+                .any(|r| r.trim_start().starts_with('╰') && r.ends_with('╯')),
+            "{context}"
+        );
+        // It is not the list of the stages, which has each one in a row of its own.
+        assert!(
+            !rows.iter().any(|r| r.starts_with("◐ Provision")),
+            "{context}"
+        );
+        assert_eq!(rows[0], "◐ in progress · onboarding", "{context}");
+    }
+}
+
+#[test]
+fn a_todo_whose_stages_have_no_edge_keeps_the_list() {
+    // The graph of stages without an edge is one column of the same rows, without the colour
+    // that the list gives each glyph: the list is kept.
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let (frame, rows) = preview_of("store-v12", "Retire", width, height);
+        let context = format!("{width}x{height}\n{frame}");
+        assert!(
+            rows.iter().any(|r| r == "● Drain") && rows.iter().any(|r| r == "● Retire"),
+            "{context}"
+        );
+        assert!(!rows.iter().any(|r| r.contains('▶')), "{context}");
+    }
+    // A note has no stages, and a todo whose only edge goes to a stage that is not there has
+    // nothing to draw.
+    let (frame, rows) = preview_of("store-v12", "Runbook", 160, 45);
+    assert!(!rows.iter().any(|r| r.contains('▶')), "{frame}");
+}
+
+#[test]
+fn a_cycle_is_named_under_the_graph_of_the_preview() {
+    let (frame, rows) = preview_of("store-v12", "login", 160, 45);
+    let graph = rows
+        .iter()
+        .position(|r| r.contains('▶'))
+        .unwrap_or_else(|| panic!("no graph\n{frame}"));
+    assert!(
+        rows[graph].contains("Drain") && rows[graph].contains("Test"),
+        "{frame}"
+    );
+    assert_eq!(rows[graph + 1].trim(), "◐ Reinstall─╯", "{frame}");
+    assert_eq!(rows[graph + 2], "Cycle: Reinstall needs Test", "{frame}");
+}
+
+#[test]
+fn the_graph_of_the_preview_is_drawn_where_it_fits_not_where_the_class_is_wide() {
+    let drawn = |width, height| {
+        let (frame, rows) = preview_of("store-v12", "Lovelace", width, height);
+        (rows.iter().any(|r| r.contains('▶')), frame, rows)
+    };
+    // 80 columns: the preview of a compact frame has 34 columns, which three columns of
+    // stages do not fit; the list stays, each stage in a row of its own.
+    assert_eq!(size_class((80, 24)), SizeClass::Compact);
+    let (graph, frame, rows) = drawn(80, 24);
+    assert!(!graph, "{frame}");
+    for stage in ["● Request Okta PAM OPA", "◐ Provision Slurm account"] {
+        assert!(rows.iter().any(|r| r == stage), "{stage}\n{frame}");
+    }
+    // 100 columns is a compact frame too, and its preview fits the graph with the plain rule.
+    assert_eq!(size_class((100, 30)), SizeClass::Compact);
+    let (graph, frame, rows) = drawn(100, 30);
+    assert!(graph, "{frame}");
+    let row = rows.iter().find(|r| r.contains('▶')).unwrap();
+    assert_eq!(row.matches("─┬▶").count(), 2, "{frame}");
+    // Between the two the graph appears once and stays: the width is all that decides.
+    let mut seen = vec![];
+    for width in 70..=119 {
+        seen.push(drawn(width, 30).0);
+    }
+    let first = seen
+        .iter()
+        .position(|&g| g)
+        .expect("a graph by 119 columns");
+    assert!(seen[first..].iter().all(|&g| g), "{seen:?}");
+    assert!(
+        (80..100).contains(&(70 + first)),
+        "first drawn at {}",
+        70 + first
+    );
+}
+
+#[test]
+fn a_todo_with_tracker_links_shows_them_in_its_graph() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let (parent, child): (noted_core::ItemId, noted_core::ItemId) =
+        (LOVELACE.parse().unwrap(), TLS.parse().unwrap());
+    noted_core::ops::move_item(
+        &store,
+        &state.shared.index,
+        &child,
+        noted_core::ops::Placement::Last(Some(parent)),
+        noted_core::Expect::Hash(state.shared.index.get(&child).unwrap().hash),
+        "fixture",
+    )
+    .unwrap();
+    drive(
+        &mut state,
+        &store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&store).unwrap(),
+        ))],
+    );
+    // Wide enough for the relation's own label, which is never shortened.
+    resize(&mut state, &store, 240, 50);
+    for (filter, relation, stage) in [
+        ("TLS", "Parent: Onboard new user: A. Lovelace", "Done"),
+        ("Lovelace", "Child: Renew the TLS certificate", "Request"),
+    ] {
+        keys(&mut state, &store, &format!("\x1b/{filter}\n"));
+        let frame = render_to_string(&state, 240, 50);
+        let rows = preview_rows(&frame);
+        let row = rows
+            .iter()
+            .find(|r| r.contains(relation))
+            .unwrap_or_else(|| panic!("{relation}\n{frame}"));
+        assert!(row.contains('▶') && row.contains(stage), "{frame}");
+    }
+}
+
+#[test]
+fn the_graph_leaves_the_description_in_view() {
+    // The fixture's todos have no body: give four of the todos that have an edge one. The graph
+    // of each takes at most three rows (two, and one more for a cycle), as its list does.
+    let (_, store, _dir) = common::fixture("store-v12");
+    let ids = [
+        "01M8RQKSEG0000000000000002",
+        "01M8RQKTDR0000000000000003",
+        "01M8RQKVD00000000000000004",
+        "01M8RQKWC80000000000000005",
+    ];
+    for id in ids {
+        let id: noted_core::ItemId = id.parse().unwrap();
+        let (mut item, hash) = noted_core::ops::load_item(&store, &id).unwrap();
+        item.body = "THE DESCRIPTION\n".into();
+        noted_core::ops::save_edited_item(&store, &id, &item.to_bytes(), hash, "fixture").unwrap();
+    }
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let mut state = State::new(
+            noted_tui::app::snapshot(&store).unwrap(),
+            &noted_tui::TuiOptions::default(),
+            false,
+        );
+        resize(&mut state, &store, width, height);
+        keys(&mut state, &store, "/kind:todo\n");
+        let mut found = 0;
+        for _ in 0..10 {
+            let rows = preview_rows(&render_to_string(&state, width, height));
+            if let Some(at) = rows.iter().position(|r| r == "THE DESCRIPTION") {
+                found += 1;
+                // The state, the labels, a blank row, at most three rows of graph, a blank row.
+                assert!(at <= 2 + 1 + 3 + 1, "{width}x{height}: row {at}\n{rows:#?}");
+            }
+            keys(&mut state, &store, "j");
+        }
+        assert_eq!(found, ids.len(), "{width}x{height}");
+    }
+}
+
+#[test]
+fn the_scroll_of_the_preview_counts_the_graph() {
+    // A todo whose graph is 15 rows high, in front of a body of 61 lines.
+    let (_, store, _dir) = common::fixture("store-v12");
+    let id: noted_core::ItemId = LOVELACE.parse().unwrap();
+    let (mut item, hash) = noted_core::ops::load_item(&store, &id).unwrap();
+    let stages = &mut item.todo.as_mut().unwrap().stages;
+    for n in 0..14 {
+        let mut stage = noted_core::Stage::new(&format!("Extra {n}"));
+        stage.id = format!("x{n:05}");
+        stages.push(stage);
+    }
+    item.body = (0..60)
+        .map(|n| format!("line {n}\n\n"))
+        .chain(["THE END\n".to_owned()])
+        .collect();
+    noted_core::ops::save_edited_item(&store, &id, &item.to_bytes(), hash, "fixture").unwrap();
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let mut state = State::new(
+            noted_tui::app::snapshot(&store).unwrap(),
+            &noted_tui::TuiOptions::default(),
+            false,
+        );
+        resize(&mut state, &store, width, height);
+        keys(&mut state, &store, "/Lovelace\n\t");
+        assert_eq!(state.items.focus(), Focus::Preview);
+        let top = preview_rows(&render_to_string(&state, width, height));
+        let stages = top.iter().filter(|r| r.contains("Extra")).count();
+        assert!(
+            top.iter().any(|r| r.contains('▶')) && stages == 14,
+            "{width}x{height}: the graph is on top\n{top:#?}"
+        );
+
+        // The end of the scroll is the end of the text, with no row left empty under it.
+        press_key(&mut state, &store, "End");
+        let rows = preview_rows(&render_to_string(&state, width, height));
+        assert_eq!(
+            rows.last().map(String::as_str),
+            Some("THE END"),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().all(|r| !r.contains('▶')),
+            "the graph scrolled out"
+        );
+        // Nothing moves past it.
+        let at = state.items.scroll();
+        press_key(&mut state, &store, "Down");
+        assert_eq!(state.items.scroll(), at);
+        // And the way back reaches the graph again, row by row.
+        press_key(&mut state, &store, "Home");
+        assert_eq!(
+            preview_rows(&render_to_string(&state, width, height)),
+            top,
+            "{width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn the_graph_of_the_preview_follows_ascii_and_no_color() {
+    for (width, height) in [(120, 40), (160, 45)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "/Lovelace\n");
+        let (colour, colour_styles) = wide_frame(&state, width, height);
+        state.shared.theme.ascii = true;
+        let (ascii, ascii_styles) = wide_frame(&state, width, height);
+        state.shared.theme.ascii = false;
+        state.shared.theme.no_color = true;
+        let (mono, mono_styles) = wide_frame(&state, width, height);
+
+        assert!(ascii.is_ascii(), "{ascii}");
+        assert!(
+            preview_rows(&ascii).iter().any(|r| r.contains("+->")),
+            "{ascii}"
+        );
+        assert_eq!(mono, colour, "NO_COLOR changes no character");
+        assert!(mono_styles.lines().all(|l| l.contains(" Reset/Reset ")));
+        for styles in [&colour_styles, &ascii_styles, &mono_styles] {
+            assert!(!styles.contains("REVERSED"));
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset")),
+                "no cell has a background"
+            );
+        }
+        for frame in [&colour, &ascii, &mono] {
+            assert!(
+                frame
+                    .lines()
+                    .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(width))
+            );
+        }
+    }
+}
+
 fn shifted(state: &mut State, store: &Store, code: KeyCode) -> Vec<Effect> {
     drive(
         state,
@@ -1409,7 +1718,8 @@ fn every_class_has_its_own_layout_and_the_same_selection() {
             width < 80 || frame.contains("kind:todo state:open sort:due"),
             "{frame}"
         );
-        panels.push((width, frame.matches('╭').count()));
+        // A panel's corner is followed by its name; the corner of a graph's line is not.
+        panels.push((width, frame.matches("╭ ").count()));
         if width >= 80 {
             assert!(frame.contains(&title[..20]), "{width}: {frame}");
         }

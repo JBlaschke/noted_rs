@@ -11,7 +11,7 @@ use noted_core::limits::MAX_ITEM_ROWS;
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, Placement};
 use noted_core::{
     Entry, Expect, Hash, ItemFilter, ItemId, ItemRow, ItemSort, ItemState, Kind, Preset,
-    StageStatus, TodoState, WorkState, index::title_match_positions,
+    StageStatus, Todo, TodoState, WorkState, graph::TrackerLinks, index::title_match_positions,
 };
 use ratatui::{
     Frame,
@@ -29,7 +29,9 @@ use crate::app::{
     ViewId,
 };
 use crate::keymap::{self, Action};
+use crate::theme::Theme;
 use crate::widgets::{
+    graph::draw_graph_with,
     markdown,
     panel::Panel,
     progress,
@@ -45,6 +47,8 @@ const DETAILS_BELOW: u16 = 80;
 const TITLE_MIN: usize = 24;
 /// The preview of a wide frame is at least this wide.
 const PREVIEW_MIN: u16 = 40;
+/// The width below which the preview's graph no longer shortens a stage name.
+const PREVIEW_NAME_FLOOR: usize = 12;
 /// Gap between two columns of a wide row.
 const GAP: usize = 2;
 const MONTHS: [&str; 12] = [
@@ -1926,16 +1930,7 @@ fn preview_lines(
     }
     if let Some(todo) = &item.todo {
         let links = noted_core::graph::tracker_links(&shared.index, &item.id);
-        let graph = if wide && (links.parent.is_some() || links.child_count > 0) {
-            noted_core::graph::layout(&todo.stages, links.parent.is_some(), links.child_count)
-                .filter(|layout| !layout.edges.is_empty() || !layout.link_edges.is_empty())
-                .and_then(|layout| {
-                    crate::widgets::graph::draw_graph(todo, &links, &layout, None, theme, width)
-                })
-        } else {
-            None
-        };
-        if let Some(lines) = graph {
+        if let Some(lines) = stage_graph(todo, &links, theme, width, wide) {
             content.extend(lines);
         } else {
             for stage in &todo.stages {
@@ -1957,6 +1952,51 @@ fn preview_lines(
         &mut shared.budget(),
     ));
     content
+}
+
+/// The graph of a todo's stages and tracker links for a preview `width` columns wide, drawn as
+/// the Item view draws it (`curved` is its rule for a wide frame), with a dim line under it for
+/// every dependency that closes a cycle. `None` where the list of the stages says as much: there
+/// is no edge to draw, or the drawing does not fit.
+fn stage_graph(
+    todo: &Todo,
+    links: &TrackerLinks<'_>,
+    theme: &Theme,
+    width: u16,
+    curved: bool,
+) -> Option<Vec<Line<'static>>> {
+    if links.parent.is_none()
+        && links.child_count == 0
+        && todo.stages.iter().all(|s| s.needs.is_empty())
+    {
+        return None;
+    }
+    let layout =
+        noted_core::graph::layout(&todo.stages, links.parent.is_some(), links.child_count)?;
+    if layout.edges.iter().all(|e| e.broken) && layout.link_edges.is_empty() {
+        return None;
+    }
+    let mut lines = draw_graph_with(
+        todo,
+        links,
+        &layout,
+        None,
+        theme,
+        width,
+        curved,
+        PREVIEW_NAME_FLOOR,
+    )?;
+    for edge in layout.edges.iter().filter(|e| e.broken) {
+        let cycle = Line::styled(
+            format!(
+                "Cycle: {} needs {}",
+                todo.stages[edge.to].name, todo.stages[edge.from].name
+            ),
+            theme.dim(),
+        );
+        lines.extend(crate::theme::wrap(&cycle, width));
+    }
+    Some(lines)
 }
 
 fn state_label(status: WorkState) -> &'static str {
@@ -2043,5 +2083,138 @@ mod tests {
     fn short_dates_name_the_month() {
         let date = jiff::civil::date(2027, 1, 2);
         assert_eq!(short_date(date), "2 Jan");
+    }
+
+    fn todo_of(stages: &[(&str, &[&str])]) -> Todo {
+        let stages = stages
+            .iter()
+            .map(|(name, needs)| {
+                let mut stage = noted_core::Stage::new(name);
+                stage.id = name.to_lowercase();
+                stage.needs = needs.iter().map(|n| n.to_lowercase()).collect();
+                stage
+            })
+            .collect();
+        Todo::new(None, stages)
+    }
+
+    fn unlinked() -> TrackerLinks<'static> {
+        TrackerLinks {
+            parent: None,
+            children: vec![],
+            child_count: 0,
+        }
+    }
+
+    fn text(lines: &[Line<'_>]) -> Vec<String> {
+        lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_graph_is_drawn_exactly_where_the_drawing_fits() {
+        let theme = Theme {
+            ascii: false,
+            no_color: false,
+        };
+        let todo = todo_of(&[("Quote", &[]), ("Order", &["Quote"])]);
+        // Two columns of 9 cells (the row's prefix, the glyph and a name below the floor, which
+        // is not shortened) and the curved rule's gap of 4.
+        let lines = stage_graph(&todo, &unlinked(), &theme, 22, true).expect("22 columns fit");
+        assert_eq!(text(&lines), ["  ○ Quote───▶  ○ Order"]);
+        assert!(stage_graph(&todo, &unlinked(), &theme, 21, true).is_none());
+        // The plain rule has a gap of 3.
+        assert!(stage_graph(&todo, &unlinked(), &theme, 21, false).is_some());
+        assert!(stage_graph(&todo, &unlinked(), &theme, 20, false).is_none());
+    }
+
+    #[test]
+    fn long_names_are_shortened_down_to_the_floor_and_no_further() {
+        let theme = Theme {
+            ascii: false,
+            no_color: false,
+        };
+        let todo = todo_of(&[
+            ("Request Okta PAM OPA", &[]),
+            ("Provision Slurm account", &["Request Okta PAM OPA"]),
+        ]);
+        let narrowest = 2 * PREVIEW_NAME_FLOOR + 4;
+        let lines = stage_graph(&todo, &unlinked(), &theme, narrowest as u16, true)
+            .expect("two columns at the floor fit");
+        let rows = text(&lines);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chars().count(), narrowest, "{rows:?}");
+        assert!(rows[0].contains('…'), "{rows:?}");
+        assert!(stage_graph(&todo, &unlinked(), &theme, narrowest as u16 - 1, true).is_none());
+    }
+
+    #[test]
+    fn a_todo_with_nothing_to_connect_keeps_the_list() {
+        let theme = Theme {
+            ascii: false,
+            no_color: false,
+        };
+        // No needs; a need of a stage that does not exist; a stage that needs itself.
+        let plain = todo_of(&[("One", &[]), ("Two", &[])]);
+        let dangling = todo_of(&[("One", &["gone"]), ("Two", &[])]);
+        let own = todo_of(&[("One", &["one"]), ("Two", &[])]);
+        for todo in [plain, dangling, own] {
+            assert!(
+                stage_graph(&todo, &unlinked(), &theme, 200, true).is_none(),
+                "{todo:?}"
+            );
+        }
+        let none = todo_of(&[]);
+        assert!(stage_graph(&none, &unlinked(), &theme, 200, true).is_none());
+    }
+
+    #[test]
+    fn a_cycle_is_named_under_the_graph() {
+        let theme = Theme {
+            ascii: false,
+            no_color: false,
+        };
+        let todo = todo_of(&[("Build", &["Test"]), ("Test", &["Build"])]);
+        let lines = stage_graph(&todo, &unlinked(), &theme, 60, true).expect("it fits");
+        let rows = text(&lines);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].contains('▶'), "{rows:?}");
+        assert_eq!(rows[1], "Cycle: Build needs Test");
+    }
+
+    #[test]
+    fn a_cycle_line_wraps_to_the_width_of_the_preview() {
+        let theme = Theme {
+            ascii: false,
+            no_color: false,
+        };
+        let todo = todo_of(&[
+            ("Rebuild everything", &["Test everything"]),
+            ("Test everything", &["Rebuild everything"]),
+        ]);
+        let lines = stage_graph(&todo, &unlinked(), &theme, 30, true).expect("it fits");
+        assert!(lines.len() > 2, "{:?}", text(&lines));
+        assert!(lines.iter().all(|l| l.width() <= 30), "{:?}", text(&lines));
+        let words: Vec<_> = text(&lines[1..])
+            .join(" ")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            words.join(" "),
+            "Cycle: Rebuild everything needs Test everything"
+        );
+    }
+
+    #[test]
+    fn the_ascii_graph_uses_ascii_only() {
+        let theme = Theme {
+            ascii: true,
+            no_color: false,
+        };
+        let todo = todo_of(&[("Quote", &[]), ("Order", &["Quote"])]);
+        let lines = stage_graph(&todo, &unlinked(), &theme, 40, true).expect("it fits");
+        let rows = text(&lines);
+        assert!(rows.iter().all(|r| r.is_ascii()), "{rows:?}");
+        assert!(rows[0].contains("->"), "{rows:?}");
     }
 }
