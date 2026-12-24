@@ -2635,13 +2635,19 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   one hash decides both. A resource's note is `set_resource_note`, as before.
 * **An address as it is pasted (M11, WP-151).** `add_resource` and `edit_resource` rewrite the
   address they are given before they validate it and store the result, so that every front end
-  (browser, `noted link`, TUI) takes what the address bar shows. The rule is one pure private
-  function (`item.rs`, beside `is_http_url`, which does not change) and is applied to the text
-  of `NewResource::url` and `ResourcePatch::url` alone:
+  takes what the address bar shows: the browser forms (the server receives the characters as
+  typed, the field removes only CR and LF and trims ASCII white space, so the rule does the
+  rest), `noted link`, the TUI's two address prompts (a paste into one drops CR, LF and TAB;
+  every other single-line prompt turns them into spaces as before) and `noted archive --url`,
+  which matches typed text against a stored address by the same rule. The rule is one pure
+  function, `noted_core::item::address_as_pasted(raw: &str) -> String` (`item.rs`, beside
+  `is_http_url`, which does not change; public so that a command can match typed text against a
+  stored address), and `add_resource` and `edit_resource` apply it to the text of
+  `NewResource::url` and `ResourcePatch::url` alone:
 
   | input | stored | why |
   |---|---|---|
-  | white space around, a tab or a line break anywhere | dropped | a wrapped or padded paste; a browser's `type=url` field does the same |
+  | white space or an ASCII control character around (any Unicode white space), a tab or a line break anywhere | dropped | a wrapped or padded paste |
   | a space inside the path, query or fragment | `%20` | what a browser sends |
   | each of `"` `<` `>` `` ` `` `{` `}` `\|` `^` `\` after the authority, and any other white space or control character there | `%XX` of its UTF-8 bytes, upper-case hex | the validator refuses exactly these. WHATWG's parser encodes only some of them in each component (a query keeps `{` `}` `|` `^` `` ` `` as typed) and reads `\` as `/` in a path; the rule encodes all nine everywhere (a server decodes them to what was typed) and does not turn `\` into `/` |
   | a `%` that is not followed by two hex digits | `%25` | it can only be a literal percent sign; refusing would turn a harmless paste into an error, and `%25` decodes back to what was typed |
@@ -2651,8 +2657,11 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
   An address that `is_http_url` accepts is stored byte for byte, and the rule is idempotent: its
   output is returned unchanged, and (when the scheme and authority are valid) it passes
   `is_http_url`. `edit_resource` compares the *rewritten* address with the stored one: equal means
-  no change (`Ok(None)`, nothing written, the archived copy kept); different drops the archive as
-  above. A refused address writes nothing and gives `Invalid` with the key `resources[n].url` as
+  no change (`Ok(None)`, nothing written, the archived copy kept); different writes it and drops
+  the archive as above, unless the stored address too gives the same address when the rule is
+  applied to it (a readable address that came by sync or a hand edit and only needs rewriting):
+  that one is written in the rule's form and keeps its copy. `noted archive --url` finds a link
+  whose stored address equals the typed text, else the typed text after the rule. A refused address writes nothing and gives `Invalid` with the key `resources[n].url` as
   before; a stale `expect` is still answered first. Reading, whole-file edits, the server's PUT
   and sync are as strict and as tolerant as they were.
   **A title** of a resource is one line of at most `limits::MAX_TITLE_CHARS` (200) characters:
