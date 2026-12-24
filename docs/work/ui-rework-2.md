@@ -22,7 +22,7 @@ could not see it. The look wanted is in the wireframes; each package looks at wh
 | (the process) | The browser suite for the new pages, run by another model; the last look and the README | §7 | WP-161, WP-162 |
 
 The decisions that the owner may overturn are questions Q30 to Q42 (§8), most important first, each
-with the default that the plan builds. **Q30, Q31 and Q40 are asked with the first preview, and the
+with the default that the plan builds. **Q30, Q31 and Q40 are asked with preview 1, and the
 repositories are not built before the answers (§7).** The six that matter most:
 
 1. **Q30** A repository resource is a reference. The owner has not answered what it is; this is the
@@ -513,7 +513,7 @@ document stay behind and the next round stops at the same item, until the server
 removed again; a client of such a build refuses the item in its pull, which runs first. Nothing is lost. The rule is
 therefore an order of upgrade (every `noted serve` and every syncing device runs an M11 build before the first
 repository is added), written as the README's procedure and repeated in the message that hands over the first
-preview that can add one; §4.7 "Git resources" (c) has the detail and WP-157a tests it with a remote that answers
+preview that can add one (preview 2, §7); §4.7 "Git resources" (c) has the detail and WP-157a tests it with a remote that answers
 422.
 
 Reading is tolerant (D21): a `git` that is not a string is unreadable like a `url` that is not. **The check of an
