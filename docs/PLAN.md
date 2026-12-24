@@ -2532,6 +2532,11 @@ WP of this milestone:
   `assets.rs`, and nothing else of those files (the precedent is WP-135b and WP-147).
 * **Words (Q34).** "Stages" is a todo's own list and "workflow" the ready-made lists of the
   Workflows tab. No tab, flag, route or file is renamed.
+* **Upgrade order (Q31).** The message of the orchestrator that hands the owner the first
+  preview which can add a repository begins with this: every `noted serve` and every device that
+  syncs with it must run an M11 build before the first repository is added; a build before M11
+  stops sync at that item in every round until it is upgraded or the repository is removed
+  (`DESIGN.md` §4.7 "Git resources" (c)). Nothing fences it.
 * **Look at it.** As M10: a WP that changes a page runs `noted-server/tests/shots.mjs` on a copy
   of `tests/fixtures/store-v12/` at 1280 and 1920 px, light and dark, with the page's pop-overs
   and drawers open, then at 900 and 1100 px for the desktop layout's edges, then at 390 px light
@@ -2852,7 +2857,11 @@ WP-158, WP-159 and WP-160 merged
   that another package owns is reported with the exact place, not fixed.
 * Do: the README's text for the tree, a todo's own stages (Q34's words) and repositories
   ("Upgrading from v1.1": a repository is schema 2 content, `DESIGN.md` §4.7 "Git resources" (b)
-  and (c)); a look at every frame that M11 changed at 160×45, 120×40 and 80×24 with colour,
+  and (c)); and, as its own short rule beside that procedure, the order of upgrade of Q31 in one
+  line, "run an M11 build on every `noted serve` and on every device that syncs with it before
+  you add the first repository", with what happens if not (a build before M11 stops sync at that
+  item in every round, nothing is lost) and how it clears (upgrade it, or `noted unlink` the
+  repository); a look at every frame that M11 changed at 160×45, 120×40 and 80×24 with colour,
   `NO_COLOR` and `ui.ascii`, and at every page at 1280 and 1920 px, light and dark.
 * Accept: `readme_commands.rs` passes; each claim of the README about M11 is shown by a command
   whose output the report quotes; the report lists what it looked at by file name and what it
@@ -2905,5 +2914,5 @@ what stays, the look and the report, in short; the orchestrator keeps it.
 | A tree browser with a script puts hidden state or a stale choice into a form | Without the script the browser is a complete form of radios, the script only folds, finds and restores; a 409 and a 422 draw the choice again and nothing is written (D46); WP-154's second review. |
 | A todo's stages are saved from a draft that the author never saw in full | `replace_stages` checks `expect` (the item's `hash`) first, so a draft made from an older item is a 409 and nothing is written; the page draws the current stages again and asks for the box `drop` before a stage that has a status or a note goes (D47); WP-153's and WP-156's second reviews. |
 | A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential; `clone_command` puts `--` before the address and quotes what it must; `noted` never runs `git` (D48, D49); WP-157's second review. |
-| A build that does not know a repository reads the item as unreadable | The four keys join schema 2 (Q31); the item is raised with `noted.toml` in the same batch, a v1.2 and v1.3 build that has not learnt the keys reports the first class of damage and a server answers a PUT 422, and §4.7 "Git resources" and the README's upgrade procedure say so; the owner decides Q31 before WP-157 starts. |
+| A build before M11 (the owner runs previews, and a `noted serve` of an earlier one) meets a repository item | It reads the item as unreadable, and sync stops at that item in both directions, in every round, until that server or client is upgraded: a 422 ends the whole round (`engine.rs`), the later items and every events document stay behind, nothing local is lost. The four keys still join schema 2 (Q31) and the rule is an order of upgrade that nothing fences: every `noted serve` and every syncing device runs an M11 build before the first repository is added. §4.7 "Git resources" (c) has the detail, WP-157a tests it with a remote that answers 422, WP-162 writes it in the README, and the message that hands over the first preview that can add a repository says it first. The owner reads Q31 before WP-157a starts. |
 | A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157 lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |

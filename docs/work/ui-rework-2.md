@@ -26,8 +26,10 @@ with the default that the plan builds. The five that matter most:
 
 1. **Q30** A repository resource is a reference. The owner has not answered what it is; this is the
    reading with the least that can go wrong (nothing is fetched, no credential is handled).
-2. **Q31** The new keys join schema 2; there is no schema 3. This is right only while no released
-   build reads these stores (D44 made the same argument for `file`).
+2. **Q31** The new keys join schema 2; there is no schema 3, and the rule is an order of upgrade that
+   nothing fences: every `noted serve` and every syncing device runs an M11 build before the first
+   repository is added. A build before M11 (the owner runs such previews and a `noted serve` of one
+   today) stops sync at that item, in every round, until it is upgraded; nothing is lost (§4.7 (c)).
 3. **Q32** A todo's stages are saved by one new op in one write. It lifts the M10 rule "no op is added",
    item by item (§6.2).
 4. **Q33** A repository address that carries a password or a token is refused, not cleaned.
@@ -465,10 +467,16 @@ another kind):
 It is schema 2 content (D48, Q31): `Item::needs_schema_2` is true for a resource with `git`, the byte
 pre-filter of `store::required_schema` (`store/mod.rs:870`, today `needs`, `file`, `"""`, `'''`, `\`) learns the
 bytes `git`, and every op that writes one into a schema 1 store raises `noted.toml` in the same batch
-(`ops::schema::raise`). A v1.1 binary refuses the store at open as D44 says. A pre-M11 v1.2 or v1.3 build, which
-the plan says no store that matters runs, reads the item as unreadable (first class of damage): `url` is missing.
-A pre-M11 server answers a client's PUT of such an item 422 with the parse error, and sync stops for that item
-with that sentence until the server is upgraded; this is D44 (b) to (c) again and the WP-157 report confirms it.
+(`ops::schema::raise`). A v1.1 binary refuses the store at open as D44 says. A build before M11, which the owner
+may well run (a preview of `noted serve` over schema 2 stores today), reads the item as unreadable (first class of
+damage): `url` is missing. A server of such a build answers a client's PUT of the item 422 with the parse error;
+`noted-sync` turns a 422 into the error of the whole round (`engine.rs`, `push`), so the later items and every events
+document stay behind and the next round stops at the same item, until the server is upgraded or the repository is
+removed again; a client of such a build refuses the item in its pull, which runs first. Nothing is lost. The rule is
+therefore an order of upgrade (every `noted serve` and every syncing device runs an M11 build before the first
+repository is added), written as the README's procedure and repeated in the message that hands over the first
+preview that can add one; §4.7 "Git resources" (c) has the detail and WP-157a tests it with a remote that answers
+422.
 
 Reading is tolerant (D21): a `git` that is not a string is unreadable like a `url` that is not; an address that
 fails the check is a validation problem of the second class, shown by `noted doctor`, never a reason to refuse
@@ -647,7 +655,7 @@ Most important first; each has the default the plan builds. They are `DESIGN.md`
 | # | Question | Default |
 |---|---|---|
 | Q30 | What is a repository resource? | A reference: an address, an optional branch, tag or commit, an optional folder, an optional web address. `noted` never runs `git` and never contacts it. |
-| Q31 | May the new keys join schema 2 without a schema 3? | Yes, while no released build reads these stores. If one does, M11 needs a schema 3 (a package the size of WP-102a to 102c) and WP-157 stops. |
+| Q31 | May the new keys join schema 2 without a schema 3, with an order of upgrade that nothing fences? | Yes: every `noted serve` and every syncing device runs an M11 build before the first repository is added; a build before M11 stops sync at that item until it is upgraded. If the owner wants old builds to keep syncing such a store, M11 needs a schema 3 (a package the size of WP-102a to 102c) and WP-157a stops. |
 | Q32 | May a todo's stages be saved by one new op? | Yes (§3.3). The alternative, many `edit_stages` calls, leaves a half-saved list. |
 | Q33 | An address with a password or token | Refused with a plain sentence. The alternative is to strip it silently. |
 | Q34 | The words | "Stages" for a todo's own, "workflow" for the ready-made lists; no tab, flag, route or file is renamed. The Workflows page's lead sentence says "ready-made". |

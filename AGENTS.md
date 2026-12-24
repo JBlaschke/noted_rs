@@ -326,7 +326,9 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     one `was` per stage drawn); a script only adds a gesture to a form; no front end gets a
     second path to the store; a repository is a reference, `noted` never runs `git` and never
     contacts its address (Q30), and no address starts with `-`; readable damage is never a
-    reason to refuse a write or a transfer; "Stages" is a todo's own list and "workflow" the
+    reason to refuse a write or a transfer; every `noted serve` and syncing device runs an M11
+    build before the first repository is added (Q31; a build before M11 stops sync at that item
+    and nothing fences it); "Stages" is a todo's own list and "workflow" the
     ready-made ones (Q34).
   * **Look at it and report.** As M10: the browser at 1280 and 1920 px (and 900 and 1100) with
     the pop-overs and the new page's controls open, and the terminal at 160×45 and 120×40, on a
