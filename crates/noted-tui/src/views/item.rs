@@ -729,7 +729,8 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
                 state.item.return_to = Some(("Resources", Target::Resource(rid.clone())));
             }
             if matches!(done.request, OpRequest::EditResource { .. }) && ok.changes.is_empty() {
-                state.shared.message = Some(Message::info("nothing written; the link is as typed"));
+                state.shared.message =
+                    Some(Message::info("nothing written; the link is unchanged"));
             }
             None
         }
@@ -785,7 +786,7 @@ fn link_url_prompt(link: &LinkPrompt) -> Prompt {
     } else {
         "link address"
     };
-    Prompt::line(OWNER, "link_url", label, &link.url)
+    Prompt::line(OWNER, "link_url", label, &link.url).for_address()
 }
 
 /// The request that the two answers make, or `None` when an edit changes nothing.

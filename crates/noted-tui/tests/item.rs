@@ -2091,3 +2091,177 @@ fn space_is_not_offered_on_a_done_stage() {
     assert!(noted_tui::views::item::offers(&state, Action::Tick));
     assert!(render_to_string(&state, 160, 45).contains("space tick"));
 }
+
+// M11 (WP-151): the add-link and edit-address prompts take an address as the address bar shows
+// it. The host and the token are made up.
+fn pasted_address() -> String {
+    let token = "FAKE".repeat(16);
+    let mut url = format!(
+        "https://example.org/science/workflows?region=xx-test-1&configoverride={{\"features\":{{\"url\":\"https://storage.example.org/p/{token}/o/demo.json\""
+    );
+    let mut n = 0;
+    while url.len() < 900 {
+        url.push_str(&format!(",\"flag-{n}\":false"));
+        n += 1;
+    }
+    url.push_str("}}");
+    url
+}
+
+#[test]
+fn a_pasted_address_is_added_and_edited_through_the_prompts_and_stored_encoded() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let raw = pasted_address();
+    let stored = raw
+        .replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('"', "%22");
+    let resources = |store: &Store| {
+        ops::load_item(store, &id)
+            .unwrap()
+            .0
+            .resources
+            .into_iter()
+            .map(|r| (r.id, r.url))
+            .collect::<Vec<_>>()
+    };
+    let before = resources(&store);
+
+    // Add link: the address typed as a paste, then an empty title.
+    keys(&mut state, &store, "\t\ta");
+    assert!(state.prompt.is_some());
+    drive(&mut state, &store, [Msg::Paste(format!(" {raw} "))]);
+    keys(&mut state, &store, "\n\n");
+    assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [reload(&store)]);
+    let after = resources(&store);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last().unwrap().1, stored);
+
+    // Edit the address of the selected link (the new one): the paste replaces the prompt's text.
+    let edit = |state: &mut State, held: &str, pasted: &str| {
+        keys(state, &store, "r");
+        let backspace = Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        drive(
+            state,
+            &store,
+            std::iter::repeat_n(backspace, held.chars().count()),
+        );
+        drive(state, &store, [Msg::Paste(pasted.to_owned())]);
+        keys(state, &store, "\n\n");
+        assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+        drive(state, &store, [reload(&store)]);
+    };
+    edit(&mut state, &stored, "https://example.org/a b?q={\"x\":1}");
+    let mut current = after.clone();
+    current.last_mut().unwrap().1 = "https://example.org/a%20b?q=%7B%22x%22:1%7D".into();
+    assert_eq!(resources(&store), current);
+
+    // The address as the bar shows it again, then once more: the second is no change, and
+    // nothing is written, not even the journal.
+    edit(
+        &mut state,
+        "https://example.org/a%20b?q=%7B%22x%22:1%7D",
+        &raw,
+    );
+    current.last_mut().unwrap().1 = stored.clone();
+    assert_eq!(resources(&store), current);
+    let kept = (documents(&store), journal(&dir));
+    edit(&mut state, &stored, &format!("\t{raw}\n"));
+    assert_eq!(resources(&store), current);
+    assert_eq!((documents(&store), journal(&dir)), kept);
+}
+
+// R151-1: a wrapped paste into an address prompt drops CR, LF and TAB, as `noted link` and the
+// browser do; every other prompt still turns them into spaces.
+#[test]
+fn a_wrapped_paste_into_the_address_prompts_drops_the_line_breaks() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let resources = |store: &Store| {
+        ops::load_item(store, &id)
+            .unwrap()
+            .0
+            .resources
+            .into_iter()
+            .map(|r| (r.url, r.title))
+            .collect::<Vec<_>>()
+    };
+    let before = resources(&store);
+
+    // Add link: the address, then the title prompt, which is not an address field.
+    keys(&mut state, &store, "\t\ta");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste(
+            "https://example.org/abc\ndef?q=1\r\n2\t3".into(),
+        )],
+    );
+    keys(&mut state, &store, "\n");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("two\nlines\r\nand\ttab".into())],
+    );
+    keys(&mut state, &store, "\n");
+    assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [reload(&store)]);
+    let mut expected = before.clone();
+    expected.push((
+        "https://example.org/abcdef?q=123".into(),
+        Some("two lines and tab".into()),
+    ));
+    assert_eq!(resources(&store), expected);
+
+    // Edit the address of that link: the same paste replaces the held text.
+    keys(&mut state, &store, "r");
+    let backspace = Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    drive(&mut state, &store, std::iter::repeat_n(backspace, 40));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/xyz\r\nuvw".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    assert!(state.prompt.is_none(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [reload(&store)]);
+    expected.last_mut().unwrap().0 = "https://example.org/xyzuvw".into();
+    assert_eq!(resources(&store), expected);
+
+    // The labels prompt is a plain single-line prompt: a paste there still becomes spaces.
+    keys(&mut state, &store, "#");
+    assert!(state.prompt.is_some(), "{:?}", state.shared.message);
+    drive(&mut state, &store, [Msg::Paste("a\nb\r\nc\td".into())]);
+    let text = match &state.prompt.as_ref().unwrap().kind {
+        noted_tui::widgets::prompt::PromptKind::Line { text, .. } => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(text.ends_with("a b c d"), "{text:?}");
+}
+
+#[test]
+fn an_edit_that_changes_no_address_in_meaning_says_the_link_is_unchanged() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    open(&mut state, &store, T1);
+    keys(&mut state, &store, "\t\ta");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/a b".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "r");
+    let backspace = Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    drive(&mut state, &store, std::iter::repeat_n(backspace, 40));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Paste("https://example.org/a b".into())],
+    );
+    keys(&mut state, &store, "\n\n");
+    let message = state.shared.message.as_ref().expect("a message");
+    assert_eq!(message.text, "nothing written; the link is unchanged");
+}
