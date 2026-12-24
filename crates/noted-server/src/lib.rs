@@ -27,6 +27,7 @@ pub mod pages {
     pub mod labels;
     pub mod layout;
     pub mod login;
+    pub mod parent_tree;
     pub mod preview;
     pub mod search;
     pub mod stages;
