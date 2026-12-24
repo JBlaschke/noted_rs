@@ -735,6 +735,18 @@ fn answer_prompt(state: &mut State, answer: &Answer) -> Vec<Effect> {
             let (Some(parent), Some(entry)) = (parents.get(*n), observed.0.get(&id)) else {
                 return vec![];
             };
+            if *parent == entry.parent {
+                // `Last` under the parent it already has would be a reorder nobody asked for.
+                let text = match parent.and_then(|p| observed.0.get(&p)) {
+                    Some(parent) => format!(
+                        "already under {}",
+                        state.shared.theme.truncate(&parent.title, MOVE_TITLE)
+                    ),
+                    None => "already at the top level".to_owned(),
+                };
+                state.shared.message = Some(Message::notice(text));
+                return vec![];
+            }
             op(OpRequest::Move {
                 id,
                 expect: Expect::Hash(entry.hash),

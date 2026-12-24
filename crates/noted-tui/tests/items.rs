@@ -2475,3 +2475,61 @@ fn the_workflow_chooser_lists_none_my_own_stages_last_and_sends_own_stages() {
     let frame = render_to_string(&state, 160, 45);
     assert!(frame.contains("None, my own stages") && !frame.contains("onboarding\n"));
 }
+
+#[test]
+fn enter_on_the_current_parent_sends_nothing_and_writes_nothing() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    ask_to_move_hopper(&mut state, &store);
+    assert_eq!(outline(&state)[selected_row(&state)], "Operations (now)");
+    let operations = id(OPERATIONS);
+    let siblings = state.shared.index.children(&operations).to_vec();
+    let before = store.list().unwrap();
+    let seq = store.head_seq();
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(state.prompt.is_none(), "the prompt closes");
+    let message = state.shared.message.as_ref().expect("a message says why");
+    assert_eq!(message.text, "already under Operations");
+    assert!(!message.error, "information, not an error");
+    // Whatever would have been performed, the files and the order are what they were.
+    reload(&mut state, &store);
+    assert_eq!(store.list().unwrap(), before);
+    assert_eq!(store.head_seq(), seq);
+    assert_eq!(state.shared.index.children(&operations), siblings);
+    // Another row still sends the request.
+    ask_to_move_hopper(&mut state, &store);
+    keys(&mut state, &store, "Top level");
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { .. }]),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn enter_on_top_level_now_sends_nothing_for_a_root_item() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    select_by_keys(&mut state, &store, id(OPERATIONS));
+    keys(&mut state, &store, "m");
+    assert_eq!(outline(&state)[selected_row(&state)], "Top level (now)");
+    let roots = state.shared.index.roots().to_vec();
+    let before = store.list().unwrap();
+    let effects = effects_of(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(state.prompt.is_none());
+    let message = state.shared.message.as_ref().unwrap();
+    assert_eq!(message.text, "already at the top level");
+    assert!(!message.error);
+    reload(&mut state, &store);
+    assert_eq!(store.list().unwrap(), before);
+    assert_eq!(state.shared.index.roots(), roots);
+}

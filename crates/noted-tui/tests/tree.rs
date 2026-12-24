@@ -224,7 +224,7 @@ fn cancelled_progress_and_contributing_descendants() {
 
 #[test]
 fn stale_rename_move_and_subtree_delete() {
-    for (start, finish) in [("r", " mine\n"), ("m", "\n"), ("d", "y")] {
+    for (start, finish) in [("r", " mine\n"), ("m", "Reading list\n"), ("d", "y")] {
         let (mut state, store, _dir) = common::fixture("store-basic");
         let root = selected(&mut state, &store);
         keys(&mut state, &store, start);
