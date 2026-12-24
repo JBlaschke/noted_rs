@@ -26,6 +26,8 @@ use crate::{
 };
 
 const OWNER: ViewId = ViewId::Item;
+/// The last entry of a new todo's workflow chooser (Q42): the todo starts with its own stages.
+const OWN_STAGES: &str = "None, my own stages";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -647,13 +649,20 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 "workflow",
                 Answer::Choice(i),
             ) => {
+                let own_stages = *i == choices.len();
+                let workflow = if own_stages {
+                    None
+                } else {
+                    Some(choices.get(*i)?.clone())
+                };
                 ask_title(
                     state,
                     observed,
                     NewItem {
                         kind: Kind::Todo,
                         place,
-                        workflow: Some(choices.get(*i)?.clone()),
+                        workflow,
+                        own_stages,
                         ..Default::default()
                     },
                 );
@@ -874,19 +883,17 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 .iter()
                 .map(|(slug, _)| slug.clone())
                 .collect();
-            if choices.is_empty() {
-                state.shared.message = Some(Message::error("no workflows available"));
-                return Some(vec![]);
-            }
             let selected = choices
                 .iter()
                 .position(|slug| slug == &state.shared.default_workflow)
                 .unwrap_or_default();
+            let mut labels = choices.clone();
+            labels.push(OWN_STAGES.to_owned());
             state.prompt = Some(Prompt::choice(
                 OWNER,
                 "workflow",
                 "choose a workflow",
-                choices.clone(),
+                labels,
                 selected,
             ));
             item.pending = Some(Pending::Workflow {

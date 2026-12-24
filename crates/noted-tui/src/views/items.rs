@@ -596,6 +596,98 @@ fn failed(state: &mut State, request: &OpRequest) {
     }
 }
 
+/// The last entry of a new todo's workflow chooser (Q42): the todo starts with its own stages.
+const OWN_STAGES: &str = "None, my own stages";
+/// The outline's indent grows two columns per level up to this many columns.
+const OUTLINE_INDENT: usize = 12;
+/// A row of the outline is cut at this many columns.
+const OUTLINE_TITLE: usize = 60;
+/// From this depth on a row names its parent, because the indent no longer shows it.
+const OUTLINE_RESCUE_DEPTH: usize = 7;
+/// The parent named by a deep row is cut at this many columns.
+const OUTLINE_PARENT: usize = 24;
+/// The title of the moved item in the prompt's heading is cut at this many columns.
+const MOVE_TITLE: usize = 40;
+
+/// The rows of the move prompt: what each stands for, how it is drawn and the one that opens
+/// selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParentOutline {
+    parents: Vec<Option<ItemId>>,
+    labels: Vec<String>,
+    selected: usize,
+}
+
+/// The outline of the whole tree for the move prompt: "Top level", then every item in outline
+/// order except `moving` and its subtree (D46). Pure given the index and the theme's ellipsis.
+fn parent_outline(index: &noted_core::Index, theme: &Theme, moving: ItemId) -> ParentOutline {
+    let current = index.get(&moving).and_then(|entry| entry.parent);
+    let mut walk: Vec<(ItemId, usize)> = Vec::new();
+    // `moving` is seen from the start, so neither it nor anything below it is listed.
+    let mut seen = HashSet::from([moving]);
+    let mut stack: Vec<(ItemId, usize)> = index
+        .roots()
+        .iter()
+        .chain(index.lost())
+        .rev()
+        .map(|id| (*id, 0))
+        .collect();
+    while let Some((id, depth)) = stack.pop() {
+        if index.get(&id).is_none() || !seen.insert(id) {
+            continue;
+        }
+        walk.push((id, depth));
+        stack.extend(
+            index
+                .children(&id)
+                .iter()
+                .rev()
+                .map(|child| (*child, depth + 1)),
+        );
+    }
+    let mut titles: BTreeMap<&str, usize> = BTreeMap::new();
+    for (id, _) in &walk {
+        if let Some(entry) = index.get(id) {
+            *titles.entry(entry.title.as_str()).or_default() += 1;
+        }
+    }
+    let mut parents = vec![None];
+    let mut labels = vec![if current.is_none() {
+        "Top level (now)".to_owned()
+    } else {
+        "Top level".to_owned()
+    }];
+    for (id, depth) in walk {
+        let Some(entry) = index.get(&id) else {
+            continue;
+        };
+        let mut label = " ".repeat((depth * 2).min(OUTLINE_INDENT));
+        label.push_str(&theme.truncate(&entry.title, OUTLINE_TITLE));
+        if titles.get(entry.title.as_str()).is_some_and(|n| *n > 1) {
+            let text = id.to_string();
+            let tail = text.char_indices().rev().nth(5).map_or(0, |(at, _)| at);
+            label.push_str(&format!(" ({})", &text[tail..]));
+        }
+        if current == Some(id) {
+            label.push_str(" (now)");
+        }
+        if depth >= OUTLINE_RESCUE_DEPTH
+            && let Some(parent) = entry.parent.and_then(|p| index.get(&p))
+        {
+            label.push_str("  in ");
+            label.push_str(&theme.truncate(&parent.title, OUTLINE_PARENT));
+        }
+        parents.push(Some(id));
+        labels.push(label);
+    }
+    let selected = parents.iter().position(|p| *p == current).unwrap_or(0);
+    ParentOutline {
+        parents,
+        labels,
+        selected,
+    }
+}
+
 fn ask(state: &mut State, prompt: Prompt, pending: Pending) {
     state.prompt = Some(prompt);
     state.items.pending = Some(pending);
@@ -619,10 +711,15 @@ fn answer_prompt(state: &mut State, answer: &Answer) -> Vec<Effect> {
             op(OpRequest::Create(index, new))
         }
         (Pending::Workflow(index, mut new, options), Answer::Choice(n)) => {
-            let Some(slug) = options.get(*n) else {
-                return vec![];
-            };
-            new.workflow = Some(slug.clone());
+            if *n == options.len() {
+                new.workflow = None;
+                new.own_stages = true;
+            } else {
+                let Some(slug) = options.get(*n) else {
+                    return vec![];
+                };
+                new.workflow = Some(slug.clone());
+            }
             title_prompt(state, index, new);
             return vec![];
         }
@@ -638,6 +735,18 @@ fn answer_prompt(state: &mut State, answer: &Answer) -> Vec<Effect> {
             let (Some(parent), Some(entry)) = (parents.get(*n), observed.0.get(&id)) else {
                 return vec![];
             };
+            if *parent == entry.parent {
+                // `Last` under the parent it already has would be a reorder nobody asked for.
+                let text = match parent.and_then(|p| observed.0.get(&p)) {
+                    Some(parent) => format!(
+                        "already under {}",
+                        state.shared.theme.truncate(&parent.title, MOVE_TITLE)
+                    ),
+                    None => "already at the top level".to_owned(),
+                };
+                state.shared.message = Some(Message::notice(text));
+                return vec![];
+            }
             op(OpRequest::Move {
                 id,
                 expect: Expect::Hash(entry.hash),
@@ -910,23 +1019,15 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
                 .iter()
                 .map(|(slug, _)| slug.clone())
                 .collect();
-            if options.is_empty() {
-                state.shared.message = Some(Message::error("no readable workflows"));
-                return vec![];
-            }
             let default = options
                 .iter()
                 .position(|s| s == &state.shared.default_workflow)
                 .unwrap_or(0);
+            let mut labels = options.clone();
+            labels.push(OWN_STAGES.to_owned());
             ask(
                 state,
-                Prompt::choice(
-                    ITEMS,
-                    "workflow",
-                    "choose workflow",
-                    options.clone(),
-                    default,
-                ),
+                Prompt::choice(ITEMS, "workflow", "choose workflow", labels, default),
                 Pending::Workflow(
                     observed,
                     NewItem {
@@ -991,19 +1092,19 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             Pending::Delete(observed, id),
         ),
         Action::Move => {
-            let mut parents = vec![None];
-            let mut labels = vec!["(root)".into()];
-            for candidate in index.entries() {
-                if candidate.id != id && !index.ancestors(&candidate.id).contains(&id) {
-                    parents.push(Some(candidate.id));
-                    labels.push(format!("{} ({})", candidate.title, candidate.id));
-                }
-            }
-            ask(
-                state,
-                Prompt::choice(ITEMS, "move", "new parent", labels, 0),
-                Pending::Move(observed, id, parents),
+            let theme = &state.shared.theme;
+            let outline = parent_outline(&index, theme, id);
+            let (open, close) = if theme.ascii {
+                ("\"", "\"")
+            } else {
+                ("“", "”")
+            };
+            let title = format!(
+                "new parent of {open}{}{close}",
+                theme.truncate(&entry.title, MOVE_TITLE)
             );
+            let prompt = Prompt::choice(ITEMS, "move", &title, outline.labels, outline.selected);
+            ask(state, prompt, Pending::Move(observed, id, outline.parents));
         }
         Action::ReorderUp | Action::ReorderDown => {
             let siblings = entry.parent.map_or(index.roots(), |p| index.children(&p));

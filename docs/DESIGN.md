@@ -6357,7 +6357,9 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   that match keep their indent and an ancestor that does not match is not shown; because the
   match reads the whole row, typing a parent's name lists its deep children. Enter sends the
   same `OpRequest::Move` as now, with the observed index, the item's hash as drawn and
-  `Placement::Last(parent)`. `J` and `K` still reorder. The browser's Find field, "Now under"
+  `Placement::Last(parent)`; Enter on the current parent's row sends nothing and says "already
+  under TITLE" (for the top level, "already at the top level"), because `Placement::Last` there
+  would be a reorder nobody asked for. `J` and `K` still reorder. The browser's Find field, "Now under"
   and wider view have their form in the filter, the "(now)" mark and the whole list; the
   path line and the browser's script gestures are exempt (a terminal row shows its place by its
   indent).
@@ -9391,7 +9393,9 @@ weaken it. Each case below names the package and the file it goes in.
   at depth seven, an id for a shared title); typing filters by the row as drawn, the matching
   rows keep their indent, an ancestor that does not match is not shown and typing a parent's name
   lists its deep children; Enter sends `OpRequest::Move` with the observed index, the hash as
-  drawn and `Placement::Last`; with `ui.ascii` and `NO_COLOR` no cell has a colour that the
+  drawn and `Placement::Last`, except that Enter on the current parent's row ("(now)", or "Top
+  level" for a root item) sends no request, writes nothing and says "already under TITLE" or
+  "already at the top level" as information; with `ui.ascii` and `NO_COLOR` no cell has a colour that the
   theme does not give; 80×24 still shows every row narrower. *Repositories* (WP-159): the
   panel's rows, the empty line, `g` (its address prompt carries the hint of D49), `r`, `e`, `d` and `o` with the hash as drawn, `x` and `s` not
   offered on a repository, a refusal keeps the prompt and the typed text, a stale hash reloads
