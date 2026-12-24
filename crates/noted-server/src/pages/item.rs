@@ -1219,7 +1219,13 @@ fn detail(
             div.item-columns {
                 div.item-main {
                     section.markdown.card data-item-body aria-label="Description" { @if markdown.trim().is_empty() { p { "No description yet" } } (Html::from_already_escaped(markdown)) }
-                    @if item.todo.is_some() { div.item-stages.card { (stages::stage_controls(user,item,hash,show.and_then(|q| q.stage.as_deref()), &ctx)) } }
+                    @if let Some(todo) = &item.todo { div.item-stages.card {
+                        div.stage-origin {
+                            p { @if todo.workflow.is_some() { "Started from workflow " (workflow_name) } @else { "Own stages" } }
+                            a.btn.secondary href={"/items/" (item.id) "/workflow"} { "Edit stages" }
+                        }
+                        (stages::stage_controls(user,item,hash,show.and_then(|q| q.stage.as_deref()), &ctx))
+                    } }
                     section.children.card { div id="child-items" data-child-items { h2 { "Child items · " (children.len()) }
                         @if subtree.total != 0 { label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) } }
                         (links(index,children))
