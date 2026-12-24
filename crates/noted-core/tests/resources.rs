@@ -224,14 +224,13 @@ fn an_unknown_resource_id_is_refused_and_writes_nothing() {
 fn an_address_that_is_not_an_http_url_is_invalid_with_the_key_of_the_url() {
     let (_dir, s) = fixture("store-basic");
     let lovelace = id(LOVELACE);
+    // M11: blanks, control characters, `%zz` and the like inside the path, query or fragment are
+    // rewritten (see `a_pasted_address_is_rewritten_...`); what is refused is what the rewrite
+    // leaves wrong: the scheme and the authority, and an address with no `://`.
     let bad = [
         "",
+        "   ",
         "has a space",
-        "https://example.org/a b",
-        "https://example.org/a\tb",
-        "https://example.org/a\nb",
-        "https://example.org/\u{7}",
-        "https://example.org/\u{7f}",
         "javascript:alert(1)",
         "javascript://example.org/%0aalert(1)",
         "ftp://example.org/file",
@@ -240,9 +239,14 @@ fn an_address_that_is_not_an_http_url_is_invalid_with_the_key_of_the_url() {
         "example.org/page",
         "/relative/path",
         "https://",
-        " https://example.org/",
-        "https://example.org/ ",
-        "https://example.org/%zz",
+        "https:// example.org/",
+        "https://exa mple.org/",
+        "https://exa\u{7}mple.org/",
+        "https://example.org:80a/x",
+        "https://example.org:65536/x",
+        "https://host\\path",
+        "https://exa{mple.org/",
+        "https://a@b@example.org/",
     ];
     for url in bad {
         // The plain link is the second resource of the item: `resources[1]`.
@@ -609,4 +613,382 @@ fn an_edit_in_a_schema_2_store_writes_the_item_alone_and_keeps_the_note() {
     assert_eq!(now.url, "https://example.invalid/onboarding-v2");
     assert_eq!(now.title.as_deref(), Some("Guide"));
     assert_eq!(now.note, old.note);
+}
+
+// ---- M11 (WP-151): an address is stored as a browser spells it -------------------------------
+
+const TOKEN: &str = "FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE";
+
+// The shape of an address that "copy link" of a browser's address bar gives: a JSON object in
+// the query, about 900 characters, all of it fake (host `example.org`, a made-up token).
+fn long_raw() -> String {
+    let token = &TOKEN[..64];
+    let mut url = format!(
+        "https://example.org/science/workflows?region=xx-test-1&configoverride={{\"features\":{{\"env\":\"preprod\",\"inputConfigUrl\":\"https://storage.example.org/p/{token}/n/ns/b/previews/o/plugins/demo/config.json\",\"localUrl\":\"https://storage.example.org/p/{token}/n/ns/b/previews/o/plugins/demo/en.json\",\"enable-feature\":true,\"compatMode\":\"false\",\"cliVersion\":\"4.1.14\""
+    );
+    let mut n = 0;
+    while url.len() < 900 {
+        url.push_str(&format!(",\"flag-{n}\":false"));
+        n += 1;
+    }
+    url.push_str("}}");
+    url
+}
+
+fn long_stored(raw: &str) -> String {
+    raw.replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('"', "%22")
+}
+
+fn add(s: &Store, item: &ItemId, url: &str) -> Result<(String, noted_core::Change), OpError> {
+    ops::add_resource(
+        s,
+        item,
+        ops::NewResource {
+            url: url.into(),
+            title: Some("pasted".into()),
+            note: None,
+        },
+        seen(s, item),
+        ACTOR,
+    )
+}
+
+#[test]
+fn add_resource_stores_a_pasted_address_encoded_in_one_write_of_one_path() {
+    let raw = long_raw();
+    assert!(raw.len() >= 900, "{}", raw.len());
+    for fixture_name in ["store-basic", "store-v12"] {
+        let (_dir, s) = fixture(fixture_name);
+        let lovelace = id(if fixture_name == "store-basic" {
+            LOVELACE
+        } else {
+            V12_LOVELACE
+        });
+        let before = files(s.dir());
+        let head = s.plan_head().unwrap();
+        let count = item(&s, &lovelace).resources.len();
+
+        let (rid, change) = add(&s, &lovelace, &format!("  {raw}\n")).unwrap();
+
+        let after = files(s.dir());
+        assert_eq!(
+            changed(&before, &after),
+            [format!("items/{lovelace}.md")],
+            "{fixture_name}"
+        );
+        let page = s.changes_since(head, 10).unwrap();
+        assert_eq!(page.changes, [change]);
+        let (bytes, _) = s.read(&DocPath::item(&lovelace)).unwrap().unwrap();
+        let now = Item::parse(&bytes).unwrap();
+        assert!(now.validate().is_empty(), "{:?}", now.validate());
+        assert_eq!(now.to_bytes(), bytes);
+        assert_eq!(now.resources.len(), count + 1);
+        let added = now.resource(&rid).unwrap();
+        assert_eq!(added.url, long_stored(&raw));
+        assert_eq!(added.title.as_deref(), Some("pasted"));
+        assert!(!added.url.contains(['{', '}', '"', ' ']));
+    }
+}
+
+#[test]
+fn add_resource_rewrites_each_character_the_validator_refuses() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let rows = [
+        ("https://example.org/a b", "https://example.org/a%20b"),
+        ("https://example.org/a\tb\nc", "https://example.org/abc"),
+        (
+            "\u{a0}https://example.org/x\u{2003}",
+            "https://example.org/x",
+        ),
+        (
+            "https://example.org/?q=\"<>`{}|^\\",
+            "https://example.org/?q=%22%3C%3E%60%7B%7D%7C%5E%5C",
+        ),
+        ("https://example.org/#a b", "https://example.org/#a%20b"),
+        ("https://example.org/50%", "https://example.org/50%25"),
+        ("https://example.org/%zz", "https://example.org/%25zz"),
+        ("https://example.org/%7b%7D", "https://example.org/%7b%7D"),
+        (
+            "https://example.org/α?q=日本",
+            "https://example.org/α?q=日本",
+        ),
+    ];
+    for (raw, stored) in rows {
+        let (rid, _) = add(&s, &lovelace, raw).unwrap();
+        assert_eq!(
+            item(&s, &lovelace).resource(&rid).unwrap().url,
+            stored,
+            "{raw:?}"
+        );
+        // What is stored goes through the op again unchanged.
+        let (rid, _) = add(&s, &lovelace, stored).unwrap();
+        assert_eq!(
+            item(&s, &lovelace).resource(&rid).unwrap().url,
+            stored,
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn an_address_that_was_valid_is_stored_byte_for_byte() {
+    let valid = [
+        "http://localhost",
+        "HTTPS://example.org:44/a%20b?q=α#section",
+        "http://[::1]:8080/",
+    ];
+    let mut from_fixtures = Vec::new();
+    for name in ["store-basic", "store-v12"] {
+        let (_dir, s) = fixture(name);
+        for (path, _) in s.list().unwrap() {
+            if path.as_str().starts_with("items/") && path.as_str().ends_with(".md") {
+                let (bytes, _) = s.read(&path).unwrap().unwrap();
+                let item = Item::parse(&bytes).unwrap();
+                from_fixtures.extend(item.resources.into_iter().map(|r| r.url));
+            }
+        }
+    }
+    assert!(from_fixtures.len() >= 4, "{from_fixtures:?}");
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    for url in valid.iter().map(|u| u.to_string()).chain(from_fixtures) {
+        let (rid, _) = add(&s, &lovelace, &url).unwrap();
+        assert_eq!(item(&s, &lovelace).resource(&rid).unwrap().url, url);
+        // `edit_resource` too: the same address is no change at all.
+        let before = files(s.dir());
+        let result = ops::edit_resource(
+            &s,
+            &lovelace,
+            &rid,
+            patch(Some(&url), None),
+            seen(&s, &lovelace),
+            ACTOR,
+        )
+        .unwrap();
+        assert!(result.is_none(), "{url}");
+        assert_eq!(files(s.dir()), before);
+    }
+}
+
+#[test]
+fn add_resource_refuses_what_the_rewrite_cannot_repair_and_writes_nothing() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let count = item(&s, &lovelace).resources.len();
+    for url in [
+        "",
+        "example.org/a b",
+        "ftp://example.org/a b",
+        "https://exa mple.org/a b",
+        "https://:80/a b",
+    ] {
+        let before = files(s.dir());
+        let error = add(&s, &lovelace, url).unwrap_err();
+        assert_eq!(
+            invalid_keys(error),
+            [format!("resources[{count}].url")],
+            "{url:?}"
+        );
+        assert_eq!(files(s.dir()), before, "{url:?}");
+    }
+}
+
+#[test]
+fn add_resource_with_a_stale_hash_is_stale_and_writes_nothing() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let seen_hash = seen(&s, &lovelace);
+    ops::set_resource_note(
+        &s,
+        &lovelace,
+        PLAIN,
+        Some("meanwhile".into()),
+        seen_hash,
+        ACTOR,
+    )
+    .unwrap();
+    let before = files(s.dir());
+    let error = ops::add_resource(
+        &s,
+        &lovelace,
+        ops::NewResource {
+            url: long_raw(),
+            ..Default::default()
+        },
+        seen_hash,
+        ACTOR,
+    )
+    .unwrap_err();
+    assert!(error.is_stale(), "{error}");
+    assert_eq!(files(s.dir()), before);
+}
+
+#[test]
+fn edit_resource_stores_a_pasted_address_encoded_and_drops_the_archive() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let raw = long_raw();
+    let blob: Hash = BLOB.parse().unwrap();
+    let before = files(s.dir());
+    let head = s.plan_head().unwrap();
+
+    let change = ops::edit_resource(
+        &s,
+        &lovelace,
+        ARCHIVED,
+        patch(Some(&format!("\t{raw} \n")), None),
+        seen(&s, &lovelace),
+        ACTOR,
+    )
+    .unwrap()
+    .expect("a change");
+
+    let after = files(s.dir());
+    assert_eq!(changed(&before, &after), [format!("items/{LOVELACE}.md")]);
+    assert_eq!(s.changes_since(head, 10).unwrap().changes, [change]);
+    let r = item(&s, &lovelace).resource(ARCHIVED).unwrap().clone();
+    assert_eq!(r.url, long_stored(&raw));
+    assert_eq!((r.archive, r.archived_at), (None, None));
+    assert!(s.has_blob(&blob));
+    let now = item(&s, &lovelace);
+    assert!(now.validate().is_empty());
+    assert_eq!(
+        now.resource(PLAIN),
+        item_before(&before, &lovelace).resource(PLAIN)
+    );
+}
+
+fn item_before(before: &Files, id: &ItemId) -> Item {
+    Item::parse(&before[Path::new("items").join(format!("{id}.md")).as_path()]).unwrap()
+}
+
+#[test]
+fn an_address_that_equals_the_stored_one_after_the_rewrite_changes_nothing() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let raw = long_raw();
+    // Store the long address on the archived link first, then archive it again.
+    ops::edit_resource(
+        &s,
+        &lovelace,
+        ARCHIVED,
+        patch(Some(&raw), None),
+        seen(&s, &lovelace),
+        ACTOR,
+    )
+    .unwrap()
+    .expect("a change");
+    let blob: Hash = BLOB.parse().unwrap();
+    ops::set_archive(
+        &s,
+        &lovelace,
+        ARCHIVED,
+        &blob,
+        None,
+        seen(&s, &lovelace),
+        ACTOR,
+    )
+    .unwrap();
+    let before = files(s.dir());
+    let head = s.plan_head().unwrap();
+    let old = item(&s, &lovelace);
+    assert_eq!(old.resource(ARCHIVED).unwrap().archive, Some(blob));
+
+    let same = [
+        raw.clone(),
+        long_stored(&raw),
+        format!("  {raw}\n"),
+        format!("\t{}\r\n", long_stored(&raw)),
+        raw.replacen("workflows", "work\nflows", 1),
+    ];
+    for url in &same {
+        for expect in [seen(&s, &lovelace), Expect::Any] {
+            let result = ops::edit_resource(
+                &s,
+                &lovelace,
+                ARCHIVED,
+                patch(Some(url), Some(Some("sacctmgr manual"))),
+                expect,
+                ACTOR,
+            )
+            .unwrap();
+            assert!(result.is_none(), "{url:?}");
+        }
+    }
+    assert_eq!(
+        files(s.dir()),
+        before,
+        "no byte of the store, the journal included"
+    );
+    assert_eq!(s.plan_head().unwrap(), head);
+    assert_eq!(item(&s, &lovelace), old);
+    assert_eq!(
+        item(&s, &lovelace).resource(ARCHIVED).unwrap().archive,
+        Some(blob),
+        "the copy is kept"
+    );
+}
+
+#[test]
+fn an_address_that_differs_after_the_rewrite_drops_the_archive_as_before() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    ops::edit_resource(
+        &s,
+        &lovelace,
+        ARCHIVED,
+        patch(Some("https://example.org/a b"), None),
+        seen(&s, &lovelace),
+        ACTOR,
+    )
+    .unwrap()
+    .expect("a change");
+    assert_eq!(
+        item(&s, &lovelace).resource(ARCHIVED).unwrap().url,
+        "https://example.org/a%20b"
+    );
+    assert_eq!(
+        item(&s, &lovelace).resource(ARCHIVED).unwrap().archive,
+        None
+    );
+}
+
+#[test]
+fn edit_resource_refuses_what_the_rewrite_cannot_repair_with_a_stale_hash_first() {
+    let (_dir, s) = fixture("store-basic");
+    let lovelace = id(LOVELACE);
+    let seen_hash = seen(&s, &lovelace);
+    ops::set_resource_note(
+        &s,
+        &lovelace,
+        PLAIN,
+        Some("meanwhile".into()),
+        seen_hash,
+        ACTOR,
+    )
+    .unwrap();
+    let before = files(s.dir());
+    for url in [long_raw(), "https://exa mple.org/".into()] {
+        let error = ops::edit_resource(
+            &s,
+            &lovelace,
+            ARCHIVED,
+            patch(Some(&url), None),
+            seen_hash,
+            ACTOR,
+        )
+        .unwrap_err();
+        assert!(error.is_stale(), "{error}");
+    }
+    assert_eq!(files(s.dir()), before);
+    let error = refused(
+        &s,
+        &lovelace,
+        ARCHIVED,
+        patch(Some("https://exa mple.org/a b"), None),
+    );
+    assert_eq!(invalid_keys(error), ["resources[0].url"]);
 }
