@@ -1,1 +1,66 @@
-/* The parent tree (M11, D46). */
+/* The parent tree (M11, D46): the Move pop-over, the Parent field of the editor and of the new-item
+   page, and the wider view. The indent of a row comes from its depth class and stops after six
+   levels; no rule here is a pixel width of a panel. */
+.ptree { display: grid; gap: var(--s2); min-width: 0; max-width: 100%; }
+.ptree [hidden], .ptree li[hidden], .ptree-form [data-cancel][hidden] { display: none; }
+.ptree p { margin: 0; }
+.ptree-find { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.ptree-q { flex: 1 1 10rem; min-width: 0; width: auto; }
+.ptree-find .ptree-count { flex: none; color: var(--muted); font-size: .8rem; }
+.ptree-state { display: grid; gap: 0; font-size: .9rem; overflow-wrap: anywhere; }
+.ptree-key { color: var(--muted); font-size: .8rem; font-weight: 550; }
+.ptree-path { color: var(--fg); }
+.ptree-list { position: relative; max-height: 18rem; overflow: auto; overscroll-behavior: contain;
+  padding-block: var(--s1); border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+.ptree-list ul { list-style: none; margin: 0; padding: 0; }
+.ptree-list li { margin: 0; padding: 0; }
+.ptree li.d0 { --level: 0; } .ptree li.d1 { --level: 1; } .ptree li.d2 { --level: 2; }
+.ptree li.d3 { --level: 3; } .ptree li.d4 { --level: 4; } .ptree li.d5 { --level: 5; }
+.ptree li.d6 { --level: 6; }
+.ptree-list details > summary { display: flex; align-items: flex-start; list-style: none; cursor: pointer;
+  padding-inline-start: calc(var(--level) * 14px); }
+.ptree-list details > summary::-webkit-details-marker { display: none; }
+.ptree-list details > summary::before { content: "▸"; flex: none; width: 1.25rem; min-height: var(--target);
+  display: inline-flex; align-items: center; justify-content: center; color: var(--muted); font-size: .8rem; }
+.ptree-list details[open] > summary::before { content: "▾"; }
+.ptree-list details > summary > .ptree-row { flex: 1 1 auto; min-width: 0; padding-inline-start: 0; }
+.ptree-below { flex: none; align-self: center; margin-inline: var(--s1) var(--s2); color: var(--muted);
+  font-size: .75rem; white-space: nowrap; }
+.ptree-list details[open] > summary > .ptree-below { display: none; }
+.ptree-row { display: flex; align-items: flex-start; gap: var(--s2); box-sizing: border-box; min-width: 0;
+  padding-block: 3px; padding-inline-end: var(--s2); color: var(--fg); font-size: .95rem; font-weight: 400;
+  cursor: pointer; border-radius: 4px; }
+.ptree-list li > .ptree-row { padding-inline-start: calc(var(--level) * 14px + 1.25rem); }
+.ptree-list li.d0 > .ptree-row { padding-inline-start: .35rem; }
+.ptree-list li.d0 > details > summary { padding-inline-start: 0; }
+.ptree-row:hover { background: var(--hover); }
+.ptree-row:has(input:checked) { background: var(--selected); }
+.ptree-row > input { flex: none; margin: .3rem 0 0; }
+.ptree-text { display: grid; min-width: 0; flex: 1 1 auto; }
+.ptree-line { display: flex; align-items: baseline; gap: var(--s1); min-width: 0; }
+.ptree-line > .kind { flex: none; font-size: .85rem; }
+.ptree-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.ptree-now, .ptree-note { flex: none; padding: 0 .4rem; border: 1px solid currentcolor; border-radius: 999px;
+  font-size: .7rem; line-height: 1.4; }
+.ptree-now { color: var(--accent); }
+.ptree-note { color: var(--muted); }
+.ptree-in { min-width: 0; overflow: hidden; color: var(--muted); font-size: .78rem; text-overflow: ellipsis;
+  white-space: nowrap; }
+.ptree-this { color: var(--muted); cursor: default; }
+.ptree-this .ptree-title { font-style: italic; }
+.ptree-this:hover { background: none; }
+.ptree-list li > .ptree-this { padding-inline-start: calc(var(--level) * 14px + 1.25rem + 1.25rem); }
+.ptree-gone .ptree-title { font-style: italic; }
+.ptree-lost { --level: 0; }
+.ptree-heading { padding: var(--s2) .35rem var(--s1); border-top: 1px solid var(--line); margin-top: var(--s1);
+  color: var(--muted); font-size: .78rem; font-weight: 600; letter-spacing: .02em; }
+.ptree-empty, .ptree-more, .ptree-wider, .ptree-list ~ p[role=status] { color: var(--muted); font-size: .85rem; }
+.ptree-wide .ptree-list { max-height: none; overflow: visible; }
+.ptree-wide { max-width: 52rem; }
+.ptree-form .button-row { margin-block: var(--s2) 0; }
+.ptree:not(.ptree-wide) { max-width: 360px; }
+/* desktop */
+@media (min-width: 1280px) {
+  .ptree-list { max-height: 22rem; }
+}

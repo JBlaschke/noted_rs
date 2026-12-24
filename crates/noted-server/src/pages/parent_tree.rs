@@ -394,6 +394,12 @@ impl<'a> Model<'a> {
     }
 }
 
+/// The mark of a todo. It has no `title`: `parents.js` reads the title of a row from the one
+/// `title` attribute of its label.
+fn todo_mark(entry: &Entry) -> Html {
+    html! { @if entry.kind == Kind::Todo { span.kind role="img" aria-label="Todo" { "☑" } } }
+}
+
 fn radio(tree: &ParentTree<'_>, value: &str, ticked: bool) -> Html {
     html! { input type="radio" name=(tree.name) value=(value) checked[ticked]; }
 }
@@ -413,7 +419,7 @@ fn item_label(
             (radio(model.tree, &entry.id.to_string(), ticked))
             span.ptree-text {
                 span.ptree-line {
-                    @if entry.kind == Kind::Todo { (layout::kind_glyph(Kind::Todo)) }
+                    (todo_mark(entry))
                     span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
                     @if now { span.ptree-now { "now" } }
                 }
@@ -432,7 +438,7 @@ fn this_row(model: &Model<'_>, cand: &Cand<'_>) -> Html {
         span.ptree-row.ptree-this {
             span.ptree-text {
                 span.ptree-line {
-                    @if cand.entry.kind == Kind::Todo { (layout::kind_glyph(Kind::Todo)) }
+                    (todo_mark(cand.entry))
                     span.ptree-title title=(title) { (cut(title, TITLE_CUT)) }
                     span.ptree-note { "this item" }
                 }
@@ -526,7 +532,7 @@ fn rows(model: &Model<'_>) -> Html {
                 ""
             };
             let count = html! {
-                span.ptree-count title={ (count) " items below" } { "(" (count) ")" }
+                span.ptree-below { (count) " below" }
             }
             .into_string();
             out.push_str(&format!(
@@ -601,7 +607,7 @@ pub fn parent_tree(tree: &ParentTree<'_>) -> Html {
         .flatten();
     let count = format!("{} of {}", model.matched, model.choosable);
     html! {
-        div.ptree {
+        div.ptree.ptree-wide[wide] {
             div.ptree-find {
                 @if wide {
                     input.ptree-q type="search" name="q" form=(FIND_FORM) data-tree-search
