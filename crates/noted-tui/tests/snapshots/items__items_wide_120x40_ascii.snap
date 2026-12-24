@@ -9,9 +9,9 @@ expression: ascii
  | > [~] Onboard new user: A~  #.... 1/3    doing      #doing #~ || [~] in progress | onboarding                      |
  |   [ ] Onboard new user: G~  ..... 0/3    todo       #hpc #to~ || #doing #hpc                                       |
  |   [~] Rebuild the login n~  #.... 1/3    doing      #blocke~  ||                                                   |
- |   [!] Order spare disks     ..... 0/2    blocked    #blocke~  || [x] Request Okta PAM OPA                          |
- |   [ ] Renew the TLS certi~  ..... 0/1    todo                 || [~] Provision Slurm account                       |
- |                                                               || [ ] Send welcome mail                             |
+ |   [!] Order spare disks     ..... 0/2    blocked    #blocke~  ||   [x] Request~-+->  [~] Provisi~-+->  [ ] Send w~ |
+ |   [ ] Renew the TLS certi~  ..... 0/1    todo                 ||                +-----------------+                |
+ |                                                               ||                                                   |
  |                                                               ||                                                   |
  |                                                               ||                                                   |
  |                                                               ||                                                   |
