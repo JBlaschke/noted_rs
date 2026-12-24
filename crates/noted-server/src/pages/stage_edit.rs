@@ -1097,7 +1097,7 @@ fn editor(view: &View<'_>) -> Html {
         p.stage-back { a.btn.secondary href=(&back) { "Back to item" } }
         p.page-muted data-origin { (view.origin) }
         @if let Some(sentence) = view.sentence { p.errors role="alert" { (sentence) } }
-        form.card.workflow-editor data-draft data-unsaved[view.unsaved] method="post" action=(&path) {
+        form.card.workflow-editor.stage-edit data-draft data-unsaved[view.unsaved] method="post" action=(&path) {
             (layout::csrf_field(user)) (layout::version_field(view.hash, None))
             // Enter in a field saves; without this the first row button would answer it.
             button type="submit" hidden { "Save stages" }

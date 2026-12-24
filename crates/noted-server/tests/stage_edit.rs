@@ -1968,3 +1968,108 @@ fn the_graph_floor_names_every_layer_by_the_x_the_drawing_gives_it() {
         );
     }
 }
+
+/// The declarations of the first rule that starts with `selector` inside the block that starts
+/// with `media` (the sheet keeps one rule to a line).
+fn rule_in(css: &str, media: &str, selector: &str) -> Option<String> {
+    let mut depth = 0_usize;
+    let mut block = String::new();
+    for line in css.lines() {
+        let line = line.trim();
+        if depth == 0 && line.starts_with("@media") {
+            block = line.to_owned();
+        }
+        if block.starts_with(media)
+            && line.starts_with(selector)
+            && let Some((_, rest)) = line.split_once('{')
+        {
+            return Some(rest.trim_end_matches('}').trim().to_owned());
+        }
+        depth += line.matches('{').count();
+        depth = depth.saturating_sub(line.matches('}').count());
+        if depth == 0 {
+            block.clear();
+        }
+    }
+    None
+}
+
+// R156-9 and the cards of a long todo: the look of the stage page is scoped by the class of its
+// form, so that the Workflows page, which shares the cards, is drawn as before.
+#[tokio::test]
+async fn the_short_cards_and_the_save_row_belong_to_the_stage_page_only() {
+    let b = Browser::new("store-v12", true).await;
+    let page = b.get(&format!("/items/{T1}/workflow")).await;
+    assert!(page.select("form.stage-edit[data-draft]").exists());
+    let workflows = b.get("/workflows/onboarding").await;
+    assert!(workflows.select("form.workflow-editor").exists());
+    assert!(
+        !workflows.select(".stage-edit").exists(),
+        "the Workflows page does not wear the class"
+    );
+
+    // Save stays the last submit of the form, after every button of the cards.
+    let submits: Vec<String> = page
+        .select("form.stage-edit button[type=submit], form.stage-edit button:not([type])")
+        .iter()
+        .map(|b| b.text().trim().to_owned())
+        .collect();
+    assert_eq!(
+        submits.last().map(String::as_str),
+        Some("Save stages"),
+        "{submits:?}"
+    );
+
+    let css = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/css/workflows.css"
+    ))
+    .unwrap();
+    let desktop = "@media (min-width: 900px)";
+    let has = |selector: &str, declarations: &[&str]| {
+        let rule = rule_in(&css, desktop, selector)
+            .unwrap_or_else(|| panic!("no rule {selector} from 900 px"));
+        for wanted in declarations {
+            assert!(
+                rule.contains(wanted),
+                "{selector}: {wanted} is not in {rule}"
+            );
+        }
+    };
+    has(
+        ".stage-edit > .button-row",
+        &[
+            "position: sticky",
+            "inset-block-end: 0",
+            "background: var(--bg)",
+        ],
+    );
+    has(
+        ".stage-edit .stage-needs {",
+        &["max-height", "overflow-y: auto"],
+    );
+    has(
+        ".stage-edit .stage-needs label {",
+        &["white-space: nowrap", "text-overflow: ellipsis"],
+    );
+    has(
+        ".stage-edit .stage-needs label:has(input:checked)",
+        &["order: -1", "white-space: normal"],
+    );
+    // A box that a refusal asks for is scrolled into view above the row, not under it.
+    has(".stage-drop { scroll-margin-block-end", &["6rem"]);
+    // Tab shows the whole pill that has the focus, not only its box.
+    has(".stage-edit .stage-needs input", &["scroll-margin-block"]);
+    // The row is as wide as the stages column wherever there are two columns.
+    for (media, gap) in [
+        ("@media (min-width: 1280px)", "--s4"),
+        ("@media (min-width: 1920px)", "--s5"),
+    ] {
+        has_in(&css, media, ".stage-edit > .button-row", gap);
+    }
+}
+
+fn has_in(css: &str, media: &str, selector: &str, wanted: &str) {
+    let rule = rule_in(css, media, selector).unwrap_or_else(|| panic!("no {selector} in {media}"));
+    assert!(rule.contains(wanted), "{selector} in {media}: {rule}");
+}

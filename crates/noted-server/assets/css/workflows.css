@@ -91,6 +91,22 @@
   .stage-drop { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) var(--s3); color: var(--fg); font-size: .95rem;
     border: 1px solid var(--warn); border-radius: var(--radius); background: color-mix(in srgb, var(--warn) 10%, var(--card)); }
   .stage-drop input { flex: none; margin-block-start: .2em; }
+  .stage-drop { scroll-margin-block-end: 6rem; }
+
+  /* A long todo: a card is short until its needs are asked for. The needs it has come first and
+     are written out; the other stages are one line each and a scroll of the box away (Tab reaches
+     them all). The Name sits beside its label. */
+  .stage-edit .stage-name { display: flex; align-items: center; gap: var(--s2); }
+  .stage-edit .stage-name input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .stage-edit .stage-needs { max-height: calc(5.3rem + 3px); margin: 0 -3px -3px; padding: 0 3px 3px; overflow-y: auto; align-content: flex-start; }
+  .stage-edit .stage-needs::-webkit-scrollbar { width: 8px; }
+  .stage-edit .stage-needs::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--line); }
+  .stage-edit .stage-needs label { max-width: 100%; overflow: hidden; border-radius: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .stage-edit .stage-needs label:has(input:checked) { order: -1; white-space: normal; }
+  .stage-edit .stage-needs input { scroll-margin-block: 10px; }
+
+  /* Save and Cancel stay in view at the foot of the stages column, over the cards that scroll by. */
+  .stage-edit > .button-row { position: sticky; inset-block-end: 0; z-index: 3; margin: 0; padding-block: var(--s3); border-top: 1px solid var(--line); background: var(--bg); }
 }
 
 @media (min-width: 1280px) {
@@ -101,10 +117,13 @@
   /* The stage list is 9 parts of 20 here, a card too narrow for the text and its preview side by
      side (editor.css puts them side by side from 900 px, and the 1920 px block again): they stack. */
   .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  /* The row is as wide as the stages column: 9 of 20 parts of the form, less the gap. */
+  .stage-edit > .button-row { width: calc((100% - var(--s4)) * 9 / 20); }
 }
 
 @media (min-width: 1920px) {
   .workflow-columns { gap: var(--s5); }
   .workflow-fields { max-width: none; grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr); align-items: start; }
   .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stage-edit > .button-row { width: calc((100% - var(--s5)) * 9 / 20); }
 }
