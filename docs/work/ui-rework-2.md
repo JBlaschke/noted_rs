@@ -751,7 +751,7 @@ Most important first; each has the default the plan builds. They are `DESIGN.md`
 | Q33 | An address with a password or token | Refused with a plain sentence. The alternative is to strip it silently. |
 | Q34 | The words | "Stages" for a todo's own, "workflow" for the ready-made lists; no tab, flag, route or file is renamed. The Workflows page's lead sentence says "ready-made". |
 | Q35 | Where is the stage page reached from? | The item page's Stages section, the editor page's details column and the new-item page's "Create and edit stages". |
-| Q36 | Does the tree browser stay a panel in the side column? | Yes, in the flow, with "Wider view" as a page; no floating wide panel (it would break the merged pop-over rule). |
+| Q36 | Does the tree browser stay a panel in the side column? | Yes, in the flow, with "Wider view" as a page; no floating wide panel (it would break the merged pop-over rule). **Changed 2026-12-24 (the orchestrator's decision, after the owner's "mangled for long titles/deep nesting"; the owner may still overrule it):** from 1280 px the Move panel lies over the main column, `min(30rem, 40vw)` wide; under 1280 px, and where the browser lacks CSS anchor positioning, it stays in the column, in the flow. |
 | Q37 | Save a todo's stages as a ready-made workflow? | Not in M11. The pieces exist; it is a small package when wanted. |
 | Q38 | "Open" for a repository | From the stored web address, else from an `http(s)` address; no list of hosts. |
 | Q39 | A position choice (first, last, before, after) in the browser | No; the ↑ and ↓ buttons stay, a move places the item last. |
