@@ -2521,3 +2521,50 @@ async fn a_pasted_address_is_accepted_by_the_add_and_edit_forms_and_stored_encod
     );
     assert_eq!(state_of(&b), before);
 }
+
+// R151-2: "Archive now" on Add link asks the fetcher for the address that was stored, not for the
+// text that was typed.
+#[tokio::test]
+async fn archive_now_on_add_link_fetches_the_stored_address() {
+    use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse};
+    use std::sync::{Arc, Mutex};
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+    impl Fetch for Recording {
+        fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, ArchiveError> {
+            Ok(vec!["1.1.1.1".parse().unwrap()])
+        }
+        fn get(&self, r: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+            self.0.lock().unwrap().push(r.url.to_string());
+            Ok(FetchResponse {
+                status: 200,
+                location: None,
+                content_type: Some("text/plain".into()),
+                body: b"offline bytes".to_vec(),
+            })
+        }
+    }
+    let fetch = Arc::new(Recording::default());
+    let b = Browser::configured("store-basic", true, |cfg| {
+        AppState::new(&cfg).unwrap().with_fetcher(fetch.clone())
+    })
+    .await;
+    let path = format!("/items/{BASIC_TODO}");
+    for (typed, stored) in [
+        ("https://example.org/50%", "https://example.org/50%25"),
+        (
+            "https://example.org/a\\b?q={x|y}",
+            "https://example.org/a%5Cb?q=%7Bx%7Cy%7D",
+        ),
+    ] {
+        let mut add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+        assert!(add.values.contains_key("archive"));
+        add.set("url", typed);
+        b.submit(&add, 303).await;
+        let (item, _) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+        let added = item.resources.last().unwrap();
+        assert_eq!(added.url, stored);
+        assert!(added.archive.is_some(), "{typed}");
+        assert_eq!(fetch.0.lock().unwrap().last().unwrap(), stored, "{typed}");
+    }
+}

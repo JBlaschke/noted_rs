@@ -340,12 +340,15 @@ async fn resource_post(
                     if f.archive.is_none() {
                         return Ok(());
                     }
-                    (rid, f.url.as_str(), change.hash.ok_or(PageError::NotFound)?)
+                    let hash = change.hash.ok_or(PageError::NotFound)?;
+                    let stored = load(store, id)?.0;
+                    let url = stored.resource(&rid).ok_or(PageError::NotFound)?.url.clone();
+                    (rid, url, hash)
                 }
                 ResourceAction::Archive(rid, _) => {
                     let r = item.resource(rid)
                         .ok_or_else(|| PageError::BadRequest("unknown resource".into()))?;
-                    (rid.clone(), r.url.as_str(), current)
+                    (rid.clone(), r.url.clone(), current)
                 }
             };
             let mut options = noted_archive::ArchiveOptions::from_config(&store.config()?.archive, host.allow_private);
@@ -353,7 +356,7 @@ async fn resource_post(
             if !host.allow_private {
                 options.command.clear();
             }
-            let archived = noted_archive::archive_url_with(store, url, &options, fetcher.as_ref())?;
+            let archived = noted_archive::archive_url_with(store, &url, &options, fetcher.as_ref())?;
             ops::set_archive(
                 store, &id, &rid, &archived.blob, archived.title.as_deref(),
                 Expect::Hash(hash), &user.actor,
