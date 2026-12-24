@@ -7276,7 +7276,7 @@ the wireframes).**
   with the item's `hash`, one `was` per stage id that was drawn, and the field names of the
   workflow editor that `js/dag.js` binds (`stage_key`, `stage_name`, `need`, `needs_present`,
   `add_stage`, `remove_need`, `action`); it has no description field. **States:** a todo with one
-  stage: the stage's "✕" is disabled and the server answers `LastStage` as 422 "a todo keeps at
+  stage: the stage's "✕" is disabled and the server answers `LastStage` as 422 "a todo needs at
   least one stage"; a note: 404 with the sentence "only a todo has stages"; stale (409): the
   page again with the typed draft, the current status of every kept stage, the current hash
   beside it, `data-unsaved`, a stage that exists in the item and not in `was` put back as a card
