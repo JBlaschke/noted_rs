@@ -108,6 +108,12 @@ M10 WP-122 → WP-131 | WP-132
     WP-135 + WP-145 → WP-135b
     WP-135b + WP-146 → WP-147
     WP-140 + WP-146 → WP-148
+M11 WP-143 → WP-151 | WP-152 | WP-153      (WP-151 and WP-152 were dispatched on their own; M11 starts at WP-153)
+    WP-151 | WP-152 → WP-154 → WP-155
+    WP-153 → WP-156 (also WP-154) | WP-160 (also WP-155)
+    WP-151 + WP-153 → WP-157 → WP-158 (also WP-156) | WP-159 (also WP-160 and WP-152)
+    WP-154 + WP-156 + WP-158 → WP-161
+    WP-155 + WP-158 + WP-159 + WP-160 → WP-162
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -166,6 +172,7 @@ M10 WP-122 → WP-131 | WP-132
 | M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` looks and feels like the Codex, Claude Code and OpenCode terminal interfaces (little chrome, a dim hint row, composer prompts, a command palette), and `e` edits a body without leaving it. |
 | M9 | On a copy of `store-v12`, `noted serve` shows a board of label columns; a card dragged to another column stays there after a reload, and "Move to" does the same without JavaScript. T3's page draws its stages as a graph with the cycle named, a waiting stage cannot be ticked, and its body opens in a highlighting editor with vim keys and a live preview. `noted tui` shows the same board and graph in panels, opens a command section with `:`, edits a stage's text in its own editor with vim on, and edits a workflow's stages. `noted doctor` reports the four findings of T3. A v1.1 binary refuses the store with its own message, and a v1.1 client that syncs with the v1.2 server gets a plain error and changes nothing. |
 | M10 | On a copy of `store-v12`, `noted serve` uses the whole window at 1280 and 1920 px: one navigation (Board, Items, Workflows, Labels, Sync); a board whose column headers are edited in place and whose Undo is a small toast that moves nothing; an item page with a side column of pop-overs and curved connectors; an editor with text, live preview and details side by side at window height; Items, one filtered tree in place of Tree, Search and Todos; a workflow editor whose graph is drawn live and edited by dragging. `noted tui` at 160×45 shows the Items view, a Board and an Item that use the width, and a Workflows view with graph, options and description preview. A phone and an 80×24 terminal still reach every action. |
+| M11 | On a copy of `store-v12`, the item page's Parent pop-over is an outline of the whole tree that opens a branch, finds by typing and shows where the chosen parent sits, on the editor and new-item pages too; a todo's own stages are edited on one page (graph, needs, statuses read-only) that saves in one write; a repository (an address, a branch, a folder, a web address) is a resource of its own with a clone command to copy and an Open button. `noted tui` shows the same outline in its move prompt, the stage graph as a focus in the Stages panel and repositories in the Resources panel; `noted todo stage` and `noted repo` do the same on the command line. A phone and an 80×24 terminal still reach every action. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -2469,6 +2476,405 @@ items name `DESIGN.md` §3 "what D43 to D45 lift"); the orchestrator keeps them.
 
 ---------------------------------------------------------------------------------------------------
 
+### M11 — the owner's second round: a parent tree, a todo's own stages, repositories
+
+The reason is the owner's feedback of 2026-12-24 (`docs/work/ui-feedback-2.md`: five points, among
+them two fixes that are dispatched on their own, WP-151 and WP-152). The design, with a
+wireframe, the controls and the hooks of every page and view, is `docs/work/ui-rework-2.md`:
+**read it first**. The contract is D46–D49 and the parts of §3, §4.2, §4.7 (one bullet), §5, §6,
+§9, §10, §11 and §12 (Q30–Q41) marked "M11" or "**Changed (M11)**". The rules of §2 hold, and
+the rules of M10 hold unless this section lifts them, item by item (below). These hold for every
+WP of this milestone:
+
+* **Desktop first.** As in M10: the browser at 1280 and 1920 px and the terminal at 160×45 and
+  120×40 are built and looked at first; the phone layout and the small terminal keep working
+  (every action reachable, nothing lost, nothing overlapping) and no WP of M11 spends time on
+  their look. The compact rules are the ones outside any media query; a WP does not change them
+  except where its entry says so.
+* **Behaviour changes only as the contract says.** `DESIGN.md` §11 "Changed (M11)" lists every
+  test that changes, with the WP that changes it. Any other change to a test is a question for
+  the report. A changed assertion is replaced by one that checks what the contract now says,
+  and the report names the old and the new invariant.
+* **What stays.** A stale save keeps the typed text (409 and 422 draw the form again with
+  `data-unsaved`); every write carries the version its author saw (an item's `hash` for every
+  value that is edited, each pop-over its own form; for a create that the path is absent; for the
+  stage page the item's `hash` and the stage ids it showed); the byte rules of the body codec
+  travel with every field that moves beside the text; front ends change the store only through
+  `noted_core::ops`; every action works without JavaScript and a script only adds a gesture to a
+  form; the CSP; no new dependency, no Node in a Cargo build, the CodeMirror bundle is not
+  rebuilt; scripts find markup only by `data-` hooks; `js/core.js` and `window.noted` are
+  frozen; Vim is on by default for fine pointers; keys are routed as §9 says; schema 2 and its
+  rules (§4.7) hold, and readable damage is never a reason to refuse a write or a transfer;
+  "Vim and input" of §10.3 is not edited; the fixtures do not change.
+* **What is unfrozen and what is lifted, and only this** (`DESIGN.md` §3 "Changed (M11): what M11
+  unfreezes and lifts" has the lists). *Unfrozen:* five routes and one field (`then`) of
+  `POST /items`; the fields `was`, `drop` and `git*`; the modules `pages/{parent_tree,stage_edit,
+  repositories}.rs`, `css/parents.css`, `js/parents.js` with their lines in `ASSETS`, and
+  `noted-core/src/repository.rs`; the hooks of §10.3 "Hooks of M11"; the TUI's
+  `OpRequest::AddRepository` and the keys of §9 "M11"; `noted repo` and `noted todo stage`.
+  *Lifted, item by item* (the pattern of D43 to D45): (1) WP-153: the op `ops::replace_stages`
+  and `StageDraft`; (2) WP-157: the keys `git`, `git_ref`, `git_path`, `git_web` of
+  `[[resources]]` (a stored format), `Item::needs_schema_2` and the byte classifier of
+  `store::required_schema`, `same_resource` and `merge_resource`, `Resource`'s fields,
+  `ResourceKind`, `repository.rs`, three constants of `limits`, and the ops
+  `ops::add_repository` and `ResourcePatch::repository`; (3) the one bullet "Git resources (M11,
+  D48)" of §4.7, which WP-150 wrote and no package edits again; (4) WP-154, WP-156, WP-158 the
+  routes, fields and hooks above; (5) WP-153, WP-159, WP-160 the TUI request and keys and the
+  two CLI commands. **Not lifted:** no dependency, no fixture, no bundle rebuild, nothing of
+  `js/core.js`, no other declaration, route, hook, `Cargo.toml` or `Cargo.lock`. A package that
+  needs more than its list stops and reports it. **Tests that read `DESIGN.md`:** §4.2 has a
+  fourth example block (a repository); `item_format.rs` and `config.rs` find their blocks by the
+  marker lines, which M11 did not touch, and WP-157 adds the fourth comparison.
+* **Shared files have one owner at a time** (the table below). A WP changes a file it does not
+  own only where its entry says "the lines that …". **Lines in files that M10 froze:** each page
+  package adds, in the first commit of the package, its `pub mod` line to `lib.rs`, its route
+  lines to `page_routes` in `app.rs` and, for WP-154, its lines in the two `concat!` of
+  `assets.rs`, and nothing else of those files (the precedent is WP-135b and WP-147).
+* **Words (Q34).** "Stages" is a todo's own list and "workflow" the ready-made lists of the
+  Workflows tab. No tab, flag, route or file is renamed.
+* **Look at it.** As M10: a WP that changes a page runs `noted-server/tests/shots.mjs` on a copy
+  of `tests/fixtures/store-v12/` at 1280 and 1920 px, light and dark, with the page's pop-overs
+  and drawers open, then at 900 and 1100 px for the desktop layout's edges, then at 390 px light
+  only to see that it still works; it looks at every image and names the files. A WP that
+  changes a frame looks at the snapshots as rendered and runs its views in a real terminal at
+  160×45 and 120×40 with colour, then with `NO_COLOR` and `ui.ascii`, then at 80×24 only to see
+  that it still works. A step that could not be run is named. The report says that Safari and
+  Firefox were not run (Q13).
+* **Report.** As in M9 and M10: every changed test and snapshot with reason and invariant, every
+  environment skipped, the browser or terminal looked at, and for a package that adds a hook,
+  route or file, where it is declared.
+
+**Order.** At most two WPs run at once and those of one wave own disjoint files (the
+orchestrator checks it as for M10). WP-151 and WP-152 were dispatched before this design and
+are wave 1; M11 relies only on their order: both are merged before the packages that name
+them in "After", because they own lines of `ops.rs`, `item.rs`, `pages/item.rs` and
+`views/items.rs`.
+
+```
+fixes   WP-151 | WP-152 (running) → WP-154 → WP-155
+stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
+repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
+last    WP-154 + WP-156 + WP-158 → WP-161
+        WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
+waves   1. WP-151 | WP-152 (running)
+        2. WP-153 | WP-154
+        3. WP-155 | WP-156
+        4. WP-157 | WP-160
+        5. WP-158 | WP-159
+        6. WP-161 | WP-162
+```
+
+Batches the owner sees: **batch 1** = waves 1 and 2 (big links, the preview graph, the tree
+browser in the browser, and the op that is underneath the stage page); **batch 2** = waves 3 and
+4 (the TUI outline, a todo's own stages in the browser, the graph focus in the TUI, the core of
+repositories); **batch 3** = waves 5 and 6 (repositories in the browser, the TUI and the CLI,
+the suite and the last look). The owner can drop WP-160 (Q40) or the TUI half of WP-159 without
+any other package changing. Between wave 4 and wave 5 the core can write a repository and no
+front end can: a store that holds one by a hand edit would show it as a link with an empty
+address in the old front ends for that window, and no release is made inside it.
+
+**Shared files and who owns them, in order**
+
+| File | Owners in order |
+|---|---|
+| `noted-server/src/{lib,app,assets}.rs` | only the lines named under "Lines in files that M10 froze": WP-154 (`pub mod parent_tree;`, the route `GET /items/{id}/move`, the lines of `parents.css` and `parents.js` in the two `concat!`) → WP-156 (`pub mod stage_edit;`, the four stage routes) → WP-158 (`pub mod repositories;`, the route `POST /items/{id}/repositories`) |
+| `pages/item.rs`, `tests/item_page.rs` | WP-151 (the link lines) → WP-154 (the lines of the Parent pop-over: `parent_entries`, `parent_picker`, `parent_select`, `parent_row`, `save_move` and the redraw of `move_item`, and the cases of §11) → WP-156 (the Stages section's header: the origin line and "Edit stages") → WP-158 (the Resources lines: the third button, the card, the branch of the writer by `kind()`, the four fields of the edit form; and `pages/activity.rs` line 151, the label of a resource) |
+| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`) |
+| `pages/{parent_tree,stage_edit,repositories}.rs`, `tests/{parent_tree,stage_edit,repositories}.rs` | WP-154, WP-156, WP-158, each alone |
+| `pages/workflows.rs`, `tests/workflows.rs` | WP-156, only the lines that make the editor's markup shareable (visibility and, at most, one parameter); the Workflows page's output and tests do not change |
+| `css/parents.css`, `js/parents.js` | WP-154 alone |
+| `css/{workflows,stages}.css` | WP-156 (the stage page's rules and the origin line; appended) |
+| `css/item.css`, `js/ui.js` | WP-158 alone (the repository card's rules; the handler of `data-copy`) |
+| `tests/{frame,server_security}.rs` | WP-154 → WP-156 → WP-158 (each the lines of its routes) → WP-161 (the cross-page lines) |
+| `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-161 alone; others only report which cells they expect to change |
+| `noted-core/src/ops.rs` | WP-151 (the link lines) → WP-153 (the lines that declare and re-export `StageDraft` and `replace_stages`) → WP-157 (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the `git` fields in `add_resource`, the refusals in `set_archive` and `edit_resource`) |
+| `noted-core/src/ops/stages.rs`, `tests/replace_stages.rs` | WP-153 alone |
+| `noted-core/src/{item,limits,lib}.rs`, `repository.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (one test literal each), `tests/{item_format,repository,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157 alone |
+| `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
+| `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
+| `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-160 (the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
+| `noted-tui/src/widgets/graph.rs`, `views/workflows.rs` | WP-160 (`graph_step` moves from `workflows.rs` to `graph.rs` with its tests; the Workflows view calls it there) |
+| `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`) |
+| `crates/noted/src/{cli.rs,cmd/items.rs,cmd/archive.rs,cmd/doctor.rs}`, `tests/{repo_commands,files_commands}.rs` | WP-159 (`cli.rs`: the line of `repo`; `items.rs`: `repo`, `show`; `archive.rs`: skip a repository; `doctor.rs`: only if the core's diagnostic needs a line; `files_commands.rs`: the `show` cases) |
+| `crates/noted/tests/skeleton.rs`, `README.md` | WP-153 (its lines of `skeleton.rs`; the commands block for `todo stage`) → WP-159 (the same for `repo`) → WP-162 (everything else of the README) |
+| `docs/DESIGN.md` | WP-150 (this design); a tier H package edits it only as tier H allows and lists the change in its report; none edits §4.7 |
+
+**WP-151 — Big and raw links** · Tier **H** · dispatched before this design (the prompt of the
+orchestrator is its entry; the finding is in `ui-rework-2.md` §5) · wave 1, running
+* Owns: what its prompt says. M11 relies only on this: it merges **before** WP-153, WP-154 and
+  WP-157 start, and `git_web` goes through the same address function as a link's address (D49).
+* Size: its own.
+
+**WP-152 — The stage graph in the TUI's todo preview** · Tier **M** · dispatched before this
+design · wave 1, running
+* Owns: what its prompt says (`views/items.rs` lines 1927–1951 and the snapshots of the
+  preview). M11 relies only on this: it merges **before** WP-155 and WP-159 start.
+* Size: its own.
+
+**WP-153 — A todo's stages in one write, and `noted todo stage`** · Tier **H** · second review
+(a write that replaces whole lists and so can drop history; the version it checks) · wave 2 ·
+After: WP-151 merged and this design merged
+* Owns: `noted-core/src/ops/stages.rs` (`StageDraft`, `replace_stages`) and, in `ops.rs`, only
+  the lines that declare and re-export them; `noted-core/tests/replace_stages.rs` (new);
+  `crates/noted/src/cli.rs` and `cmd/todo.rs` (only `todo stage` and its four subcommands);
+  `crates/noted/tests/todo_stage_commands.rs` (new); the lines of `crates/noted/tests/skeleton.rs`
+  and the commands block of `README.md` that name the new commands; of `docs/DESIGN.md` only what
+  tier H allows, listed in the report.
+* Do: D47, `DESIGN.md` §5.4 "Repositories and a todo's stages" (`replace_stages`) and §6 "M11
+  commands" (the first block). `replace_stages` is one item write through the shared write path
+  that checks `expect`, in the order of the contract: the stages that the draft names by `id`
+  keep status and note, new ones are `not_started`, omitted ones go with their needs, the result
+  goes through `check_stages`, an empty list is `LastStage`, an unchanged list writes nothing and
+  no event is written. `noted todo stage add|rename|mv|rm` are one `edit_stages` call each with
+  the hash read first (G7).
+* Accept: the cases "Stage page" (core) and "TUI" (CLI) of §11 "Changed (M11)", each line by a
+  test; among them the equivalence of a draft and the steps of `edit_stages`, that a stale
+  `expect`, a cycle, an unknown id and an empty list write nothing, and that a kept stage keeps
+  its status, note and time; `readme_commands.rs` and `skeleton.rs` pass with the new lines;
+  `store-v12` and `store-basic` have the bytes they had; `git diff --stat` names only owned
+  files; the three gates.
+* Tests that change: none (§11).
+* Look at it: nothing (no page, no frame); the report shows the output of the four commands on a
+  copy of `store-v12`.
+* Size: **5 h**. It gates WP-156 and WP-157.
+
+**WP-154 — The parent tree in the browser** · Tier **H** · second review (a script in the
+signed-in origin; the Parent field of the editor page, which holds unsaved text; the 409 and 422
+path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link lines of
+`pages/item.rs`) and this design merged
+* Owns: `noted-server/src/pages/parent_tree.rs` (new), `css/parents.css` and `js/parents.js`
+  (new), the lines of `pages/item.rs` and `pages/item_edit.rs` that the table gives it, the
+  lines that "Lines in files that M10 froze" names, `tests/parent_tree.rs` (new), the cases of
+  `tests/item_page.rs` and `tests/item_edit.rs` that §11 lists, and the lines of
+  `tests/{frame,server_security}.rs` that name `GET /items/{id}/move`; of `docs/DESIGN.md` only
+  what tier H allows, listed in the report.
+* Do: `ui-rework-2.md` §2 and D46, `DESIGN.md` §10.2 "Parent tree" and §10.3 "Hooks of M11".
+  `parent_tree` is one pure function used in four places (the item page's Move pop-over, the
+  editor page's Parent field, the new-item page's Parent field, the page `GET /items/{id}/move`);
+  `parent_picker`, `parent_select` and `parent_choices` go. The write is unchanged. The script
+  (`parents.js`) adds Find, the live "Chosen" line, the scroll to the chosen row and Cancel's
+  restore, and nothing else; the page is complete without it.
+* Accept: the case "Parent tree" of §11, each line by a test, among them the bound
+  (`MAX_ITEM_ROWS`, with the sentence), the item and its subtree not offered, "Top level" as the
+  value `""`, a gone parent as "Unavailable parent (ID)", a 409 and a 422 with the choice ticked
+  and nothing written, the wider view's `?q=`, and that the editor and new-item pages post
+  `parent` with their form; `node --check js/parents.js`; no `data-pick=parent` and no inline
+  script or style in any page; the three gates; the Chromium suite is `#[ignore]`d and WP-161's.
+* Tests that change: those that §11 lists for WP-154, each with its old and its new invariant.
+* Look at it: `shots.mjs` on a copy of `store-v12`: the item page with the Parent pop-over open,
+  with a branch open and with Find typed; the wider view with and without `?q=`; the editor page
+  and the new-item page with "Choose…" open; at 1280 and 1920 px, light and dark, 900 and 1100 px,
+  and 390 and 320 px only to see that Move is reachable; a store with a branch of depth eight for
+  the "in PARENT" line.
+* Size: **8 h**.
+
+**WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-152 and WP-154 merged
+* Owns: `noted-tui/src/views/items.rs` (the arm `Action::Move` and a pure row builder in the same
+  file), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
+  of `tests/architecture.rs`, and the `items__*` snapshots that show the prompt.
+* Do: `ui-rework-2.md` §2.6, `DESIGN.md` §9 "M11" (the first bullet). The prompt stays a
+  `PromptKind::Choice`; the view builds the outline rows; `OpRequest::Move` is unchanged.
+* Accept: the TUI case of §11 "Changed (M11)" for the outline, each line by a test, including the
+  rows of `store-v12` at 160×45 and 120×40, the filter (the literal match over the row as drawn),
+  the observed index and hash in the request, and 80×24; no cell reversed, none with a
+  background colour; the three gates.
+* Tests that change: the case of `architecture.rs` and the `items__*` snapshots with the prompt.
+* Look at it: the Items view with the move prompt open at 160×45 and 120×40 as rendered snapshots
+  and in a real terminal, with colour, `NO_COLOR` and `ui.ascii`; 80×24 only that it works.
+* Size: **4 h**.
+
+**WP-156 — The stage page in the browser** · Tier **H** · second review (a draft that is saved in
+one write; the 409 redraw that must not drop a stage the author never saw; the box `drop`; typed
+text) · wave 3 · After: WP-153 and WP-154 merged
+* Owns: `noted-server/src/pages/stage_edit.rs` (new), the lines of `pages/item.rs`,
+  `pages/item_edit.rs`, `pages/workflows.rs`, `css/{workflows,stages}.css` and
+  `lib.rs`/`app.rs` that the table gives it, `tests/stage_edit.rs` (new) and the lines of
+  `tests/{frame,server_security}.rs` that name its routes; of `docs/DESIGN.md` only what tier H
+  allows.
+* Do: `ui-rework-2.md` §3, D47, `DESIGN.md` §10.2 "The stage page" and §5.6. The page is the
+  workflow editor of D42 for one todo's stages with the item's `hash` and one `was` per stage
+  drawn: the same markup and the same `js/dag.js` (unchanged: it finds `form[data-draft]` and
+  `[data-dag]` and posts to the form's action plus `/preview`), the statuses read-only, no
+  description editor, "What saving does" and the box `drop`. If sharing the editor's markup needs
+  more than visibility and one parameter in `pages/workflows.rs`, the package stops at that point
+  and either reports it or writes its own card markup in `stage_edit.rs` and says so; the
+  Workflows page's output does not change. Reached from the item page's Stages header, the
+  editor page's details column and "Create and edit stages" on the new-item page.
+* Accept: the case "Stage page" of §11 (the page), each line by a test, among them: a stale save
+  is 409 with the draft and the current statuses, a stage added elsewhere comes back as a card
+  and a stage removed elsewhere is named; a save that drops a stage with history needs `drop`;
+  the preview writes nothing; a note is 404; the no-script form works; `then=stages` redirects;
+  the item page's per-stage forms are unchanged; the Workflows page's tests pass unchanged; the
+  three gates.
+* Tests that change: none beyond §11's list for the item page's Stages header (the new button
+  only); `tests/workflows.rs` does not change.
+* Look at it: `shots.mjs` on a copy of `store-v12`: the stage page of a todo with a note and a
+  stage in progress (the `drop` box and the effects list showing), of a todo with a chain, of a
+  todo with one stage; the item page's Stages header; the editor page's details row; the new-item
+  page's second button; at 1280 and 1920 px, light and dark, 900 and 1100 px, 390 and 320 px only
+  that every action is reachable.
+* Size: **9 h**.
+
+**WP-157 — Repositories in the core** · Tier **H** · second review (a stored format, the schema
+rule, what an old binary does with the store, the merge, an address that must never become an
+option of `git`) · wave 4 · After: WP-151 and WP-153 merged
+* Owns: the files that the table above gives to WP-157: `noted-core/src/{item,limits,lib}.rs`,
+  `repository.rs` (new), `store/mod.rs` (the classifier only), `merge/item.rs`, the lines of
+  `ops.rs`, `ops/files.rs` and `ops/labels.rs` named there, `noted-core/tests/{item_format,
+  repository,merge_items,schema}.rs` (`repository.rs` new), `noted-sync/tests/{schema,sync}.rs`
+  (the v1.1 case, one test literal); of `docs/DESIGN.md` only what tier H allows, listed in the
+  report, and never §4.7.
+* Do: D48 and D49, `DESIGN.md` §4.2 "Repository resources", §4.7 "Git resources", §5.1, §5.2
+  and §5.4. **The format:** `Resource::{git, git_ref, git_path, git_web}` and the reader and writer
+  (`url` is empty for a repository; the key order of §4.2), `Resource::kind` and `ResourceKind`,
+  the rules of `Item::validate` (one of three; the parts need `git`; a repository has no archive;
+  the checks of D49 are problems of the second class), `Item::needs_schema_2`, the byte
+  pre-filter and classifier of `required_schema`, `same_resource` and `merge_resource` (the four
+  keys are scalars; a result with two of the three or none is unmergeable), three constants of
+  `limits`. **The module `repository.rs`:** `check_address`, `check_ref`, `check_folder`,
+  `Repository::{clone_command, directory, open_url}`, pure and without I/O. **The ops:**
+  `add_repository`, `ResourcePatch::repository`, the refusals in `set_archive` and
+  `edit_resource`. **Sync:** nothing changes (the item travels; a push collects only `archive` and
+  `file` blobs), shown by a round-trip case. **The old binary:** the case of
+  `noted-sync/tests/schema.rs` that runs v1.1 (`NOTED_V11`, `#[ignore = "requires NOTED_V11 …"]`) on
+  a store with a repository, in the two steps of §11 (at open; and the same item under a schema 1
+  `noted.toml`); `DESIGN.md` §4.7 "Git resources" (b) says what the v1.1 source predicts and the
+  report says what each step printed, or that it could not be run and why.
+* Accept: the case "Repositories, core" of §11, each line by a test, among them that the fourth
+  block of §4.2 parses and is written back as it is, that the schema is raised in the same batch
+  and the batch's paths are exactly the item and `noted.toml`, that an address with a leading `-`,
+  `file://`, `ext::`, whitespace, a credential or a forbidden character is refused with the key of
+  the part, that `clone_command` never starts an argument with `-` and quotes what it must, that
+  two sides editing different keys of one repository merge, and that a hand-edited bad address is
+  a diagnostic and refuses nothing; `store-v12` and `store-basic` have the bytes they had; the
+  three gates, and `cargo +1.88 build --workspace --locked` (no manifest changes, so it is shown
+  to be unchanged).
+* Tests that change: the three test literals that build a `Resource` gain the four `git` fields
+  as `None`; `item_format.rs` gains a fourth comparison and changes no assertion (§11).
+* Look at it: nothing (no page, no frame).
+* Size: **10 h**. It gates WP-158 and WP-159.
+
+**WP-158 — Repositories in the browser** · Tier **H** · second review (an address typed by a user
+that is shown as text and as a link, a Copy script, typed text on a stale save) · wave 5 · After:
+WP-157 and WP-156 merged
+* Owns: `noted-server/src/pages/repositories.rs` (new), the lines of `pages/item.rs`
+  (Resources only), `pages/activity.rs` (line 151, the label of a resource), `css/item.css`
+  and `js/ui.js` that the table gives it, the lines that "Lines in files that M10 froze" names,
+  `tests/repositories.rs` (new), the resource cases of `tests/item_page.rs` that count kinds, and
+  the lines of `tests/{frame,server_security}.rs` that name its route.
+* Do: `ui-rework-2.md` §4.2 and §4.5, D48, D49, `DESIGN.md` §10.2 "Repositories". The Resources
+  section gets "Add repository" (a pop-over with its own form and the hash) beside "Add link" and
+  "Attach file"; a repository's card shows the label, the title, the host, the address, the parts,
+  the clone command in `code[data-clone]`, the note, Copy (`data-copy`, a script gesture; absent
+  without the script), Open (only with an `open_url()`, `rel="noopener noreferrer"`), Edit (the
+  four fields) and Delete; no Archive, no download; a stored bad address is drawn as text with
+  "this address is not valid" and no Open. The writer of the card tells the kinds apart by
+  `Resource::kind()` and by nothing else.
+* Accept: the cases "Repositories, browser" and the kind-counting cases of §11, each line by a
+  test; the three gates; `node --check js/ui.js`; no inline script or style.
+* Tests that change: the resource cases of `item_page.rs` that count kinds (§11).
+* Look at it: `shots.mjs` on a copy of `store-v12` with a repository made by
+  `ops::add_repository`: the Resources section with the three buttons, the Add repository
+  pop-over with "More" open, a card with every part, a card with no web address (no Open), a
+  card of a stored bad address; Edit and Delete open; at 1280 and 1920 px, light and dark, 900 and
+  1100 px, 390 and 320 px only that every action is reachable.
+* Size: **7 h**.
+
+**WP-159 — Repositories in the TUI and the CLI** · Tier **M** · wave 5 · After: WP-157, WP-160 and
+WP-152 merged (and WP-153: `cli.rs` and the README block)
+* Owns: the files that the table gives to WP-159: `noted-tui/src/{app,keymap,worker}.rs` (the
+  lines of `OpRequest::AddRepository`, its arm and the keys), `views/item.rs` (the Resources
+  panel), `views/items.rs` (`links()` only), `views/editor.rs` (line 218), `tests/{item,items,
+  architecture}.rs` (the cases for its keys), the `item__*` snapshots with a repository,
+  `crates/noted/src/{cli.rs,cmd/items.rs,cmd/archive.rs,cmd/doctor.rs}` (the lines for `repo`,
+  `show`, `unlink` and `archive`), `tests/{repo_commands,files_commands}.rs`, and the lines of
+  `skeleton.rs` and the commands block of `README.md` that name `repo`.
+* Do: `ui-rework-2.md` §4.2, `DESIGN.md` §5.6 "Repositories and the move outline in the TUI", §6
+  "M11 commands" (the second block) and §9 "M11" (Repositories). The Resources panel shows a
+  repository as a row and two lines with the clone command to select; the keys `g`, `r`, `e`,
+  `d`, `o` (the letter of the add key is proposed: if `g` is taken by then, the package chooses
+  the nearest free one and says so); `x` and `s` are not offered; each request carries the
+  item's hash as drawn. `noted repo` adds; `show` and `show --json` print it; `unlink` removes any
+  kind; `archive` skips it.
+* Accept: the cases "TUI" (repositories) of §11, each line by a test, including the rows and the
+  empty line, each key with the hash as drawn, a refusal keeping the prompt, a stale hash, `o`
+  with and without an `open_url`, `links()`, and the CLI's `repo`, `show`, `show --json`,
+  `unlink` and `archive`; snapshots at 160×45 and 120×40, colour, `NO_COLOR` and `ui.ascii`, no
+  reversed cell and no background colour; `readme_commands.rs` passes; the three gates.
+* Tests that change: the resource cases that count kinds (§11); the `item__*` snapshots without a
+  repository are unchanged.
+* Look at it: the Item view with a repository, a link and a file at 160×45 and 120×40 as rendered
+  snapshots and in a real terminal, with colour, `NO_COLOR` and `ui.ascii`; 80×24 only that it
+  works; what could not be run (the system browser for `o`) is named.
+* Size: **7 h**.
+
+**WP-160 — The stage graph as a focus in the TUI** · Tier **M** · wave 4 · After: WP-153 and
+WP-155 merged · droppable (Q40)
+* Owns: `noted-tui/src/views/item.rs` (the Stages panel), `widgets/graph.rs` and the lines of
+  `views/workflows.rs` that hold `graph_step` (moved, with their tests), the keymap lines of the
+  focus, `tests/{item,workflows}.rs` (the cases that move) and the `item__*` snapshots of the
+  Stages panel.
+* Do: `ui-rework-2.md` §3.2 (TUI), `DESIGN.md` §9 "M11" (the second bullet). `Tab` moves between
+  the list and the graph, the arrows and `hjkl` walk along the edges, and the list's keys act on
+  the focused node; the graph is drawn when the pane is wide enough and the todo has a stage with a
+  need or a parent or a child. Every edit stays one `edit_stages` request with the hash as drawn;
+  the compact view is v1.2's.
+* Accept: the case "Stage graph" of §11, each line by a test; the moved `graph_step` tests keep
+  their assertions and pass in `widgets/graph.rs`; snapshots at 160×45 and 120×40; the three
+  gates.
+* Tests that change: the `item__*` snapshots of the Stages panel; the `graph_step` tests move.
+* Look at it: the Item view's Stages panel with the graph focused, at 160×45 and 120×40 as
+  rendered snapshots and in a real terminal, with colour, `NO_COLOR` and `ui.ascii`; 80×24 only
+  that it works.
+* Size: **5 h**.
+
+**WP-161 — The browser suite for the three features** · Tier **M**, written by a model that
+wrote none of WP-154, WP-156 and WP-158 (as WP-142) · wave 6 · After: WP-154, WP-156 and WP-158
+merged
+* Owns: `noted-server/tests/{browser.mjs,shots.mjs,browser.rs}` and the cross-page lines of
+  `tests/{frame,server_security}.rs`.
+* Do: the cells `parent.tree.*` (open a branch, Find, choose, Cancel restores only the radio, the
+  Find text and the folds, keyboard only, 320 px still reaches Move), `stages.page.*` (add, rename,
+  need, remove with `drop`, preview, a stale save, no script) and `repo.*` (add, Copy puts the
+  command on the clipboard and the toast says so, Edit, Delete, a bad address); `chooseParent` and
+  `parentPop` read the tree (§11).
+* Accept: with Chromium, the opt-in suite is green, every new cell fails when the feature is
+  broken (named: the three mutations the package tried); without Chromium the report says so and
+  the cells pass `node --check`; the default gates are unchanged and need no Node.
+* Tests that change: `browser.mjs` lines 2339 to 2352 and what reads `[data-pick=parent]` (§11).
+* Look at it: the images the suite writes, at 1280 and 1920 px, light and dark; the report names
+  every browser it could not run (Safari, Firefox: Q13).
+* Size: **9 h**.
+
+**WP-162 — The last look and the README** · Tier **M** · wave 6, beside WP-161 · After: WP-155,
+WP-158, WP-159 and WP-160 merged
+* Owns: `README.md` (all but the commands block) and nothing else; a defect that it finds in a file
+  that another package owns is reported with the exact place, not fixed.
+* Do: the README's text for the tree, a todo's own stages (Q34's words) and repositories
+  ("Upgrading from v1.1": a repository is schema 2 content, `DESIGN.md` §4.7 "Git resources" (b)
+  and (c)); a look at every frame that M11 changed at 160×45, 120×40 and 80×24 with colour,
+  `NO_COLOR` and `ui.ascii`, and at every page at 1280 and 1920 px, light and dark.
+* Accept: `readme_commands.rs` passes; each claim of the README about M11 is shown by a command
+  whose output the report quotes; the report lists what it looked at by file name and what it
+  could not run; the three gates.
+* Tests that change: none.
+* Look at it: as above.
+* Size: **4 h**.
+
+**Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed time:
+WP-153 5, WP-154 8, WP-155 4, WP-156 9, WP-157 10, WP-158 7, WP-159 7, WP-160 5, WP-161 9,
+WP-162 4: **68 hours** of work in all (WP-151 and WP-152 are sized by their own prompts), of which **5
+are the stage graph in the TUI** (WP-160, droppable) and **24 the repositories** (WP-157,
+WP-158 and WP-159). With two workers and the order above, the longer package of each wave sets
+the time: about 8 hours for wave 2 (the rest of batch 1 once WP-151 and WP-152 are merged), 19 for
+batch 2 (waves 3 and 4: 9 and 10) and 16 for batch 3 (waves 5 and 6: 7 and 9), 43 in all, plus
+the orchestrator's review between waves. Phone and small terminal are not in it.
+
+WP-150 has written the bullet "M11" of `AGENTS.md` (after "M10"): what is unfrozen and lifted,
+what stays, the look and the report, in short; the orchestrator keeps it.
+
+---------------------------------------------------------------------------------------------------
+
 ## 5. Risks
 
 | Risk | Where it is handled |
@@ -2496,3 +2902,8 @@ items name `DESIGN.md` §3 "what D43 to D45 lift"); the orchestrator keeps them.
 | The merged Items view loses a v1.1 or v1.2 key or address | D40 lists every redirect and `DESIGN.md` §9 "Keys (v1.3)" every key that changes; WP-136 tests each by `drive`; the owner is told in `ui-rework-1.md` §5.2. |
 | Dragging and graph gestures hide an action from keyboard and no-script users | Every gesture has a form or a key beside it (D39); dropping one is a question (Q17) whose default is to keep it. |
 | The workflow editor writes half a decision | D42: one form, one `hash`, one `ops::save_workflow`; gestures edit the draft only; WP-139's second review. |
+| A tree browser with a script puts hidden state or a stale choice into a form | Without the script the browser is a complete form of radios, the script only folds, finds and restores; a 409 and a 422 draw the choice again and nothing is written (D46); WP-154's second review. |
+| A todo's stages are saved from a draft that the author never saw in full | `replace_stages` checks `expect` (the item's `hash`) first, so a draft made from an older item is a 409 and nothing is written; the page draws the current stages again and asks for the box `drop` before a stage that has a status or a note goes (D47); WP-153's and WP-156's second reviews. |
+| A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential; `clone_command` puts `--` before the address and quotes what it must; `noted` never runs `git` (D48, D49); WP-157's second review. |
+| A build that does not know a repository reads the item as unreadable | The four keys join schema 2 (Q31); the item is raised with `noted.toml` in the same batch, a v1.2 and v1.3 build that has not learnt the keys reports the first class of damage and a server answers a PUT 422, and §4.7 "Git resources" and the README's upgrade procedure say so; the owner decides Q31 before WP-157 starts. |
+| A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157 lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |

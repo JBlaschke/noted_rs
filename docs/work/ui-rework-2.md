@@ -622,8 +622,8 @@ Six waves, never more than two packages at once (PLAN.md M11). The owner's fixes
 
 ```
 fixes   WP-151 | WP-152 (running) → WP-154 → WP-155
-stages  WP-153 → WP-156, WP-160
-repos   WP-151 + WP-153 → WP-157 → WP-158, WP-159 (after WP-160 and WP-152)
+stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
+repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
 last    WP-154 + WP-156 + WP-158 → WP-161
         WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
 waves   1. WP-151 | WP-152 (running)
