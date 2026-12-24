@@ -7121,7 +7121,9 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
 the wireframes).**
 
 * **Parent tree (D46).** One function, `parent_tree(&ParentTree) -> Html`
-  (`ParentTree { index, name, chosen, exclude, query }`, pure given an `Index`), draws the
+  (`ParentTree { index, name, chosen, exclude, query, place }`, pure given an `Index`; `place` is
+  `Place::{Item, Editor, New, Wide}`, which page it is drawn in, and decides the sentence for rows
+  that are left out), draws the
   component in three places and one page. (1) The item page's Parent pop-over (side column, so
   the panel is in the flow): the Find field, the lines "Now under" and "Chosen", the tree, the
   link "Wider view" (`GET /items/{id}/move`), [Cancel] and [Move] (`action=to`). (2) The editor
@@ -7137,15 +7139,17 @@ the wireframes).**
   `details` whose `summary` is the row, closed unless it is on the path to the chosen row or
   holds a match. Rows: the title (two lines at most, cut with "…", the whole title as its
   `title` attribute), a mark for a todo, the number of items below a closed branch, the word
-  "now" on the current parent, and from depth seven a second line "in PARENT" (the parent's
-  title, one line, cut). The item itself is a dimmed row "this item" with no radio, and the line
-  "and N below it" in place of its subtree. An item that is lost (its parent is gone, or it is in a parent cycle: `Index::lost`) is drawn after the roots under a dim row "Lost and found" (a heading: no radio, no triangle) with its subtree, at the depth of a root, and **can be chosen as a parent like any other row**, as `parent_entries` lists it today (`pages/item.rs`) and as the Items view draws it (§10.2 "Items": after the others under "Lost and found"); the TUI outline gets the same rows from `Index::items` (`ItemRow::lost`). At most `MAX_ITEM_ROWS` rows are
+  "now" on the current parent, and from depth seven (a root is at depth 0) a second line "in
+  PARENT" (the parent's title, one line, cut). The item itself is a dimmed row "this item" with no radio, and the line
+  "and N below it" in place of its subtree. An item that is lost (its parent is gone, or it is in a parent cycle: `Index::lost`) is drawn after the roots under a dim row "Lost and found" (a heading: no radio, no triangle) with its subtree, at the depth of a root, and **can be chosen as a parent like any other row** (its row has a radio that can be ticked, as `parent_entries` listed it; `ops::move_item` still refuses a parent whose own chain ends in a gone parent or runs in a cycle (`check_parent`: `NotFound` or `Cycle`), so a Move to a lost item is a 422 that keeps the row ticked and writes nothing, as before) and as the Items view draws it (§10.2 "Items": after the others under "Lost and found"); the TUI outline gets the same rows from `Index::items` (`ItemRow::lost`). At most `MAX_ITEM_ROWS` rows are
   drawn (the path to the current parent first, then tree order); when rows are left out the
   panel says, by page, because Find searches only the rows that were drawn and only the item
   page has the wider view: on the item page "Showing 2000 of N items. Find the rest in the wider
   view."; on the editor page "Showing 2000 of N items. Use the item page to move it under an
   item that is not listed."; on the new-item page "Showing 2000 of N items. Create it, then use
-  Move on its page to put it under an item that is not listed." **States:** no other item: "Top level" and the dimmed row, with the sentence
+  Move on its page to put it under an item that is not listed."; on the wider view "Showing 2000
+  of N items. Search by title above to find the rest." and, when a search matches more than
+  fit, "Showing R rows for M matches. Type more of the title to narrow them." **States:** no other item: "Top level" and the dimmed row, with the sentence
   "There is no other item to move this under" and [Move] disabled; a current parent that is
   gone: the line "Unavailable parent (ID)" and no row marked "now" (the sentence the present
   tests read); a search with no match: "No item has that in its title". **Script (a gesture,
@@ -9208,12 +9212,14 @@ weaken it. Each case below names the package and the file it goes in.
   page; "Create it, then use Move …" on the new-item page, which has no "Wider view" link and no
   sentence that names Find); on a copy of `store-damaged` the orphan and the two cycles are drawn
   after the roots under "Lost and found", the heading has no radio, and each lost item has one
-  and can be chosen; the
+  that can be ticked (a Move to it is refused by `ops::move_item` with a 422 that keeps the row
+  ticked and writes nothing); the
   wider view `GET /items/{id}/move?q=` draws only the matching rows and their ancestors, all
   open, and "No item has that in its title" for none; 404 for an id that is not an item; `POST
   /items/{id}/move` is the existing route and these cases post to it with the radio's value: to a
-  parent, to `""`, to a descendant (422 with the pop-over open and the choice ticked, nothing
-  written), to a gone parent (422), with a stale hash (409 with `data-unsaved`, the choice and
+  parent, to `""`, to a descendant (422 with the pop-over open and its sentence, nothing
+  written; a descendant has no row, so no radio is ticked), to a gone parent (422 with the
+  pop-over open, its row "Unavailable parent (ID)" ticked, nothing written), with a stale hash (409 with `data-unsaved`, the choice and
   its path open, nothing written); the editor and new-item pages hold the same markup in their
   details column and post `parent` with their form (the `hash` of the item, unchanged
   semantics of `save_edited_item`); no markup carries a script, an inline style or a `data-pick=parent`.

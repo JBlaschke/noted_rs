@@ -64,6 +64,7 @@ async fn native_forms_key_history_to_the_version_they_submit() {
     for path in ["/board", "/items?kind=todo&sort=due"] {
         check_page_forms(&b.get(path).await);
     }
+    check_page_forms(&b.get(&format!("{item}/move")).await);
     for (path, submitter, keep_stale) in [
         (
             item.to_owned(),
