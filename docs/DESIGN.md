@@ -395,13 +395,13 @@ lines in `ASSETS` and in the two `concat!` of `assets.rs`, and `noted-core/src/r
 which shared file at which time (PLAN.md M11). **Lifted, item by item** (the pattern of D43 to
 D45; the rules "no op is added", "formats are untouched" and "§4.7 is not edited" of M10 do not
 hold for exactly these, and a package that needs more stops and reports it): (a)
-`ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of `create_item` that read it (§5.4, Q42; WP-153); (b) `ops::add_repository`,
-`NewRepository`, `RepositoryEdit` and the field `ResourcePatch::repository`, the module
-`repository.rs` (`Repository`, `check_address`, `check_ref`, `check_folder`, `clone_command`,
-`open_url`), `Resource::{git, git_ref, git_path, git_web, kind, repository}`, `ResourceKind`,
+`ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of `create_item` that read it (§5.4, Q42; WP-153); (b) WP-157a: `Resource::{git, git_ref, git_path, git_web, kind}`, `ResourceKind`,
 `Item::needs_schema_2` and the byte classifier of `store::required_schema`, `same_resource` and
-`merge_resource`, and the three constants `limits::{MAX_GIT_ADDRESS_BYTES, MAX_GIT_REF_BYTES,
-MAX_GIT_PATH_BYTES}` (§5.1; WP-157); (c) the keys `git`, `git_ref`, `git_path` and `git_web` of
+`merge_resource`, and the file `repository.rs` as an empty stub with its `pub mod` line; WP-157b:
+the module `repository.rs` (`Repository`, `Resource::repository`, `check_address`, `check_ref`,
+`check_folder`, `check_web`, `clone_command`, `directory`, `open_url`), `ops::add_repository`,
+`NewRepository`, `RepositoryEdit`, the field `ResourcePatch::repository` and the three constants
+`limits::{MAX_GIT_ADDRESS_BYTES, MAX_GIT_REF_BYTES, MAX_GIT_PATH_BYTES}` (§5.1); (c) the keys `git`, `git_ref`, `git_path` and `git_web` of
 `[[resources]]` (§4.2); (d) one bullet of §4.7, "Git resources (M11, D48)", which WP-150
 wrote and no package edits again (a package that finds it wrong reports it); (e) the TUI keys
 and the CLI commands of (4) and (5). **Not lifted:** no dependency is added, no fixture changes
@@ -860,7 +860,7 @@ The code behind the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
 
 (This block is the fourth example that a test of `noted-core` compares with `Item::to_bytes`,
-WP-157; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
+WP-157a; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
 where a link has `url`:", which must stay unique.) The rules:
 
 1. **One of three.** A resource has exactly one of `url`, `file` and `git`. The reader fails
@@ -1542,7 +1542,7 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   (WP-162) and the orchestrator's message that hands over the first preview which can add a
   repository repeats it (PLAN M11). (d) **Merge** (§7.3) matches
   resources by `id`; each of the four keys is a scalar like `url`, and `same_resource` compares
-  them (WP-157). A whole-file edit can change a resource's kind, so the two sides need not
+  them (WP-157a). A whole-file edit can change a resource's kind, so the two sides need not
   agree on it; a merge whose result has two of `url`, `file` and `git`, or none, is
   unmergeable (both copies are kept), never a silent choice. (e) **Sync** sends nothing but the
   item: a repository has no blob, and the blob collection of a push (`noted-sync`, §5.5) reads
@@ -2864,7 +2864,7 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
 | `remove_resource` | the item's hash | the item | nothing; the blob stays |
 
 **Repositories and a todo's stages (M11; D47 to D49; WP-153 declares `replace_stages`,
-WP-157 the rest).** Every op takes the version its author saw and refuses a stale one
+WP-157a `ResourceKind`, WP-157b the rest).** Every op takes the version its author saw and refuses a stale one
 (`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can
 fix is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
 
@@ -2879,7 +2879,7 @@ pub struct StageDraft {                   // Debug, Clone, PartialEq, Eq
 pub fn replace_stages(store: &Store, id: &ItemId, drafts: Vec<StageDraft>, expect: Expect, actor: &str)
     -> Result<Option<Change>, OpError>;   // Ok(None): the result is what is stored, nothing is written
 
-// repository.rs (WP-157; pure, no I/O)
+// repository.rs (WP-157b; pure, no I/O)
 pub struct Repository {                   // Debug, Clone, PartialEq, Eq; what `Resource::repository()` assembles
     pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
 }
@@ -2893,10 +2893,10 @@ impl Repository {
     pub fn open_url(&self) -> Option<String>;                 // `web` when it passes `check_web`, else `address` when it passes `check_address` and starts with `http://` or `https://`, else None
 }
 
-// item.rs (WP-157)
+// item.rs (WP-157a)
 pub enum ResourceKind { Link, File, Repository }              // Copy; `Resource::kind()` (§4.2 rule 1)
 
-// ops.rs (WP-157)
+// ops.rs (WP-157b)
 pub struct NewRepository {                // Default
     pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
     pub title: Option<String>, pub note: Option<String>,
@@ -9195,8 +9195,30 @@ weaken it. Each case below names the package and the file it goes in.
   `workflow=-` for a note is 422; the TUI's chooser lists the entry last and sends
   `own_stages: true` in `OpRequest::Create`; the Board's and the Items page's Workflow filters
   list no entry for it and a filter on a slug does not match it.
-* **Repositories, core** (WP-157; `noted-core/tests/repository.rs` new, and the third block of
-  `item_format.rs` becomes four): `check_address` accepts the forms of D49 and refuses `file://`,
+* **Repositories, core** (WP-157a the format, WP-157b the checks and the ops;
+  `noted-core/tests/repository.rs` new (WP-157b), and the third block of `item_format.rs` becomes
+  four (WP-157a)). *Format and sync (WP-157a):* the fourth block of §4.2 parses to the item that
+  `Item::to_bytes` writes back byte for byte; `Resource::kind`; an item with two of `url`, `file`
+  and `git` is a problem of `validate`, one with none is `FormatError::Field`; a `git_ref`,
+  `git_path` or `git_web` with no `git`, and an `archive` or `archived_at` on a repository, are
+  problems of `validate` too, and `validate` reports no other problem of a repository (exactly
+  three kinds, none for an address); the key order of the writer; an unknown key survives;
+  `needs_schema_2` and `required_schema` (the pre-filter finds `git` and the authoritative check
+  agrees; an item whose text only mentions a git host is not raised) on a schema 1 copy of
+  `store-basic`; `merge3` of two sides that edit different keys of one repository gives both, of
+  two sides that edit the same key conflicts as for `url`, and a side that changes a link into a
+  repository and one that edits its `url` is unmergeable (both copies kept); a sync round between
+  two stores carries the item (the existing test harness, no blob); **the stuck round**
+  (§4.7 "Git resources" (c)): a remote that answers the PUT of the item with 422 `invalid`, as a
+  build before M11 does, ends the round at that item in both directions, with nothing parked and
+  nothing lost (the `Probe` of `noted-sync/tests/sync.rs`); **an item whose stored `git` fails a
+  check** (a hand-edited `--upload-pack=…`, a `file://` address, a `git_ref` of `-x`, a `git_web`
+  of `javascript:…`) **is read, `Item::validate` reports nothing for it, and `Store::write` and a
+  sync round carry it byte for byte**, while a stored `url` that is not an `http(s)` URL is still
+  a problem of `validate` that refuses the write (the contrast of §4.2 rule 4); the v1.1 case of
+  `noted-sync/tests/schema.rs` (`#[ignore]`, `NOTED_V11`) gains a repository, in the two steps of
+  §4.7 "Git resources" (b).
+  *Checks and ops (WP-157b):* `check_address` accepts the forms of D49 and refuses `file://`,
   `ext::`, a leading `-`, whitespace, control characters, each of `\ < > " ` { } | ^ # ?`, a
   user with a password, a token in the user part of an `https` address, an empty host, a
   string of `MAX_GIT_ADDRESS_BYTES + 1` bytes, and accepts `git@host:path`; `check_ref` and
@@ -9207,33 +9229,18 @@ weaken it. Each case below names the package and the file it goes in.
   for a stored address `-x`, for a stored `file://` address and for a stored ref `-x`** (the
   item is read, so these values reach it), and never returns an argument that is read as an
   option; `open_url` for a stored web address, an `https` address, an `ssh` address and a
-  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` for `….git`, a trailing `/`, and an address with no path; the
-  fourth block of §4.2 parses to the item that `Item::to_bytes` writes back byte for byte;
-  `Resource::kind`; an item with two of `url`, `file` and `git` is a problem of `validate`, one
-  with none is `FormatError::Field`; a `git_ref`, `git_path` or `git_web` with no `git`, and an
-  `archive` or `archived_at` on a repository, are problems of `validate` too, and `validate`
-  reports no other problem of a repository (exactly three kinds, none for an address); the key
-  order of the writer; an unknown key survives;
-  `needs_schema_2` and `required_schema` (the pre-filter finds `git` and the authoritative check
-  agrees) on a schema 1 copy of `store-basic`; `add_repository` raises `noted.toml` in the same
-  batch (the batch's paths are exactly the item, its log is not touched because no event is
-  written, and `noted.toml`), refuses what the checks refuse with the key of each part, and
-  writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
+  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` for
+  `….git`, a trailing `/`, and an address with no path; `add_repository` raises `noted.toml` in
+  the same batch (the batch's paths are exactly the item, its log is not touched because no
+  event is written, and `noted.toml`), refuses what the checks refuse with the key of each part,
+  and writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
   refuses a `url` for a repository, a `repository` for a link or a file; `set_archive` refuses a
-  repository; `merge3` of two sides that edit different keys of one repository gives both,
-  of two sides that edit the same key conflicts as for `url`, and a side that changes a link into
-  a repository and one that edits its `url` is unmergeable (both copies kept); a sync round
-  between two stores carries the item (the existing test harness, no blob); **an item whose
-  stored `git` fails its check** (a hand-edited `--upload-pack=…`, a `file://` address, a
-  `git_ref` of `-x`, a `git_web` of `javascript:…`) **is read, `Item::validate` reports nothing
-  for it, `Store::write` and a sync round carry it, a title edit through `ops::update_item` and
-  a note edit through `edit_resource` with `repository: None` succeed and write the address,
-  reference, folder and web address back byte for byte, an `edit_resource` that sets a bad part
-  is refused with its key, and `noted doctor` lists each failure with its key (so it is a
-  diagnostic of the second class and refuses nothing), while a stored `url` that is not an
-  `http(s)` URL is still a problem of `validate` that refuses the write (the contrast of §4.2
-  rule 4)**; the v1.1 case of `noted-sync/tests/schema.rs` (`#[ignore]`, `NOTED_V11`) gains a
-  repository.
+  repository; **an item whose stored `git` fails its check** (as above) **has its title edited
+  through `ops::update_item`, its resource's title through `edit_resource` with `repository:
+  None` and its resource's note through `set_resource_note`, each succeeding and writing the
+  address, reference, folder and web address back byte for byte; an `edit_resource` that sets a
+  bad part is refused with its key**, so a failing stored part is a diagnostic of the second
+  class and refuses nothing (the listing by `noted doctor` is WP-159's, below).
 * **Repositories, browser** (WP-158; `noted-server/tests/repositories.rs`, new): the pop-over of
   "Add repository" posts to `POST /items/{id}/repositories` with the item's hash and creates the
   card (`data-repo`, title, host, parts, `code[data-clone]` with the text of `clone_command`
@@ -9260,7 +9267,9 @@ weaken it. Each case below names the package and the file it goes in.
   and says "changed meanwhile", `o` with no `open_url` says so; the Items preview's `links()` lists
   a repository that has an `open_url()` and none that has not; `OpRequest::AddRepository` is
   performed by `perform`; the CLI `noted repo`, `show`, `show --json`, `unlink` and `archive` in
-  `noted/tests/repo_commands.rs` (new). *Stage graph* (WP-160): `Tab` moves the focus between the
+  `noted/tests/repo_commands.rs` (new), and `noted doctor`, which lists each stored part that
+  fails its check (an address `--upload-pack=…`, a `file://` address, a ref `-x`, a web address
+  `javascript:…`) with its key and the sentence of the check (§4.2 rule 4). *Stage graph* (WP-160): `Tab` moves the focus between the
   list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the
   tests of `graph_step` move with it to `widgets/graph.rs` and keep their assertions), a list
   key acts on the focused node, no graph focus where no graph is drawn (the rule of §9 "Items");
@@ -9279,7 +9288,7 @@ weaken it. Each case below names the package and the file it goes in.
     `noted-server/src/pages/item_edit.rs:542`) gain `..Default::default()` or `own_stages: false`;
     the first two lines are WP-153's, the third WP-156's; no assertion changes.
   * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s
-    (§4.2 only gains the fourth block that WP-157 compares); `ui_parts.rs`, whose picker cases
+    (§4.2 only gains the fourth block that WP-157a compares); `ui_parts.rs`, whose picker cases
     use the string `"parent"` only as the name of a generic picker (the component stays for
     labels and filters); every test of `noted-sync` except the one that gains a repository; the
     event tests; every TUI snapshot outside `items__*` and `item__*`; `board.rs`'s `m` cases (the
@@ -9310,18 +9319,18 @@ weaken it. Each case below names the package and the file it goes in.
     still does nothing), with `Msg::Paste` and typed keys; `items.rs`'s `m` case (839) only
     checks that the key is offered and does not change; the `items__*` snapshots that show the
     move prompt are re-rendered (cell for cell outside the prompt).
-  * WP-157, wave 4: the three test literals that build a `Resource`
-    (`noted-sync/tests/sync.rs` 3341, the tests of `noted-core/src/item.rs` and
-    `noted-core/src/ops/labels.rs`) gain `git: None, git_ref: None, git_path: None, git_web:
+  * WP-157a, wave 4: the four test literals that build a `Resource`
+    (`noted-sync/tests/sync.rs` 3341, `noted-core/tests/schema.rs` 462, and the tests of
+    `noted-core/src/item.rs` and `noted-core/src/ops/labels.rs`) gain `git: None, git_ref: None, git_path: None, git_web:
     None`; the bodies that build one (`add_resource`, `attach_file`, the reader, `merge_resource`)
     set the fields: the same item bytes as before, the same assertions. `item_format.rs` gains a
     fourth comparison and changes no assertion.
-  * WP-158 and WP-159, wave 5: the cases that count the kinds of resources read `kind()` and
+  * WP-158 and WP-159, wave 6: the cases that count the kinds of resources read `kind()` and
     three kinds (`item_page.rs` and `noted-tui/tests/item.rs` resource cases; `show` of
     `noted/tests/files_commands.rs`): a link, a file and a repository are told apart and listed as
     before for the two old kinds; the "Resources" panel's snapshots with a repository are new, the
     ones without one are unchanged.
-  * WP-161, wave 6: `browser.mjs` `chooseParent` (2339 to 2352) and `parentPop`, which read
+  * WP-161, wave 7: `browser.mjs` `chooseParent` (2339 to 2352) and `parentPop`, which read
     `[data-pick=parent]`, read the tree: open the pop-over, optionally Find, tick the row by its
     `data-tree-item`, press Move; the cells keep proving that a parent is chosen from the item
     page and from the editor, that Cancel writes nothing and that a stale save keeps the choice.
@@ -9364,8 +9373,8 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence, after the orchestrator has run `cargo fetch` (the agents work offline, and neither `multer` nor `spin` is in `Cargo.lock` or the local cache today); Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
 | Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |
 | Q29 | Are the six gaps outside resources of the parity table (`ui-rework-1.md` §10: the TUI cannot set a due date, describe, rename or delete a label that is no column, create a workflow or edit its name and description) closed in M10? | no: they are listed and sized (about 7 agent hours: 1 + 3 + 3) for a later round with the owner; D43 treats them as open defects, not as exceptions | low: each is a prompt and an `OpRequest` of an op that already exists |
-| Q30 | What is a repository resource (M11, D48)? | a reference: an address that `git clone` takes, an optional branch, tag or commit, an optional folder and an optional web address; `noted` never runs `git`, never contacts the address and stores no commit, no local path and no credential | high if it should talk to the repository (the `git` binary or a library, the network, credentials on the server's machine, a new dependency and a new threat model: a package the size of WP-144 to WP-148 and a design of its own) |
-| Q31 | May the keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3, with an order of upgrade that nothing fences (§4.7 "Git resources" (c))? | yes. The fact: a build before M11, released or a preview, reads such an item as unreadable (the first class), and sync stops at that item in both directions, in every round, until that server or client is upgraded; nothing is lost. The owner runs such builds today (an earlier preview of `noted serve` over schema 2 stores), so "no released build" is not the reason. The rule, as Q10's is: **every `noted serve` and every device that syncs with it runs an M11 build before the first repository is added**; the README says it (WP-162) and the message that hands over the first preview that can add a repository repeats it. A stuck round clears when the build is upgraded or the repository is removed again (`noted unlink`) | high if the owner wants an old build to keep syncing a store that holds a repository: a schema 3 and its raise, refusal and sync rules, a package the size of WP-102a to WP-102c (the stop would be plainer, "server schema", and no shorter); WP-157a stops and reports when the owner says so |
+| Q30 | What is a repository resource (M11, D48)? | a reference: an address that `git clone` takes, an optional branch, tag or commit, an optional folder and an optional web address; `noted` never runs `git`, never contacts the address and stores no commit, no local path and no credential. Asked at preview 1: nothing of it is built before the answer (PLAN M11 "Order") | high if it should talk to the repository (the `git` binary or a library, the network, credentials on the server's machine, a new dependency and a new threat model: a package the size of WP-144 to WP-148 and a design of its own) |
+| Q31 | May the keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3, with an order of upgrade that nothing fences (§4.7 "Git resources" (c))? | yes. The fact: a build before M11, released or a preview, reads such an item as unreadable (the first class), and sync stops at that item in both directions, in every round, until that server or client is upgraded; nothing is lost. The owner runs such builds today (an earlier preview of `noted serve` over schema 2 stores), so "no released build" is not the reason. The rule, as Q10's is: **every `noted serve` and every device that syncs with it runs an M11 build before the first repository is added**; the README says it (WP-162) and the message that hands over the first preview that can add a repository repeats it. A stuck round clears when the build is upgraded or the repository is removed again (`noted unlink`). Asked at preview 1 with Q30: WP-157a does not start before the answer | high if the owner wants an old build to keep syncing a store that holds a repository: a schema 3 and its raise, refusal and sync rules, a package the size of WP-102a to WP-102c (the stop would be plainer, "server schema", and no shorter); WP-157a stops and reports when the owner says so |
 | Q32 | May a todo's stages be saved by one new op (`ops::replace_stages`, D47)? | yes; the alternative, one `edit_stages` call per step, leaves the first k of n steps written when the k+1th is stale or refused, makes n sync changes and n live refreshes, and a second copy of what the op knows | medium: the page would post steps, or the op would become a loop in the page (WP-153, WP-156) |
 | Q33 | An address with a user name, a password or a token (D49) | refused with a plain sentence for `http`, `https` and `git`, a user name alone is allowed for `ssh` and scp-like addresses; the alternative is to strip it silently, which stores another address than the one typed | low: a rule of `check_address` and its test |
 | Q34 | The words | "Stages" for a todo's own list and "workflow" for the ready-made lists of the Workflows tab (the owner suggested thinking of the current workflows as "canned workflows" and was unsure about the name, `ui-feedback-2.md:14-16`; "ready-made" is chosen for no reason but taste, and "canned" is a change of strings if the owner prefers it); no tab, flag, route or file is renamed, and the Workflows page's lead sentence says "ready-made" | low: strings only; a rename of the tab, the flags and the routes is a package of its own |
@@ -9374,6 +9383,6 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q37 | Save a todo's stages as a ready-made workflow? | not in M11; the pieces exist (`ops::save_workflow`, the page's list) and it is a small package when wanted | low: one button, one op call |
 | Q38 | What does "Open" do for a repository? | it opens the stored web address, else the address itself when it is `http` or `https`; no list of hosts and nothing derived from a host name | low: `Repository::open_url` and its test; a host list is maintained code for a courtesy |
 | Q39 | A position choice (first, last, before, after) when moving in the browser | no: the "↑" and "↓" buttons stay and a move places the item last, as `POST /items/{id}/move` does | low: a field of a route that already takes `neighbour` |
-| Q40 | The graph as a second focus in the TUI's Stages panel (WP-160) | yes; it can be dropped, with the graph rule of v1.3 kept, without any other package changing | low |
+| Q40 | The graph as a second focus in the TUI's Stages panel (WP-160) | yes; it can be dropped, with the graph rule of v1.3 kept, without any other package changing; decided at preview 1, and WP-160 is built after it (PLAN M11 "Order") | low |
 | Q41 | A local clone path, "clone from the TUI", the last commit of a repository and a clipboard in the TUI | none of them: a path belongs to a device and not to a synced item, a clone needs the `git` binary, a last commit is stale when written, and a terminal clipboard is not portable | medium each: a device-local file for the path, a worker job for the clone, the network and credentials for the commit |
-| Q42 | May a todo start with no ready-made workflow (D47)? | yes: "Create and edit stages", `noted add --own-stages` and the TUI's chooser make a todo with no `workflow` key and one stage "Done", so that its stage page never says "Started from workflow 'Simple'"; a todo made from a ready-made workflow keeps the slug as its origin. The alternative (every todo starts from the store's default workflow and says so) is today's behaviour | low: one field `NewItem::own_stages`, one branch of `create_item`, one CLI flag, one option in the browser's select and one entry in each of the TUI's two choosers; a store's old todos are untouched and v1.1 reads the file (`workflow` is an `Option` in v1.1 too) |
+| Q42 | May a todo start with no ready-made workflow (D47)? | yes: "Create and edit stages", `noted add --own-stages` and the TUI's chooser make a todo with no `workflow` key and one stage "Done", so that its stage page never says "Started from workflow 'Simple'"; a todo made from a ready-made workflow keeps the slug as its origin. The alternative (every todo starts from the store's default workflow and says so) is today's behaviour. It is built in waves 2 and 3, so it is asked before WP-153 starts | low: one field `NewItem::own_stages`, one branch of `create_item`, one CLI flag, one option in the browser's select and one entry in each of the TUI's two choosers; a store's old todos are untouched and v1.1 reads the file (`workflow` is an `Option` in v1.1 too) |

@@ -109,11 +109,12 @@ M10 WP-122 → WP-131 | WP-132
     WP-135b + WP-146 → WP-147
     WP-140 + WP-146 → WP-148
 M11 WP-143 → WP-151 | WP-152 | WP-153      (WP-151 and WP-152 were dispatched on their own, WP-152 is merged; M11 starts at WP-153)
-    WP-151 | WP-152 → WP-154 → WP-155
-    WP-153 → WP-156 (also WP-154) | WP-160 (also WP-155)
-    WP-151 + WP-153 → WP-157 → WP-158 (also WP-156) | WP-159 (also WP-160 and WP-152)
-    WP-154 + WP-156 + WP-158 → WP-161
-    WP-155 + WP-158 + WP-159 + WP-160 → WP-162
+    WP-151 | WP-152 → WP-154 → WP-155 (also WP-153)
+    WP-153 → WP-156 (also WP-154) | WP-160 (also WP-155; after preview 1; droppable)
+    the owner's preview 1 (the fixes and a todo's own stages), then the repositories:
+    WP-151 + WP-153 → WP-157a → WP-157b → WP-158 (also WP-156) | WP-159 (also WP-155, and WP-160 if it runs)
+    WP-154 + WP-156 (+ WP-158) → WP-161
+    WP-155 (+ WP-158 + WP-159 + WP-160) → WP-162
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -2515,11 +2516,12 @@ WP of this milestone:
   flag `--own-stages` of `noted add`.
   *Lifted, item by item* (the pattern of D43 to D45): (1) WP-153: the op `ops::replace_stages`
   and `StageDraft`, and the field `NewItem::own_stages` with the lines of `create_item` that read
-  it (Q42); (2) WP-157: the keys `git`, `git_ref`, `git_path`, `git_web` of
-  `[[resources]]` (a stored format), `Item::needs_schema_2` and the byte classifier of
-  `store::required_schema`, `same_resource` and `merge_resource`, `Resource`'s fields,
-  `ResourceKind`, `repository.rs`, three constants of `limits`, and the ops
-  `ops::add_repository` and `ResourcePatch::repository`; (3) the one bullet "Git resources (M11,
+  it (Q42); (2) WP-157a: the keys `git`, `git_ref`, `git_path`, `git_web` of
+  `[[resources]]` (a stored format), `Resource`'s fields, `ResourceKind`, `Item::needs_schema_2`
+  and the byte classifier of `store::required_schema`, `same_resource` and `merge_resource`, and
+  `repository.rs` as an empty stub with its `pub mod` line; WP-157b: `repository.rs` itself,
+  three constants of `limits`, and the ops `ops::add_repository` and
+  `ResourcePatch::repository`; (3) the one bullet "Git resources (M11,
   D48)" of §4.7, which WP-150 wrote and no package edits again; (4) WP-154, WP-156, WP-158 the
   routes, fields and hooks above; (5) WP-153, WP-155, WP-159, WP-160 the TUI request and keys, the one chooser entry "None, my own
   stages" in each of the TUI's two workflow choosers (WP-155), the two CLI commands and the flag
@@ -2528,16 +2530,17 @@ WP of this milestone:
   `js/core.js`, no other declaration, route, hook, `Cargo.toml` or `Cargo.lock`. A package that
   needs more than its list stops and reports it. **Tests that read `DESIGN.md`:** §4.2 has a
   fourth example block (a repository); `item_format.rs` and `config.rs` find their blocks by the
-  marker lines, which M11 did not touch, and WP-157 adds the fourth comparison.
+  marker lines, which M11 did not touch, and WP-157a adds the fourth comparison.
 * **Shared files have one owner at a time** (the table below). A WP changes a file it does not
   own only where its entry says "the lines that …". **Lines in files that M10 froze:** each page
   package adds, in the first commit of the package, its `pub mod` line to `lib.rs`, its route
-  lines to `page_routes` in `app.rs` and, for WP-154, its lines in the two `concat!` of
-  `assets.rs`, and nothing else of those files (the precedent is WP-135b and WP-147).
+  lines to `page_routes` in `app.rs` and, for WP-154, its lines in `ASSETS` and in the two
+  `concat!` of `assets.rs`, and nothing else of those files (the precedent is WP-135b and WP-147).
 * **Words (Q34).** "Stages" is a todo's own list and "workflow" the ready-made lists of the
   Workflows tab. No tab, flag, route or file is renamed.
 * **Upgrade order (Q31).** The message of the orchestrator that hands the owner the first
-  preview which can add a repository begins with this: every `noted serve` and every device that
+  preview which can add a repository (preview 2 below; preview 1 has no repository code) begins
+  with this: every `noted serve` and every device that
   syncs with it must run an M11 build before the first repository is added; a build before M11
   stops sync at that item in every round until it is upgraded or the repository is removed
   (`DESIGN.md` §4.7 "Git resources" (c)). Nothing fences it.
@@ -2554,40 +2557,59 @@ WP of this milestone:
   route or file, where it is declared.
 
 **Order.** At most two WPs run at once and those of one wave own disjoint files (the
-orchestrator checks it as for M10). WP-151 and WP-152 were dispatched before this design and
-are wave 1: WP-152 is merged (`8b0cf49`), WP-151 is in its review round. M11 relies only on
-their order: WP-151 is merged before the packages that name it in "After", because it owns
-lines of `ops.rs`, `item.rs` and `pages/item.rs`; WP-152's lines of `views/items.rs` are on
-`main`.
+orchestrator checks it as for M10; the table below gives each file one owner at a time, and its
+chains hold in the order below). WP-151 and WP-152 were dispatched before this design and are
+wave 1: WP-152 is merged (`8b0cf49`), WP-151 is in its review round. M11 relies only on their
+order: WP-151 is merged before the packages that name it in "After", because it owns lines of
+`ops.rs`, `item.rs` and `pages/item.rs`; WP-152's lines of `views/items.rs` are on `main`.
+**The owner sees the fixes and a todo's own stages first. The repositories are built only after
+he has seen them and has answered Q30 and Q31.**
 
 ```
-fixes   WP-151 | WP-152 (merged) → WP-154 → WP-155
-stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
-repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
-last    WP-154 + WP-156 + WP-158 → WP-161
-        WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
-waves   1. WP-151 | WP-152 (merged)
-        2. WP-153 | WP-154
-        3. WP-155 | WP-156
-        4. WP-157 | WP-160
-        5. WP-158 | WP-159
-        6. WP-161 | WP-162
+fixes      WP-151 | WP-152 (merged) → WP-154 → WP-155
+stages     WP-153 → WP-156 (also after WP-154)
+preview 1  the owner's: the fixes, and a todo's own stages in the browser, the TUI and the CLI
+repos      WP-151 + WP-153 → WP-157a → WP-157b → WP-158 (also after WP-156),
+           WP-159 (also after WP-155, and after WP-160 if it runs)
+graph      WP-153 + WP-155 → WP-160 (after preview 1; Q40)
+last       WP-154 + WP-156 (+ WP-158) → WP-161
+           WP-155 (+ WP-158 + WP-159 + WP-160) → WP-162 (beside WP-161: other files)
+waves      1. WP-151 | WP-152 (merged)
+           2. WP-153 | WP-154
+           3. WP-156 | WP-155                          → preview 1
+           4. WP-157a | WP-160 (WP-160 only if Q40 keeps it)
+           5. WP-157b
+           6. WP-158 | WP-159                          → preview 2
+           7. WP-161 | WP-162
 ```
 
-Batches the owner sees: **batch 1** = waves 1 and 2 (big links, the preview graph, the tree
-browser in the browser, and the op that is underneath the stage page); **batch 2** = waves 3 and
-4 (the TUI outline, a todo's own stages in the browser, the graph focus in the TUI, the core of
-repositories); **batch 3** = waves 5 and 6 (repositories in the browser, the TUI and the CLI,
-the suite and the last look). The owner can drop WP-160 (Q40) or the TUI half of WP-159 without
-any other package changing. Between wave 4 and wave 5 the core can write a repository and no
-front end can: a store that holds one by a hand edit would show it as a link with an empty
-address in the old front ends for that window, and no release is made inside it.
+**Preview 1** (after wave 3) is the owner's first look and the place where he decides. The fixes
+(big and raw links, the preview graph in the TUI, the parent tree in the browser and in the TUI)
+and feature 3 (a todo's own stages: the stage page, `noted todo stage`, the option on create) are
+complete in the browser, the TUI and the CLI. The TUI keeps its Stages panel for the edits and
+gets only the chooser's entry "None, my own stages"; WP-160 (the graph as a focus) is not in it.
+The orchestrator's message with it asks Q30 (what a repository is), Q31 (the upgrade order, with
+the fact that a build before M11 stops sync at a repository item) and Q40 (WP-160, droppable),
+and **waves 4 to 7 do not start before the answers**. Q42 has a default (yes) and is built in
+waves 2 and 3; a no before WP-153 starts takes its hour out of each of WP-153, WP-155 and
+WP-156. If the owner answers no to Q30, or no to the upgrade order of Q31 (a schema 3 would be a
+design round of its own: it changes §4.7, which no package edits), WP-157a, WP-157b, WP-158 and
+WP-159 are not built and the milestone ends with WP-161 (its tree and stage-page cells) and
+WP-162 (the README without the repository text); nothing built so far depends on them. If he
+drops WP-160 (Q40), wave 4 is WP-157a alone and WP-159 does not wait for it.
+
+**Preview 2** (after wave 6) is the first build that can add a repository, and its message begins
+with the upgrade rule of Q31 (above). Wave 7 is the suite and the last look. The owner can drop
+the TUI half of WP-159 without any other package changing. Between wave 5 and wave 6 the core
+can write a repository and no front end can: a store that holds one by a hand edit would show it
+as a link with an empty address in the old front ends for that window, and no preview is made
+inside it (preview 1 is before the core knows the format; preview 2 is after wave 6).
 
 **Shared files and who owns them, in order**
 
 | File | Owners in order |
 |---|---|
-| `noted-server/src/{lib,app,assets}.rs` | only the lines named under "Lines in files that M10 froze": WP-154 (`pub mod parent_tree;`, the route `GET /items/{id}/move`, the lines of `parents.css` and `parents.js` in the two `concat!`) → WP-156 (`pub mod stage_edit;`, the four stage routes) → WP-158 (`pub mod repositories;`, the route `POST /items/{id}/repositories`) |
+| `noted-server/src/{lib,app,assets}.rs` | only the lines named under "Lines in files that M10 froze": WP-154 (`pub mod parent_tree;`, the route `GET /items/{id}/move`, the lines of `parents.css` and `parents.js` in `ASSETS` and in the two `concat!`) → WP-156 (`pub mod stage_edit;`, the four stage routes) → WP-158 (`pub mod repositories;`, the route `POST /items/{id}/repositories`) |
 | `pages/item.rs`, `tests/item_page.rs` | WP-151 (the link lines) → WP-154 (the lines of the Parent pop-over: `parent_entries`, `parent_picker`, `parent_select`, `parent_row`, `save_move` and the redraw of `move_item`, and the cases of §11) → WP-156 (the Stages section's header: the origin line and "Edit stages") → WP-158 (the Resources lines: the third button, the card, the branch of the writer by `kind()`, the four fields of the edit form; and `pages/activity.rs` line 151, the label of a resource) |
 | `pages/item_edit.rs`, `tests/item_edit.rs` | WP-154 (`parent_choices` and the Parent field of the editor and new-item pages) → WP-156 (the details row "Stages", the button "Create and edit stages", the field `then` of `ItemForm` and the redirect of `create`, the select's last choice and its mapping in `new_item()`, `workflow_name` for no workflow) |
 | `pages/{parent_tree,stage_edit,repositories}.rs`, `tests/{parent_tree,stage_edit,repositories}.rs` | WP-154, WP-156, WP-158, each alone |
@@ -2598,22 +2620,23 @@ address in the old front ends for that window, and no release is made inside it.
 | `tests/{frame,server_security}.rs` | WP-154 → WP-156 → WP-158 (each the lines of its routes) → WP-161 (the cross-page lines) |
 | `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-161 alone; others only report which cells they expect to change |
 | `noted-server/tests/sync_page.rs`, and the `NewItem` literal at line 43 of `tests/browser.rs` | WP-153 (`..Default::default()` in the literal, nothing else; WP-161 owns the rest of `browser.rs`) |
-| `noted-core/src/ops.rs` | WP-151 (the link lines) → WP-153 (the lines that declare and re-export `StageDraft` and `replace_stages`, and the lines of `NewItem` and `create_item` for `own_stages`) → WP-157 (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the `git` fields in `add_resource`, the refusals in `set_archive` and `edit_resource`) |
+| `noted-core/src/ops.rs` | WP-151 (the link lines) → WP-153 (the lines that declare and re-export `StageDraft` and `replace_stages`, and the lines of `NewItem` and `create_item` for `own_stages`) → WP-157a (only the lines that build a `Resource`: the four new fields as `None` in `add_resource`) → WP-157b (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the refusals in `set_archive` and `edit_resource`) |
 | `noted-core/src/ops/stages.rs`, `tests/replace_stages.rs` | WP-153 alone |
-| `noted-core/src/{item,limits,lib}.rs`, `repository.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (one test literal each), `tests/{item_format,repository,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157 alone |
-| `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
+| `noted-core/src/{item,lib}.rs`, `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/{files,labels}.rs` (the lines that build a `Resource`), `tests/{item_format,merge_items,schema}.rs`, `noted-sync/tests/{schema,sync}.rs` | WP-151 (its link lines of `item.rs`) → WP-157a alone |
+| `noted-core/src/repository.rs`, `limits.rs`, `tests/repository.rs` | WP-157a (`repository.rs` only, as an empty stub that its `lib.rs` line declares) → WP-157b alone (all of `repository.rs`, the three constants of `limits.rs`) |
+| `noted-tui/src/{app,keymap,worker}.rs`, `tests/architecture.rs` | WP-155 (the one case of `architecture.rs`) → WP-160 (if it runs; the keymap lines of the graph focus) → WP-159 (`OpRequest::AddRepository`, its arm of `perform`, the keys `g`, `r`, `e`, `d`, `o` of the Resources panel) |
 | `noted-tui/src/views/items.rs`, `tests/items.rs`, snapshots `items__*` | WP-152 (the preview graph; merged) → WP-155 (`Action::Move` and its row builder) → WP-159 (`links()` only) |
-| `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-155 (the one entry of the workflow chooser) → WP-160 (the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
+| `noted-tui/src/views/item.rs`, `views/editor.rs` (line 218), `tests/item.rs`, snapshots `item__*` | WP-155 (the one entry of the workflow chooser) → WP-160 (if it runs; the Stages panel: the graph focus, the graph rule) → WP-159 (the Resources panel's rows and keys) |
 | `noted-tui/src/widgets/graph.rs`, `views/workflows.rs` | WP-160 (`graph_step` moves from `workflows.rs` to `graph.rs` with its tests; the Workflows view calls it there) |
 | `crates/noted/src/{cli.rs,cmd/todo.rs}`, `tests/todo_stage_commands.rs` | WP-153 (`todo stage`; `cli.rs` also `AddArgs::own_stages`, and the one line of `cmd/items.rs` `add` that reads it) |
-| `crates/noted/src/{cli.rs,cmd/items.rs,cmd/archive.rs,cmd/doctor.rs}`, `tests/{repo_commands,files_commands}.rs` | WP-159 (`cli.rs`: the line of `repo`; `items.rs`: `repo`, `show`; `archive.rs`: skip a repository; `doctor.rs`: only if the core's diagnostic needs a line; `files_commands.rs`: the `show` cases) |
+| `crates/noted/src/{cli.rs,cmd/items.rs,cmd/archive.rs,cmd/doctor.rs}`, `tests/{repo_commands,files_commands}.rs` | WP-159 (`cli.rs`: the line of `repo`; `items.rs`: `repo`, `show`; `archive.rs`: skip a repository; `doctor.rs`: the lines that list each stored part that fails its check, in the form of the `graph::diagnose` lines (the core has no function for it: `doctor` calls the public `check_*` of `repository.rs` on `Resource::repository()`); `files_commands.rs`: the `show` cases) |
 | `crates/noted/tests/skeleton.rs`, `README.md` | WP-153 (its lines of `skeleton.rs`; the commands block for `todo stage`) → WP-159 (the same for `repo`) → WP-162 (everything else of the README) |
 | `docs/DESIGN.md` | WP-150 (this design); a tier H package edits it only as tier H allows and lists the change in its report; none edits §4.7 |
 
 **WP-151 — Big and raw links** · Tier **H** · dispatched before this design (the prompt of the
 orchestrator is its entry; the finding is in `ui-rework-2.md` §5) · wave 1, running
 * Owns: what its prompt says. M11 relies only on this: it merges **before** WP-153, WP-154 and
-  WP-157 start, and `git_web` goes through the same address function as a link's address (D49).
+  WP-157a start, and `git_web` goes through the same address function as a link's address (D49).
 * Size: its own.
 
 **WP-152 — The stage graph in the TUI's todo preview** · Tier **M** · dispatched before this
@@ -2667,7 +2690,7 @@ After: WP-151 merged and this design merged
 * Tests that change: none (§11).
 * Look at it: nothing (no page, no frame); the report shows the output of the four commands on a
   copy of `store-v12`.
-* Size: **6 h** (the stages op 5 h, the option on create 1 h). It gates WP-155, WP-156 and WP-157.
+* Size: **6 h** (the stages op 5 h, the option on create 1 h). It gates WP-155, WP-156, WP-157a and WP-160.
 
 **WP-154 — The parent tree in the browser** · Tier **H** · second review (a script in the
 signed-in origin; the Parent field of the editor page, which holds unsaved text; the 409 and 422
@@ -2699,7 +2722,8 @@ path of the Move pop-over) · wave 2 · After: WP-151 merged (it owns the link l
   the "in PARENT" line.
 * Size: **8 h**.
 
-**WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-154 merged (WP-152 is on `main`)
+**WP-155 — The move outline in the TUI** · Tier **M** · wave 3 · After: WP-153 (it declares
+`NewItem::own_stages`) and WP-154 merged (WP-152 is on `main`)
 * Owns: `noted-tui/src/views/items.rs` (the arm `Action::Move` and a pure row builder in the same
   file, and the workflow chooser's one entry "None, my own stages", Q42), the same one entry in
   the chooser of `views/item.rs` (the `Pending::Workflow` arm), `tests/items.rs`, the one case `parent_choice_filters_by_a_literal_case_insensitive_substring`
@@ -2757,57 +2781,109 @@ text) · wave 3 · After: WP-153 and WP-154 merged
   light and dark, 900 and 1100 px, 390 and 320 px only that every action is reachable.
 * Size: **10 h** (the page 9 h, the option on create 1 h).
 
-**WP-157 — Repositories in the core** · Tier **H** · second review (a stored format, the schema
-rule, what an old binary does with the store, the merge, an address that must never become an
-option of `git`) · wave 4 · After: WP-151 and WP-153 merged
-* Owns: the files that the table above gives to WP-157: `noted-core/src/{item,limits,lib}.rs`,
-  `repository.rs` (new), `store/mod.rs` (the classifier only), `merge/item.rs`, the lines of
-  `ops.rs`, `ops/files.rs` and `ops/labels.rs` named there, `noted-core/tests/{item_format,
-  repository,merge_items,schema}.rs` (`repository.rs` new), `noted-sync/tests/{schema,sync}.rs`
-  (the v1.1 case, one test literal); of `docs/DESIGN.md` only what tier H allows, listed in the
-  report, and never §4.7.
-* Do: D48 and D49, `DESIGN.md` §4.2 "Repository resources", §4.7 "Git resources", §5.1, §5.2
-  and §5.4. **The format:** `Resource::{git, git_ref, git_path, git_web}` and the reader and writer
-  (`url` is empty for a repository; the key order of §4.2), `Resource::kind` and `ResourceKind`,
-  the rules of `Item::validate` (exactly three problems of a repository: two or more of the three
-  kinds, a part with no `git`, an archive on a repository; **the checks of D49 and §4.2 rule 2 are
-  not in `Item::validate`**: they live in `repository.rs` and are diagnostics of the second
-  class, §4.2 rule 4), `Item::needs_schema_2`, the byte
-  pre-filter and classifier of `required_schema`, `same_resource` and `merge_resource` (the four
-  keys are scalars; a result with two of the three or none is unmergeable), three constants of
-  `limits`. **The module `repository.rs`:** `check_address`, `check_ref`, `check_folder`,
-  `check_web`, `Repository::{clone_command, directory, open_url}`, pure and without I/O; the ops
-  call the checks on what they write, nothing else does. **The ops:**
-  `add_repository`, `ResourcePatch::repository`, the refusals in `set_archive` and
-  `edit_resource`. **Sync:** nothing changes (the item travels; a push collects only `archive` and
-  `file` blobs), shown by a round-trip case. **The old binary:** the case of
-  `noted-sync/tests/schema.rs` that runs v1.1 (`NOTED_V11`, `#[ignore = "requires NOTED_V11 …"]`) on
-  a store with a repository, in the two steps of §11 (at open; and the same item under a schema 1
-  `noted.toml`); `DESIGN.md` §4.7 "Git resources" (b) says what the v1.1 source predicts and the
-  report says what each step printed, or that it could not be run and why.
-* Accept: the case "Repositories, core" of §11, each line by a test, among them that the fourth
-  block of §4.2 parses and is written back as it is, that the schema is raised in the same batch
-  and the batch's paths are exactly the item and `noted.toml`, that an address with a leading `-`,
-  `file://`, `ext::`, whitespace, a credential or a forbidden character is refused with the key of
-  the part, that `clone_command()` returns `None` for a stored address `--upload-pack=touch x`
-  and for a stored ref that starts with `-` and otherwise writes `git clone -- ADDRESS` with the
-  quoting of §5.4 (a `'` in a value is `'\''`), that `open_url()` is `None` for a stored
-  `javascript:…` web address, that
-  two sides editing different keys of one repository merge, and that an item whose stored `git`
-  fails its check is read, shown with a diagnostic, has its title edited and is written back with
-  the address byte for byte (a hand-edited `--upload-pack=…` and a `file://` address; `validate`
-  reports nothing for it), while a stored `url` that is not `http(s)` still refuses the write;
-  `store-v12` and `store-basic` have the bytes they had; the
-  three gates, and `cargo +1.88 build --workspace --locked` (no manifest changes, so it is shown
-  to be unchanged).
-* Tests that change: the three test literals that build a `Resource` gain the four `git` fields
-  as `None`; `item_format.rs` gains a fourth comparison and changes no assertion (§11).
+**WP-157a — The stored format of a repository** · Tier **H** · second review (a stored format, the
+schema rule, what an old binary does with the store, the merge) · wave 4, after the owner's
+preview 1 · After: WP-151 and WP-153 merged
+* Owns: `noted-core/src/{item,lib}.rs` (the format; in `lib.rs` the one line `pub mod
+  repository;`); `repository.rs` (new, **an empty stub**: one line,
+  `// Stub of WP-157b: WP-157b implements this file and removes this line.`, so that `lib.rs` is
+  edited once and WP-157b edits none); `store/mod.rs` (the classifier only); `merge/item.rs`; the
+  lines of `ops.rs`, `ops/files.rs` and `ops/labels.rs` that build a `Resource` (the four new
+  fields as `None`, nothing else); `noted-core/tests/{item_format,merge_items,schema}.rs`;
+  `noted-sync/tests/{schema,sync}.rs` (the v1.1 case, the stuck round and one test literal); of
+  `docs/DESIGN.md` only what tier H allows, listed in the report, and never §4.7.
+* Do: D48, `DESIGN.md` §4.2 "Repository resources" (rules 1, 3, 5 and 6, the three problems of
+  rule 2 and the first half of rule 4, which are `Item::validate`), §4.7 "Git resources" and §5.2.
+  **The format:** `Resource::{git, git_ref, git_path, git_web}` and the reader and writer (`url`
+  is empty for a repository; the key order of §4.2), `Resource::kind` and `ResourceKind`, the
+  rules of `Item::validate` (exactly three problems of a repository: two or more of the three
+  kinds, a part with no `git`, an archive on a repository; **there is no address check in
+  `Item::validate`**: the checks are diagnostics of the second class, §4.2 rule 4, and they are
+  WP-157b's), `Item::needs_schema_2`, the byte pre-filter and classifier of `required_schema`,
+  `same_resource` and `merge_resource` (the four keys are scalars; a result with two of the three
+  kinds or none is unmergeable). **Sync:** nothing changes (the item travels; a push collects only
+  `archive` and `file` blobs), shown by a round-trip case. **The stuck round** (§4.7 "Git
+  resources" (c)): a test with the `Probe` of `noted-sync/tests/sync.rs` that answers a PUT of the
+  item with `RemoteError::Rejected { status: 422, code: proto::code::INVALID, .. }`, as a build
+  before M11 would. **The old binary:** the case of `noted-sync/tests/schema.rs` that runs v1.1
+  (`NOTED_V11`, `#[ignore = "requires NOTED_V11 …"]`) on a store with a repository, in the two
+  steps of §11 (at open; and the same item under a schema 1 `noted.toml`); §4.7 "Git resources" (b)
+  says what the v1.1 source predicts and the report says what each step printed, or that it could
+  not be run and why. **A repository without `add_repository`:** the tests make one by writing the
+  bytes of the fourth block of §4.2 under a fresh id into a copy of `store-v12`, as a hand edit
+  does (a test of the classifier on a schema 1 copy of `store-basic` calls `required_schema` on
+  the bytes). **What this package gives WP-157b, declaration by declaration:** the public fields
+  `Resource::{git, git_ref, git_path, git_web}` (`Option<String>`), `ResourceKind` and
+  `Resource::kind()` (in `item.rs`, reached as `noted_core::item::ResourceKind`), `Item::needs_schema_2`
+  and the classifier (so that the shared write path raises `noted.toml` for a repository that an
+  op writes), and the line `pub mod repository;` with its empty stub. The type `Repository`,
+  `Resource::repository()`, the four `check_*`, `clone_command`, `directory`, `open_url`, the three
+  `limits` constants and every op are WP-157b's; nothing in the format needs them.
+* Accept: the format lines of the case "Repositories, core" of §11, each by a test: the fourth
+  block of §4.2 parses and is written back as it is; `Resource::kind`; an item with two of `url`,
+  `file` and `git` is a problem of `validate`, one with none is `FormatError::Field`, a `git_ref`,
+  `git_path` or `git_web` with no `git` and an `archive` or `archived_at` on a repository are
+  problems of `validate`, and `validate` reports no other problem of a repository; the key order
+  of the writer; an unknown key survives; `needs_schema_2` and `required_schema` (the pre-filter
+  finds `git` and the authoritative check agrees, and an item whose text only mentions a git host
+  is not raised); `merge3` of two sides that edit different keys of one repository gives both, of
+  two sides that edit the same key conflicts as for `url`, and a side that changes a link into a
+  repository and one that edits its `url` is unmergeable (both copies kept); a sync round between
+  two stores carries the item, and the stuck round stops at that item in both directions with
+  nothing parked and nothing lost; an item whose stored `git` is `--upload-pack=…` or a `file://`
+  address is read, `validate` reports nothing for it, and `Store::write` and a sync round carry it
+  byte for byte, while a stored `url` that is not `http(s)` still refuses the write; the v1.1 case
+  in its two steps (or the report says it could not be run); `store-v12` and `store-basic` have the
+  bytes they had; the three gates, and `cargo +1.88 build --workspace --locked` (no manifest
+  changes, so it is shown to be unchanged).
+* Tests that change: the four test literals that build a `Resource` (`noted-core/tests/schema.rs`,
+  `noted-sync/tests/sync.rs`, and the tests of `item.rs` and `ops/labels.rs`) gain the four `git`
+  fields as `None`; `item_format.rs` gains a fourth comparison and changes no assertion (§11).
 * Look at it: nothing (no page, no frame).
-* Size: **10 h**. It gates WP-158 and WP-159.
+* Size: **6 h**. It gates WP-157b.
+
+**WP-157b — The checks and the ops of a repository** · Tier **H** · second review (an address that
+must never become an option of `git`; what an op writes into a format that is read tolerantly) ·
+wave 5 · After: WP-157a merged
+* Owns: `noted-core/src/repository.rs` (all of it: the stub of WP-157a is replaced and its line
+  removed), `limits.rs` (three constants), the lines of `ops.rs` that the table gives it
+  (`NewRepository`, `RepositoryEdit`, `ResourcePatch::repository`, `add_repository`, the refusals
+  in `set_archive` and `edit_resource`), `noted-core/tests/repository.rs` (new); of
+  `docs/DESIGN.md` only what tier H allows, listed in the report, and never §4.7.
+* Do: D48 and D49, `DESIGN.md` §4.2 "Repository resources" (the checks of rule 2 and the second
+  half of rule 4: a stored part that fails a check is read, shown and written back), §5.2
+  (`Repository`) and §5.4 "Repositories". **The module `repository.rs`:** `Repository`,
+  `Resource::repository()` (an `impl Resource` block in this file), `check_address`, `check_ref`,
+  `check_folder`, `check_web`, `Repository::{clone_command, directory, open_url}`, pure and without
+  I/O; the ops call the checks on what they write, nothing else does. **The constants:**
+  `MAX_GIT_ADDRESS_BYTES`, `MAX_GIT_REF_BYTES`, `MAX_GIT_PATH_BYTES`. **The ops:** `add_repository`,
+  `ResourcePatch::repository`, the refusals in `set_archive` and `edit_resource`; each checks
+  `expect` and raises `noted.toml` in the same batch through the shared write path that WP-157a
+  made aware of the kind.
+* Accept: the checks and ops lines of the case "Repositories, core" of §11, each by a test:
+  `check_address` accepts the forms of D49 and refuses `file://`, `ext::`, a leading `-`,
+  whitespace, a credential, a forbidden character, an empty host and a string over the bound;
+  `add_repository` refuses an address with a leading `-`, `file://`, `ext::`, whitespace, a
+  credential or a forbidden character with the key of the part; `check_ref`, `check_folder` and
+  `check_web` accept and refuse what §4.2 rule 2 lists; `clone_command()` returns `None` for a
+  stored address `--upload-pack=touch x` and for a stored ref that starts with `-` and otherwise
+  writes `git clone -- ADDRESS` with the quoting of §5.4 (a `'` in a value is `'\''`);
+  `open_url()` is `None` for a stored `javascript:…` web address; `add_repository` raises
+  `noted.toml` in the same batch and the batch's paths are exactly the item and `noted.toml`, and
+  writes nothing when stale; `edit_resource` with `repository` replaces the four parts and refuses
+  a `url` for a repository and a `repository` for a link or a file; `set_archive` refuses a
+  repository; an item whose stored `git` fails its check has its title edited by
+  `ops::update_item`, its resource's title by `edit_resource` with `repository: None` and its note
+  by `set_resource_note`, and is written back with the address, reference, folder and web address
+  byte for byte, while an `edit_resource` that sets a bad part is refused with its key;
+  `store-v12` and `store-basic` have the bytes they had; the three gates.
+* Tests that change: none (§11).
+* Look at it: nothing (no page, no frame).
+* Size: **6 h**. It gates WP-158 and WP-159.
 
 **WP-158 — Repositories in the browser** · Tier **H** · second review (an address typed by a user
-that is shown as text and as a link, a Copy script, typed text on a stale save) · wave 5 · After:
-WP-157 and WP-156 merged
+that is shown as text and as a link, a Copy script, typed text on a stale save) · wave 6 · After:
+WP-157b and WP-156 merged
 * Owns: `noted-server/src/pages/repositories.rs` (new), the lines of `pages/item.rs`
   (Resources only), `pages/activity.rs` (line 151, the label of a resource), `css/item.css`
   and `js/ui.js` that the table gives it, the lines that "Lines in files that M10 froze" names,
@@ -2833,8 +2909,10 @@ WP-157 and WP-156 merged
   1100 px, 390 and 320 px only that every action is reachable.
 * Size: **7 h**.
 
-**WP-159 — Repositories in the TUI and the CLI** · Tier **M** · wave 5 · After: WP-157, WP-160 merged
-(and WP-153: `cli.rs` and the README block)
+**WP-159 — Repositories in the TUI and the CLI** · Tier **M** · wave 6 · After: WP-157b and WP-155
+merged, and WP-160 merged or dropped (Q40: the three share `views/item.rs` and the TUI's `app.rs`,
+`keymap.rs` and `worker.rs`, and the owner decides WP-160 at preview 1); WP-153 is merged (`cli.rs`
+and the README block)
 * Owns: the files that the table gives to WP-159: `noted-tui/src/{app,keymap,worker}.rs` (the
   lines of `OpRequest::AddRepository`, its arm and the keys), `views/item.rs` (the Resources
   panel), `views/items.rs` (`links()` only), `views/editor.rs` (line 218), `tests/{item,items,
@@ -2849,11 +2927,15 @@ WP-157 and WP-156 merged
   `d`, `o` (the letter of the add key is proposed: if `g` is taken by then, the package chooses
   the nearest free one and says so); `x` and `s` are not offered; each request carries the
   item's hash as drawn. `noted repo` adds; `show` and `show --json` print it; `unlink` removes any
-  kind; `archive` skips it.
+  kind; `archive` skips it. `noted doctor` lists each stored part that fails its check, with the
+  key (`resources[n].git` and the others) and the sentence of the check, in the form of the
+  `graph::diagnose` lines (`doctor.rs` calls the public `check_*` of `repository.rs` on
+  `Resource::repository()`; the core has no function for it).
 * Accept: the cases "TUI" (repositories) of §11, each line by a test, including the rows and the
   empty line, each key with the hash as drawn, a refusal keeping the prompt, a stale hash, `o`
   with and without an `open_url`, `links()`, and the CLI's `repo`, `show`, `show --json`,
-  `unlink` and `archive`; snapshots at 160×45 and 120×40, colour, `NO_COLOR` and `ui.ascii`, no
+  `unlink` and `archive`, and that `noted doctor` lists a stored address `--upload-pack=…`, a
+  `file://` address, a ref `-x` and a web address `javascript:…` each with its key; snapshots at 160×45 and 120×40, colour, `NO_COLOR` and `ui.ascii`, no
   reversed cell and no background colour; `readme_commands.rs` passes; the three gates.
 * Tests that change: the resource cases that count kinds (§11); the `item__*` snapshots without a
   repository are unchanged.
@@ -2862,8 +2944,9 @@ WP-157 and WP-156 merged
   works; what could not be run (the system browser for `o`) is named.
 * Size: **7 h**.
 
-**WP-160 — The stage graph as a focus in the TUI** · Tier **M** · wave 4 · After: WP-153 and
-WP-155 merged · droppable (Q40)
+**WP-160 — The stage graph as a focus in the TUI** · Tier **M** · wave 4, after preview 1 · After:
+WP-153 and WP-155 merged · droppable (Q40, decided at preview 1; feature 3 is complete in the TUI
+without it)
 * Owns: `noted-tui/src/views/item.rs` (the Stages panel), `widgets/graph.rs` and the lines of
   `views/workflows.rs` that hold `graph_step` (moved, with their tests), the keymap lines of the
   focus, `tests/{item,workflows}.rs` (the cases that move) and the `item__*` snapshots of the
@@ -2884,15 +2967,18 @@ WP-155 merged · droppable (Q40)
 * Size: **5 h**.
 
 **WP-161 — The browser suite for the three features** · Tier **M**, written by a model that
-wrote none of WP-154, WP-156 and WP-158 (as WP-142) · wave 6 · After: WP-154, WP-156 and WP-158
-merged
+wrote none of WP-154, WP-156 and WP-158 (as WP-142) · wave 7 · After: WP-154 and WP-156 merged,
+and WP-158 if repositories were built (Q30)
 * Owns: `noted-server/tests/{browser.mjs,shots.mjs,browser.rs}` and the cross-page lines of
   `tests/{frame,server_security}.rs`.
 * Do: the cells `parent.tree.*` (open a branch, Find, choose, Cancel restores only the radio, the
   Find text and the folds, keyboard only, 320 px still reaches Move), `stages.page.*` (add, rename,
-  need, remove with `drop`, preview, a stale save, no script) and `repo.*` (add, Copy puts the
-  command on the clipboard and the toast says so, Edit, Delete, a bad address); `chooseParent` and
-  `parentPop` read the tree (§11).
+  need, remove with `drop`, preview, a stale save, no script; a todo made with "None, my own
+  stages") and `repo.*` (add, Copy puts the command on the clipboard and the toast says so, Edit,
+  Delete, a bad address); `chooseParent` and `parentPop` read the tree (§11). **The first two
+  families run in a store of their own making, without a repository, and `repo.*` is a separate
+  block** that is present only when WP-158 is merged: if the owner stops the repositories at
+  preview 1 (Q30), the suite is the first two families and nothing else changes.
 * Accept: with Chromium, the opt-in suite is green, every new cell fails when the feature is
   broken (named: the three mutations the package tried); without Chromium the report says so and
   the cells pass `node --check`; the default gates are unchanged and need no Node.
@@ -2901,12 +2987,12 @@ merged
   every browser it could not run (Safari, Firefox: Q13).
 * Size: **9 h**.
 
-**WP-162 — The last look and the README** · Tier **M** · wave 6, beside WP-161 · After: WP-155,
-WP-158, WP-159 and WP-160 merged
+**WP-162 — The last look and the README** · Tier **M** · wave 7, beside WP-161 · After: WP-154,
+WP-155 and WP-156 merged and, for the parts that were built, WP-158, WP-159 and WP-160
 * Owns: `README.md` (all but the commands block) and nothing else; a defect that it finds in a file
   that another package owns is reported with the exact place, not fixed.
-* Do: the README's text for the tree, a todo's own stages (Q34's words) and repositories
-  ("Upgrading from v1.1": a repository is schema 2 content, `DESIGN.md` §4.7 "Git resources" (b)
+* Do: the README's text for the tree, a todo's own stages (Q34's words) and, if repositories were
+  built (Q30), repositories ("Upgrading from v1.1": a repository is schema 2 content, `DESIGN.md` §4.7 "Git resources" (b)
   and (c)); and, as its own short rule beside that procedure, the order of upgrade of Q31 in one
   line, "run an M11 build on every `noted serve` and on every device that syncs with it before
   you add the first repository", with what happens if not (a build before M11 stops sync at that
@@ -2921,13 +3007,17 @@ WP-158, WP-159 and WP-160 merged
 * Size: **4 h**.
 
 **Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed time:
-WP-153 5, WP-154 8, WP-155 4, WP-156 9, WP-157 10, WP-158 7, WP-159 7, WP-160 5, WP-161 9,
-WP-162 4: **68 hours** of work in all (WP-151 is sized by its own prompt; WP-152 is merged), of which **5
-are the stage graph in the TUI** (WP-160, droppable) and **24 the repositories** (WP-157,
-WP-158 and WP-159). With two workers and the order above, the longer package of each wave sets
-the time: about 8 hours for wave 2 (the rest of batch 1 once WP-151 is merged), 19 for
-batch 2 (waves 3 and 4: 9 and 10) and 16 for batch 3 (waves 5 and 6: 7 and 9), 43 in all, plus
-the orchestrator's review between waves. Phone and small terminal are not in it.
+WP-153 6, WP-154 8, WP-155 5, WP-156 10, WP-157a 6, WP-157b 6, WP-158 7, WP-159 7, WP-160 5,
+WP-161 9, WP-162 4: **73 hours** of work in all (WP-151 is sized by its own prompt; WP-152 is
+merged), of which **5 are the stage graph in the TUI** (WP-160, droppable) and **26 the
+repositories** (WP-157a, WP-157b, WP-158 and WP-159; the split of WP-157 costs about 2 hours over
+the 10 that it was, for a second set of gates and a second review). With two workers and the
+order above, the longer package of each wave sets the time: wave 2 about 8 hours (the rest of
+wave 1 once WP-151 is merged) and wave 3 10, so **preview 1 comes after about 18 hours**; then
+wave 4 6 (WP-157a, with WP-160 beside it), wave 5 6 (WP-157b alone), wave 6 7 and wave 7 9, which
+is **28 more**, 46 in all, plus the orchestrator's review between waves. If the owner stops the
+repositories and drops WP-160 at preview 1, what is left after it is wave 7 (the suite without its
+`repo.*` cells, and the last look), about 9 hours. Phone and small terminal are not in it.
 
 WP-150 has written the bullet "M11" of `AGENTS.md` (after "M10"): what is unfrozen and lifted,
 what stays, the look and the report, in short; the orchestrator keeps it.
@@ -2964,5 +3054,6 @@ what stays, the look and the report, in short; the orchestrator keeps it.
 | A tree browser with a script puts hidden state or a stale choice into a form | Without the script the browser is a complete form of radios, the script only folds, finds and restores; a 409 and a 422 draw the choice again and nothing is written (D46); WP-154's second review. |
 | A todo's stages are saved from a draft that the author never saw in full | `replace_stages` checks `expect` (the item's `hash`) first, so a draft made from an older item is a 409 and nothing is written; the page draws the current stages again and asks for the box `drop` before a stage that has a status or a note goes (D47); WP-153's and WP-156's second reviews. |
 | A repository address is read as an option of `git`, or a credential is stored | `check_address` refuses a leading `-`, `file://`, `ext::`, whitespace, control characters and a credential when the part is written. Reading is tolerant, so a hand-edited or merged `--upload-pack=…` is stored and shown: `clone_command()` returns `None` for a stored address or reference that fails its check (the front ends show the address as text and no Copy), writes `git clone -- ADDRESS` otherwise, and quotes by the one rule of `DESIGN.md` §5.4; `open_url()` skips a web address that fails its check; `noted` never runs `git` (D48, D49); WP-157b's second review. |
-| A build before M11 (the owner runs previews, and a `noted serve` of an earlier one) meets a repository item | It reads the item as unreadable, and sync stops at that item in both directions, in every round, until that server or client is upgraded: a 422 ends the whole round (`engine.rs`), the later items and every events document stay behind, nothing local is lost. The four keys still join schema 2 (Q31) and the rule is an order of upgrade that nothing fences: every `noted serve` and every syncing device runs an M11 build before the first repository is added. §4.7 "Git resources" (c) has the detail, WP-157a tests it with a remote that answers 422, WP-162 writes it in the README, and the message that hands over the first preview that can add a repository says it first. The owner reads Q31 before WP-157a starts. |
-| A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157 lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |
+| A build before M11 (the owner runs previews, and a `noted serve` of an earlier one) meets a repository item | It reads the item as unreadable, and sync stops at that item in both directions, in every round, until that server or client is upgraded: a 422 ends the whole round (`engine.rs`), the later items and every events document stay behind, nothing local is lost. The four keys still join schema 2 (Q31) and the rule is an order of upgrade that nothing fences: every `noted serve` and every syncing device runs an M11 build before the first repository is added. §4.7 "Git resources" (c) has the detail, WP-157a tests it with a remote that answers 422, WP-162 writes it in the README, and the message that hands over the first preview that can add a repository (preview 2) says it first. The owner reads Q30 and Q31 at preview 1, and WP-157a does not start before he has answered. |
+| A third kind of resource is shown as a link with an empty address in one of the places that tell kinds apart | `Resource::kind()` is the one `match` (D48); WP-157a lists the places (`ui-rework-2.md` §4.1) and WP-158 and WP-159 move each to it. |
+| The repositories are built and the owner rejects them or their upgrade order | They come after preview 1: the fixes and a todo's own stages are complete in all three front ends first, the owner answers Q30, Q31 and Q40 on a build he can use, and if he says no to Q30 or to the upgrade order the plan ends with WP-161 (without its `repo.*` cells) and WP-162; nothing built before depends on the repository code (PLAN M11 "Order"). |

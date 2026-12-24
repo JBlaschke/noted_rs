@@ -314,11 +314,11 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `js/core.js` stays frozen, and the CodeMirror bundle is not rebuilt.
   * **Lifted, item by item** (the pattern of D43 to D45; the owner of each is the WP named):
     (WP-153) `ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of
-    `create_item` that read it (Q42); (WP-157) the keys `git`, `git_ref`, `git_path` and
+    `create_item` that read it (Q42); (WP-157a) the keys `git`, `git_ref`, `git_path` and
     `git_web` of `[[resources]]` (a stored format), `Item::needs_schema_2` and the
     classifier of `store::required_schema`, the merge of the four keys, `Resource`'s fields,
-    `ResourceKind`, `repository.rs`, three constants of `limits`, `ops::add_repository` and
-    `ResourcePatch::repository`; the one bullet "Git resources (M11, D48)" of §4.7, which WP-150
+    `ResourceKind` and `repository.rs` as an empty stub; (WP-157b) `repository.rs`, three
+    constants of `limits`, `ops::add_repository` and `ResourcePatch::repository`; the one bullet "Git resources (M11, D48)" of §4.7, which WP-150
     wrote and no package edits again; (WP-153, WP-155, WP-159, WP-160) the TUI request, keys and
     chooser entry, the two CLI commands and the flag `--own-stages`. `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited otherwise,
     and the three example blocks that `item_format.rs` and `config.rs` read from §4 keep their

@@ -18,11 +18,12 @@ could not see it. The look wanted is in the wireframes; each package looks at wh
 | Feature 2: the stage graph in the TUI's todo preview | The preview draws the graph whenever the todo has an edge to draw and the drawing fits the pane (else a list) | WP-152 (merged, `8b0cf49`; §5) | WP-152 |
 | Fix 1: changing the parent is "janky"; mangled for long titles and deep nesting | A **tree browser**: nested lists with radios, search, the current place shown, a wider view as a page; in the TUI the same tree as an outline | §2, D46 | WP-154, WP-155 |
 | Feature 3: an "ad-hoc workflow" in the todo editor | A **todo's own stages**: one page with the graph editor of the Workflows page, saved in one write by one new op; the CLI learns to add, rename, remove and move a todo's stages; the TUI keeps its Stages panel and gets the graph as a focus | §3, D47 | WP-153, WP-156, WP-160 |
-| Feature 1: git repositories as a third kind of resource | A **repository resource**, by reference only: an address, an optional branch, tag or commit, an optional folder, an optional web address; `noted` never runs `git` and never contacts the address | §4, D48, D49 | WP-157, WP-158, WP-159 |
+| Feature 1: git repositories as a third kind of resource | A **repository resource**, by reference only: an address, an optional branch, tag or commit, an optional folder, an optional web address; `noted` never runs `git` and never contacts the address | §4, D48, D49 | WP-157a, WP-157b, WP-158, WP-159 |
 | (the process) | The browser suite for the new pages, run by another model; the last look and the README | §7 | WP-161, WP-162 |
 
 The decisions that the owner may overturn are questions Q30 to Q42 (§8), most important first, each
-with the default that the plan builds. The six that matter most:
+with the default that the plan builds. **Q30, Q31 and Q40 are asked with the first preview, and the
+repositories are not built before the answers (§7).** The six that matter most:
 
 1. **Q30** A repository resource is a reference. The owner has not answered what it is; this is the
    reading with the least that can go wrong (nothing is fetched, no credential is handled).
@@ -570,7 +571,7 @@ hash) and raises the schema in the same batch. The version table of §5.4 "Resou
 address with `configoverride={…}` is refused for its braces and quotes, not for its length. WP-151 makes
 `ops::add_resource` and `edit_resource` accept such an address and store it percent-encoded, with the stored format
 and the reading validator unchanged, in all three front ends, and writes its own contract sentence. M11's design
-needs only this of it: it merges **before** WP-153, WP-154 and WP-157 start, because it owns the link lines of
+needs only this of it: it merges **before** WP-153, WP-154 and WP-157a start, because it owns the link lines of
 `ops.rs`, `item.rs` and `pages/item.rs`; and `git_web` goes through the same address function as a link.
 
 **WP-152, the stage graph in the TUI's todo preview (tier M): merged on `main` (`8b0cf49`).** Finding (checked at
@@ -613,12 +614,14 @@ lifted **only** for the following, and a package that finds that it needs more s
 of D43 to D45):
 
 1. (WP-153) `ops::replace_stages` and `StageDraft`: the one new op for a todo's stages (D47).
-2. (WP-157) the keys `git`, `git_ref`, `git_path`, `git_web` of `[[resources]]` (a format change, D48); the byte
+2. (WP-157a) the keys `git`, `git_ref`, `git_path`, `git_web` of `[[resources]]` (a format change, D48); the byte
    pre-filter and the classifier of `store::required_schema`, `Item::needs_schema_2`; `merge/item.rs`'s two functions;
-   `Resource`'s fields, `ResourceKind`, `repository.rs`, three constants of `limits`; `ops::add_repository` and the
-   `repository` field of `ResourcePatch`.
-3. (WP-157) one new bullet "Git resources (M11, D48)" at the end of `DESIGN.md` §4.7, beside "File resources". It
-   is the one line of §4.7 that M11 touches; "Vim and input" of §10.3 is not edited.
+   `Resource`'s fields, `ResourceKind`, and `repository.rs` as an empty stub with its `pub mod` line. (WP-157b)
+   `repository.rs` itself, three constants of `limits`; `ops::add_repository` and the `repository` field of
+   `ResourcePatch`.
+3. (WP-150, with this design) one new bullet "Git resources (M11, D48)" at the end of `DESIGN.md` §4.7, beside "File
+   resources". It is the one line of §4.7 that M11 touches and no package edits it again; "Vim and input" of §10.3
+   is not edited.
 4. (WP-154, WP-156, WP-158) the routes, fields and hooks of §6.1, and the three page modules.
 5. (WP-159, WP-160, WP-153) `OpRequest::AddRepository`, the keys, `noted repo`, `noted todo stage`.
 
@@ -662,26 +665,36 @@ test of sync's wire form, no snapshot outside `items__*` and `item__*` changes.
 
 ## 7. Order, size, waves
 
-Six waves, never more than two packages at once (PLAN.md M11). The owner's fixes come first.
+Seven waves, never more than two packages at once (PLAN.md M11 has the table of files and who owns
+them in order). The owner's fixes and a todo's own stages come first; the repositories are built only after he has
+seen them and has answered Q30 and Q31.
 
 ```
-fixes   WP-151 | WP-152 (merged) → WP-154 → WP-155
-stages  WP-153 → WP-156 (also after WP-154), WP-160 (also after WP-155)
-repos   WP-151 + WP-153 → WP-157 → WP-158 (also after WP-156), WP-159 (also after WP-160 and WP-152)
-last    WP-154 + WP-156 + WP-158 → WP-161
-        WP-155 + WP-158 + WP-159 + WP-160 → WP-162 (beside WP-161: other files)
-waves   1. WP-151 | WP-152 (merged)
-        2. WP-153 | WP-154
-        3. WP-155 | WP-156
-        4. WP-157 | WP-160
-        5. WP-158 | WP-159
-        6. WP-161 | WP-162
+fixes      WP-151 | WP-152 (merged) → WP-154 → WP-155
+stages     WP-153 → WP-156 (also after WP-154)
+preview 1  the owner's: the fixes, and a todo's own stages in the browser, the TUI and the CLI
+repos      WP-151 + WP-153 → WP-157a → WP-157b → WP-158 (also after WP-156),
+           WP-159 (also after WP-155, and after WP-160 if it runs)
+graph      WP-153 + WP-155 → WP-160 (after preview 1; Q40)
+last       WP-154 + WP-156 (+ WP-158) → WP-161
+           WP-155 (+ WP-158 + WP-159 + WP-160) → WP-162 (beside WP-161: other files)
+waves      1. WP-151 | WP-152 (merged)
+           2. WP-153 | WP-154
+           3. WP-156 | WP-155                          → preview 1
+           4. WP-157a | WP-160 (WP-160 only if Q40 keeps it)
+           5. WP-157b
+           6. WP-158 | WP-159                          → preview 2
+           7. WP-161 | WP-162
 ```
 
-Batches the owner sees: **batch 1** = waves 1 and 2 (big links, the preview graph, the tree browser in the browser, and the
-op that is underneath the stage page); **batch 2** = waves 3 and 4 (the TUI outline, the todo's own stages in the browser,
-the graph focus in the TUI, the core of repositories); **batch 3** = waves 5 and 6 (repositories in the browser, the TUI and
-the CLI, the suite and the last look). The owner can drop WP-160 or the TUI half of WP-159 without any other
+**Preview 1** (after wave 3) has the fixes (big and raw links, the preview graph in the TUI, the tree browser in the
+browser and the outline in the TUI) and feature 3 (the stage page, `noted todo stage`, the option on create) in all
+three front ends; the TUI keeps its Stages panel for the edits, and WP-160 is not in it. The message that hands it
+over asks Q30, Q31 and Q40; waves 4 to 7 do not start before the answers. If the owner says no to Q30 (or to the
+upgrade order of Q31, which would need a design of its own), WP-157a, WP-157b, WP-158 and WP-159 are not built and the
+milestone ends with WP-161 (its tree and stage-page cells) and WP-162; nothing built before depends on them. If he
+drops WP-160, WP-159 does not wait for it. **Preview 2** (after wave 6) is the first build that can add a repository,
+and its message begins with the upgrade rule of Q31. The owner can drop the TUI half of WP-159 without any other
 package changing.
 
 ## 8. Questions for the owner
@@ -700,7 +713,7 @@ Most important first; each has the default the plan builds. They are `DESIGN.md`
 | Q37 | Save a todo's stages as a ready-made workflow? | Not in M11. The pieces exist; it is a small package when wanted. |
 | Q38 | "Open" for a repository | From the stored web address, else from an `http(s)` address; no list of hosts. |
 | Q39 | A position choice (first, last, before, after) in the browser | No; the ↑ and ↓ buttons stay, a move places the item last. |
-| Q40 | The graph as a focus in the TUI's Stages panel (WP-160) | Yes. It can be dropped without another package changing. |
+| Q40 | The graph as a focus in the TUI's Stages panel (WP-160) | Yes. It can be dropped without another package changing; decided at preview 1. |
 | Q41 | Local clone path, "clone from the TUI", "last commit", clipboard in the TUI | None of them. |
 | Q42 | May a todo start with no ready-made workflow? | Yes: "None, my own stages" in the new-item page's select, `noted add --own-stages` and an entry in the TUI's choosers make a todo with no `workflow` key and one stage "Done". The alternative is to start every todo from the default workflow and say "Started from". |
 
