@@ -1689,6 +1689,52 @@ console.log('ok');
     );
 }
 
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn a_refused_drop_says_it_was_not_moved_and_that_it_changed_elsewhere() {
+    let script = assets().join("js/board.js");
+    let program = r#"
+const fs = require('fs'), assert = require('assert');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const start = source.indexOf('// refusal:begin');
+const end = source.indexOf('// refusal:end');
+assert(start > 0 && end > start, 'the markers are in the script');
+const refusal = new Function(source.slice(start, end) + '; return refusal;')();
+const drop = {failure: 'The card was not moved', conflict: 'it changed elsewhere'};
+const undo = {failure: 'The card was not moved'};
+const page = {status: 200, ok: true, board: true, note: true};
+const refused = status => ({status, ok: false, board: true, note: true});
+// A stale drop: the script's words, not the page's "reload".
+assert.strictEqual(refusal(refused(409), drop, 'ignored'), 'The card was not moved — it changed elsewhere');
+// Another refusal keeps the words that the server drew (a column that is gone, "choose a column").
+assert.strictEqual(refusal(refused(422), drop, 'ignored'), undefined);
+// Undo and a column move have no `conflict`: the server says what changed.
+assert.strictEqual(refusal(refused(409), undo, 'ignored'), undefined);
+// A 409 without a board in its page cannot claim that the board was replaced.
+assert.strictEqual(refusal({status: 409, ok: false, board: false, note: true}, drop, 'ignored'), undefined);
+assert.strictEqual(refusal({status: 409, ok: false, board: false, note: false}, drop, 'ignored'), 'The card was not moved');
+// A refusal without a toast says that the card was not moved; a 503 adds the page's own words.
+assert.strictEqual(refusal({status: 500, ok: false, board: false, note: false}, drop, 'ignored'), 'The card was not moved');
+assert.strictEqual(refusal({status: 503, ok: false, board: false, note: false}, drop, 'board kept changing; retry the move'),
+  'The card was not moved — board kept changing; retry the move');
+// An answer that moved the card leaves the toast of the page.
+assert.strictEqual(refusal(page, drop, 'ignored'), undefined);
+assert.strictEqual(refusal({status: 200, ok: true, board: true, note: false}, drop, 'ignored'), undefined);
+console.log('ok');
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(program)
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test]
 async fn each_column_handle_has_a_value_that_names_its_column() {
     let b = initialized().await;
@@ -1908,6 +1954,85 @@ assert.strictEqual(await b.js(`document.querySelector('[data-toast]').childNodes
 const url = await b.js(`location.search + location.hash`);
 for (const key of ['moved', 'hash', 'from', 'was']) assert(!url.includes(key + '='), 'cleaned: ' + url);
 assert.strictEqual(await b.js(`location.hash`), '#card-' + card);
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium and Node; the report shows the run"]
+async fn a_refresh_keeps_the_scroll_of_the_board_and_the_first_one_after_a_receipt_shows_the_card()
+{
+    in_chromium(
+        r#"
+const until = async (expression, what) => {
+  for (let i = 0; i < 80; i++) { if (await b.js(expression)) return; await b.sleep(100); }
+  throw Error('timeout: ' + what);
+};
+const board = `document.querySelector('[data-board]')`;
+await b.send('Page.addScriptToEvaluateOnNewDocument', {source: `document.addEventListener('DOMContentLoaded', () => {
+  window.__refreshes = 0;
+  document.querySelector('main')?.addEventListener('noted:refreshed', () => { window.__refreshes++; });
+})`});
+const refresh = async () => {
+  const before = await b.js(`window.__refreshes`);
+  await b.js(`window.noted.refresh()`);
+  await until(`window.__refreshes > ${before}`, 'a refresh');
+};
+const shown = id => b.js(`(() => { const r = document.querySelector('[data-card="${id}"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()`);
+const move = async (column, to) => {
+  await b.go('/board');
+  const card = await b.js(`document.querySelector('[data-column=${column}] [data-card]').dataset.card`);
+  await b.js(`document.querySelector('[data-card="${card}"] [data-card-form] button[value=${to}]').click()`);
+  await until(`document.querySelector('[data-toast] form')`, 'the toast of the move');
+  return card;
+};
+
+// A refresh replaces the board; the new element is put where the old one was scrolled.
+await b.go('/board');
+await until(`window.__refreshes >= 1`, 'the refresh of the first live event');
+assert(await b.js(`${board}.scrollWidth > ${board}.clientWidth + 150`), 'the columns do not fit the window');
+await b.js(`window.__board = ${board}; ${board}.scrollLeft = 150; 0`);
+await b.sleep(300);
+await refresh();
+assert(await b.js(`${board} !== window.__board`), 'the refresh replaced the board');
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 150, 'the board keeps its sideways scroll');
+
+// The receipt's address ends at the card; the first live refresh must not take it out of sight.
+const card = await move('todo', 'done');
+assert((await b.js(`location.hash`)).startsWith('#card-'), 'the address ends at the card');
+await until(`window.__refreshes >= 1`, 'the first refresh after the load');
+assert(await shown(card), 'the card is in view after the first live refresh');
+// A user who scrolled away is not pulled back by a later one.
+await b.js(`${board}.scrollLeft = 0; 0`);
+await b.sleep(300);
+await refresh();
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 0, 'a later refresh leaves the board where the user put it');
+assert(!(await shown(card)), 'the card stays out of sight');
+
+// Without the browser's own scroll to the fragment (and with no live events, so that the refresh is
+// the one that the test asks for) the first refresh brings the card into view.
+await b.send('Page.addScriptToEvaluateOnNewDocument', {source: `window.EventSource = undefined`});
+const receiptOf = async (column) => {
+  const card = await move(column, 'done');
+  const receipt = await b.js(`location.pathname + location.search`);
+  await b.go('/workflows');
+  await b.go(receipt);
+  assert.strictEqual(await b.js(`location.hash`), '');
+  assert.strictEqual(await b.js(`${board}.scrollLeft`), 0);
+  assert(!(await shown(card)), 'the card is out of sight at the load');
+  return card;
+};
+const second = await receiptOf('doing');
+await refresh();
+assert(await shown(second), 'the first refresh brings the card into view');
+
+// Anything that the user does before that refresh keeps the board where it is.
+const third = await receiptOf('blocked');
+await b.key('Shift');
+await refresh();
+assert.strictEqual(await b.js(`${board}.scrollLeft`), 0, 'a refresh after a key leaves the board alone');
+assert(!(await shown(third)), 'and the card stays out of sight');
 "#,
     )
     .await;
