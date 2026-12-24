@@ -924,9 +924,7 @@ const failedNames = [];
 // (without " #i") and the one-line reason with the finding's id. A known red cell prints KNOWN-RED instead of FAIL, is
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
-  [/^flow\.move-to\.stale-drop-says-not-moved-and-changed-elsewhere$/, 'B142-6: a refused drop shows the server\'s refusal ("a card changed since this page was drawn; reload"), not "The card was not moved" with "it changed elsewhere" (§10.2 Board, drag)'],
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
-  [/^board\.receipt-address-scrolls-to-the-card\./, 'B142-7: core.js refreshes on the first hello of the live events and replaces the board region, which drops its horizontal scroll to #card-ID (and the :target)'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
