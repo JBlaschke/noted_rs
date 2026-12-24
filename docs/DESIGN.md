@@ -3302,7 +3302,7 @@ date field empty); absent, `due` is read as before.
 | | `subtree` | `GET /tree/{id}` | `Path<String>` |
 | `pages::item` | `show` | `GET /items/{id}` | `Path<String>` |
 | | `new_form` | `GET /items/new` | `Query<NewQuery>` (`parent`, `kind`) |
-| | `create` | `POST /items` | `CsrfForm<ItemForm>` (`hash`, `parent`, `kind`, `workflow`, `title`, `tags`, `due`, `body`) |
+| | `create` | `POST /items` | `CsrfForm<ItemForm>` (`hash`, `parent`, `kind`, `workflow`, `title`, `tags`, `due`, `body`; M11: `then`, the value `stages` redirects a created todo to `/items/{id}/workflow`, any other value or none to the item as before) |
 | | `edit_form` | `GET /items/{id}/edit` | `Path<String>` |
 | | `update` | `POST /items/{id}` | `Path<String>`, `CsrfForm<ItemForm>` |
 | | `move_item` | `POST /items/{id}/move` | `Path<String>`, `CsrfForm<MoveForm>` (`hash`, `action` = `up`, `down` or `to`, `parent`) |
@@ -3312,6 +3312,11 @@ date field empty); absent, `due` is read as before.
 | | `edit_resource` | `POST /items/{id}/resources/{rid}` | v1.3 (D44). `Path<(String, String)>`, `CsrfForm<ResourceEditForm>` (`hash`, `url` for a link, `title`); `ops::edit_resource`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the resource's edit pop-over open, the typed text and `data-unsaved` |
 | | `delete_resource` | `POST /items/{id}/resources/{rid}/delete` | v1.3. `Path<(String, String)>`, `CsrfForm<DeleteResourceForm>` (`hash`); `ops::remove_resource`; the confirmation is a pop-over with its own form and button, so it works without a script |
 | `pages::files` | `attach_file` | `POST /items/{id}/files` | v1.3 (D45). `Path<String>`, `CsrfMultipart` (below): the fields `csrf`, `hash`, `title`, in that order, then the part `file`; seal, then attach; redirect to `/items/{id}#resource-{rid}` |
+| `pages::parent_tree` | `move_page` | `GET /items/{id}/move` | M11 (D46). `Path<String>`, `Query<MoveQuery>` (`q`). The wider view: the same `parent_tree` component without a panel, with the Find field as a `GET` form; 404 for an id that is not an item; the form posts to `POST /items/{id}/move`, which is unchanged |
+| `pages::stage_edit` | `form` | `GET /items/{id}/workflow` | M11 (D47). `Path<String>`. The stage page of a todo (404 for a note: `NotATodo`) |
+| | `save` | `POST /items/{id}/workflow` | M11. `Path<String>`, `CsrfForm<StageEditForm>`: the item's `hash`, repeated `was`, the parallel fields of the workflow editor (`stage_key`, `stage_name`, `need` as `KEY:KEY2`, the flag `needs_present`, `action`, `add_stage`, `remove_need`; none of `description`), the box `drop`; `ops::replace_stages`; redirect to `/items/{id}`; 409 and 422 draw the page again with the typed draft, the current status of every kept stage and `data-unsaved`; a save that drops a stage with history and no `drop` is 422 |
+| | `preview` | `POST /items/{id}/workflow/preview` | M11. The fields of `save`, `hash` and `was` included and not checked; 200 `text/html; charset=utf-8`: the graph fragment and the list "What saving does" (`dag::svg` with the statuses); writes nothing |
+| `pages::repositories` | `add_repository` | `POST /items/{id}/repositories` | M11 (D48). `Path<String>`, `CsrfForm<RepositoryForm>` (`hash`, `git`, `git_ref`, `git_path`, `git_web`, `title`); `ops::add_repository`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the Add repository pop-over open, the typed text and `data-unsaved`. A repository is edited and deleted by `edit_resource` and `delete_resource` above, whose forms take the four `git` fields for a repository |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
 | | `advance` | `POST /items/{id}/advance` | WP-81 adds the versioned action; initially a CSRF-checked 501 |
 | | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
@@ -6206,7 +6211,10 @@ allow_private = false
 | `POST /items/{id}/stages` | add, rename, reorder, remove stages |
 | `POST /items/{id}/state` | cancel or reopen |
 | `POST /items/{id}/resources`, `POST /items/{id}/resources/{rid}/archive` | add a link; archive it |
-| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart) |
+| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart). M11 (D48): the edit also takes the four `git` fields of a repository |
+| `POST /items/{id}/repositories` | M11 (D48): add a repository (address, ref, folder, web address, title) |
+| `GET /items/{id}/move?q=` | M11 (D46): the wider parent browser, a page; `POST /items/{id}/move` is unchanged |
+| `GET /items/{id}/workflow`, `POST /items/{id}/workflow`, `POST /items/{id}/workflow/preview` | M11 (D47): a todo's own stages as a graph editor; one save, one hash; the preview writes nothing |
 | `GET /todos?view=&tag=&workflow=&q=&sort=` | todo list with progress bars |
 | `GET /search?q=` | search |
 | `GET /workflows`, `GET /workflows/{slug}`, `POST /workflows/{slug}` | define stage templates |
@@ -6698,7 +6706,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     `new`), Due (`POST /items/{id}` with `intent=due` and `due`, v1.2's due form; [Save] [Clear]
     [Cancel]; "Clear" posts `clear=1` and wins over a typed date) and Parent (`POST /items/{id}/move` with `action=to` and `parent`, as in v1.2,
     with a picker of the possible parents in tree order, indented, the item and its descendants
-    left out; the row also has "↑" and "↓", the `up` and `down` actions with their
+    left out; **Changed (M11, D46):** the picker is the tree of "Parent tree" below; the row also has "↑" and "↓", the `up` and `down` actions with their
     `neighbour`). A refused form (409, 422) draws the page
     with that row's panel open, the typed values and `data-unsaved`; the others stay closed. A
     live refresh keeps an open panel (`data-protect-open`) and replaces the rest
@@ -6751,7 +6759,11 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   create-only** (`ItemForm.kind` and `workflow` are "Create only" in v1.2, and no op changes
   either of an item that exists): on `/items/new` they are controls (a radio pair; a `<select>`
   for a todo only); on `/items/{id}/edit` they are plain values, with no input and no name, as
-  the item page shows them. **The Labels and Parent pickers are script-only and unnamed:** with
+  the item page shows them. **Changed (M11, D46): the Parent control is the tree of "Parent
+tree" below, a pop-over of the details column whose radios are named `parent` and are posted
+with or without a script; the `<select>` and the script-only Parent picker described in this
+paragraph and the next are gone, and what is said of them applies to the Labels picker
+only.** **The Labels and Parent pickers are script-only and unnamed:** with
   a script the Labels summary is the pills and its picker (§10.3 "Picker") writes into the
   value of the `tags` text field, and the Parent summary is the parent's title and its picker
   (one choice) sets the `parent` `<select>`; without a script the text field and the `<select>`
@@ -6867,6 +6879,91 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
 * **Preview and pane names (UI3-4).** The pane tabs of the editor field below 900 px are
   **Write** and **Read**; the switch stays "Preview", and v1.1's second submit button
   "Preview" is the no-script path, as before.
+
+**Parent tree, the stage page and repositories (M11, D46 to D49; `ui-rework-2.md` §2 to §4 has
+the wireframes).**
+
+* **Parent tree (D46).** One function, `parent_tree(&ParentTree) -> Html`
+  (`ParentTree { index, name, chosen, exclude, query }`, pure given an `Index`), draws the
+  component in three places and one page. (1) The item page's Parent pop-over (side column, so
+  the panel is in the flow): the Find field, the lines "Now under" and "Chosen", the tree, the
+  link "Wider view" (`GET /items/{id}/move`), [Cancel] and [Move] (`action=to`). (2) The editor
+  page's Parent field: a row with the parent's path as wrapped text and a "Choose…" pop-over
+  with the same tree and no "Wider view" (the page may hold unsaved text), its radios posted
+  with the page's one form. (3) The new-item page's Parent field, as (2) with no item to leave
+  out and no "now"; the `parent` of the address is chosen and its path open. (4) The wider view,
+  a page in the main column with the same markup, no panel and no "Wider view" link, whose Find
+  field is a `GET` form (`?q=`) that makes the server draw the matching rows with their
+  ancestors, all open; it posts to `POST /items/{id}/move`. The markup is nested lists:
+  `div[data-tree]` holds a `ul`; a row is `li[data-tree-item=ID]` with a radio `name=parent`
+  (`value` the id; the first row, "Top level", has the value `""`) and its label; a branch is a
+  `details` whose `summary` is the row, closed unless it is on the path to the chosen row or
+  holds a match. Rows: the title (two lines at most, cut with "…", the whole title as its
+  `title` attribute), a mark for a todo, the number of items below a closed branch, the word
+  "now" on the current parent, and from depth seven a second line "in PARENT" (the parent's
+  title, one line, cut). The item itself is a dimmed row "this item" with no radio, and the line
+  "and N below it" in place of its subtree. At most `MAX_ITEM_ROWS` rows are drawn (the path to
+  the current parent first, then tree order); when rows are left out the panel says "Showing
+  2000 of N items. Find the rest in the wider view." (on the editor and new-item pages: "Find the
+  rest by typing in Find", which then needs the script; the wider view's search is not
+  reachable from there, so those pages say "Use the item page to move it under an item that is
+  not listed"). **States:** no other item: "Top level" and the dimmed row, with the sentence
+  "There is no other item to move this under" and [Move] disabled; a current parent that is
+  gone: the line "Unavailable parent (ID)" and no row marked "now" (the sentence the present
+  tests read); a search with no match: "No item has that in its title". **Script (a gesture,
+  nothing else):** the Find field (`data-tree-search`, `hidden` until the script runs) filters
+  case-insensitively by the title, a row stays when it or a row below it matches and the
+  branches with a match open; `data-tree-count` reads "n of N"; `data-tree-chosen` is rewritten
+  with the path of the ticked radio (each ancestor cut at 28 characters, the last segment
+  whole); the chosen row is scrolled into view when the panel opens; Esc in the field clears it
+  and does nothing else. [Cancel] restores only what the pop-over changed: the checked radio,
+  the Find text and the folds; Esc and a click outside only close. **Without a script:** the
+  native triangles, radios and Move work, and the wider view's `?q=` searches. **A stale save
+  (409)** draws the item page again with the Parent pop-over open, `data-unsaved`, the chosen
+  radio ticked with its path open, the plain sentence and the current version beside it, as now;
+  **422** (a made-up post that names a descendant, or a parent that is gone) keeps the pop-over
+  open with the sentence and the choice ticked while its row is offered; nothing is written in
+  either. The fallback page of a move of an item that is gone draws the same tree.
+* **The stage page (D47).** `GET /items/{id}/workflow` is a page in the main column: the heading
+  "Stages of TITLE" with "Back to item", the line "Started from workflow NAME. These stages
+  belong to this todo; the workflow is not changed." (`data-origin`; for no workflow, "These
+  stages belong to this todo."), then the editor of D42: the graph (`data-dag`, with each node's
+  status as the item page's graph draws it, read-only) beside the cards of the stages (name,
+  needs options, up, down, remove, "Add stage"), the list "What saving does" (`data-effects`,
+  rewritten by the preview), the box `drop` where a stage with a status other than
+  `not_started` or with a note goes ("Drop STAGE, which has a note"; native `required` while it
+  is shown), [Save stages] and [Cancel] (a link to the item). The form is one `form[data-draft]`
+  with the item's `hash`, one `was` per stage id that was drawn, and the field names of the
+  workflow editor that `js/dag.js` binds (`stage_key`, `stage_name`, `need`, `needs_present`,
+  `add_stage`, `remove_need`, `action`); it has no description field. **States:** a todo with one
+  stage: the stage's "✕" is disabled and the server answers `LastStage` as 422 "a todo keeps at
+  least one stage"; a note: 404 with the sentence "only a todo has stages"; stale (409): the
+  page again with the typed draft, the current status of every kept stage, the current hash
+  beside it, `data-unsaved`, a stage that exists in the item and not in `was` put back as a card
+  marked "added elsewhere" and a stage in `was` that is gone left out and named in the
+  sentence; refused (422): the op's sentence in plain words with the draft kept; no script: the
+  workflow editor's no-script form (each action posts the form and the server draws it again),
+  Save the last button. **Reached from** the item page's Stages section (a "Stages" header line
+  with the origin and the button "Edit stages"), the editor page's details column (a row "Stages
+  — N stages" with the link "Edit stages", for a todo that exists) and the new-item page (a second
+  submit button "Create and edit stages" posting `then=stages`, for a todo; the workflow select
+  stays, because a todo always starts from a ready-made list, D6). The item page's per-stage
+  forms (`stages::stage_controls`) stay as they are.
+* **Repositories (D48, D49).** The item page's Resources section gets the third button "Add
+  repository" beside "Add link" and "Attach file": a pop-over with its own form (`POST
+  /items/{id}/repositories`): Address (required, `name=git`), Title, "Branch, tag or commit"
+  (`git_ref`), "Folder in the repository" (`git_path`) and, under a "More" disclosure, "Web
+  address" (`git_web`). A repository card (`data-repo`) shows: the label "Repository", the title
+  (else the last part of the address without `.git`, else the host), the host, the address, the
+  parts ("branch main · folder docs/"), the clone command in a `code[data-clone]`
+  (`Repository::clone_command()`; selectable without a script), the note, and the buttons
+  Copy (`data-copy`: a script gesture that copies the text of the `data-clone` of the same card
+  and says so in the toast; without the script the button is absent), **Open** (a link to
+  `open_url()`, `rel="noopener noreferrer"`, only when there is one), Edit and Delete (pop-overs
+  with their own forms, Edit with the four fields, as for a link). There is no "Archive" and
+  no download. A card whose address fails the check (a hand edit) is drawn as text with the
+  sentence "this address is not valid" and no Open. The Items peek and the item page's tracker
+  line list a repository as "repo, NAME, HOST/PATH" and link nothing.
 
 ### 10.3 Layout and mobile rules
 
