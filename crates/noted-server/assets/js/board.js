@@ -25,6 +25,20 @@
   }
   // drop-anchor:end
 
+  // refusal:begin
+  // What the toast says after the answer to a post: the script's own words as a string, or
+  // undefined when the toast that the page drew (if it drew one) is what to show. The first
+  // argument is what came back: the status, whether it was a 200 (`ok`), whether the page carried
+  // a board and whether its toast has words; `text` is the page's text, which a 503 explains
+  // with. A 409 with a `conflict` is the one answer that the script words itself: the page's
+  // toast tells a user without a script to reload, but the board has been replaced already.
+  function refusal({status, ok, board, note}, {failure, conflict}, text) {
+    if (status === 409 && conflict && board) return `${failure} — ${conflict}`;
+    if (note || ok) return undefined;
+    return status === 503 ? `${failure} — ${text}` : failure;
+  }
+  // refusal:end
+
   function findCard(id) {
     return main.querySelector(`[data-card="${CSS.escape(id)}"]`);
   }
@@ -97,6 +111,30 @@
     }
   }
   main.addEventListener('noted:refreshed', reconcileReceipt);
+
+  // The board is its own scroller, and a live refresh replaces it with an element that starts at
+  // 0 (and is no longer the `:target` of the receipt's `#card-ID`). `scroll` does not bubble, so a
+  // capture on `main` remembers where the board was last seen, since the refresh reports after
+  // the old element is gone.
+  let scrolled;
+  main.addEventListener('scroll', ({target}) => {
+    if (target.matches?.('[data-board]')) scrolled = {left: target.scrollLeft, top: target.scrollTop};
+  }, {capture: true, passive: true});
+  // The address of a receipt ends at the card and the browser scrolls there while the page loads.
+  // The first refresh after that load shows the card again, unless the user has done anything
+  // before it: a later refresh never pulls them back.
+  let receiptCard = box?.childNodes.length ? new URL(location.href).searchParams.get('moved') : null;
+  for (const type of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
+    document.addEventListener(type, () => { receiptCard = null; }, {capture: true, passive: true, once: true});
+  }
+  main.addEventListener('noted:refreshed', () => {
+    const board = main.querySelector('[data-board]');
+    if (board && scrolled) { board.scrollLeft = scrolled.left; board.scrollTop = scrolled.top; }
+    const id = receiptInAddress() ? receiptCard : null;
+    receiptCard = null;
+    // After the refresh of core.js, which puts back the scroll of `main` when it has finished.
+    if (id) queueMicrotask(() => findCard(id)?.scrollIntoView({block: 'nearest', inline: 'nearest'}));
+  });
   main.addEventListener('toggle', ({target}) => {
     let section = target;
     if (!section.matches('[data-closed]')) {
@@ -212,7 +250,7 @@
     body.set('hash', card.dataset.hash);
     body.set('slot', above && !closed ? 'after' : 'top');
     if (above && !closed) body.set('anchor', above.dataset.card);
-    void send(form.action, body, {card, failure: 'The card was not moved'});
+    void send(form.action, body, {card, failure: 'The card was not moved', conflict: 'it changed elsewhere'});
   });
 
   // A choice in a filter picker applies at once, as the select that it replaced did. The picker's
@@ -272,6 +310,7 @@
       else if (owner?.matches('[data-column-menu]')) selector = `[data-column-menu="${CSS.escape(owner.dataset.columnMenu)}"]`;
       if (owner) fresh.querySelector(`${selector} [data-protect-open]`)?.replaceWith(control);
     }
+    scrolled = {left: current.scrollLeft, top: current.scrollTop};
     current.replaceWith(fresh);
     main.dispatchEvent(new Event('noted:refreshed'));
     if (!hadFocus) return;
@@ -282,8 +321,9 @@
 
   // One POST that the server answers with the board it now draws: the redirect after a move
   // (with its toast) or the page of a refusal (with its message). The script takes the toast and
-  // the board from that page, so it never writes the words or the Undo form itself.
-  async function send(action, body, {card, failure}) {
+  // the board from that page, so it never writes the words or the Undo form itself, except as
+  // `refusal` says.
+  async function send(action, body, {card, failure, conflict}) {
     const current = main.querySelector('[data-board]');
     busy = true;
     card?.setAttribute('aria-busy', 'true');
@@ -292,8 +332,10 @@
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       const note = page.querySelector('[data-move-message] [data-toast]');
       const fresh = page.querySelector('[data-board]');
-      if (note?.childNodes.length) show(note);
-      else if (!response.ok) say(response.status === 503 ? `${failure} — ${page.body.textContent.trim()}` : failure);
+      const words = refusal({status: response.status, ok: response.ok, board: !!fresh, note: !!note?.childNodes.length},
+        {failure, conflict}, page.body.textContent.trim());
+      if (words !== undefined) say(words);
+      else if (note?.childNodes.length) show(note);
       if (response.ok && response.redirected && note?.childNodes.length) setAddress(response.url);
       if (fresh) swap(current, fresh);
       else void window.noted.refresh();
