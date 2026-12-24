@@ -1226,7 +1226,9 @@ pub fn set_cancelled(
     })
 }
 
-/// Adds a resource to an item and returns its new id.
+/// Adds a resource to an item and returns its new id. The address is rewritten before it is
+/// validated (M11, `DESIGN.md` §4.2): blanks and line breaks around or inside it go, and what
+/// a browser would percent-encode is stored percent-encoded.
 pub fn add_resource(
     store: &Store,
     id: &ItemId,
@@ -1239,7 +1241,7 @@ pub fn add_resource(
         resource_id = fresh_id(item);
         item.resources.push(Resource {
             id: resource_id.clone(),
-            url: new.url,
+            url: crate::item::address_as_pasted(&new.url),
             file: None,
             title: new.title,
             note: new.note,
@@ -1262,7 +1264,8 @@ pub struct ResourcePatch {
 }
 
 /// Changes a link's address and the title of a resource in one write that checks `expect`.
-/// A new address drops the archived copy (`archive`, `archived_at`; the blob stays). `Ok(None)`:
+/// A new address is rewritten as `add_resource` does, and drops the archived copy (`archive`,
+/// `archived_at`; the blob stays) when it differs from the stored one afterwards. `Ok(None)`:
 /// the patch changes nothing and nothing is written.
 pub fn edit_resource(
     store: &Store,
@@ -1320,10 +1323,10 @@ fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Res
         r.title = title;
         changed = true;
     }
-    if let Some(url) = &patch.url
-        && r.url != *url
+    if let Some(url) = patch.url.as_deref().map(crate::item::address_as_pasted)
+        && r.url != url
     {
-        r.url = url.clone();
+        r.url = url;
         r.archive = None;
         r.archived_at = None;
         changed = true;

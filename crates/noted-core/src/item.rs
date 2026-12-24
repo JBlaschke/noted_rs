@@ -805,15 +805,60 @@ fn check_id<'a>(out: &mut Vec<Problem>, path: &str, id: &'a str, seen: &mut Hash
     }
 }
 
+// The spelling that `is_http_url` accepts for an address as a person pastes it (M11).
+//
+// Tabs and line breaks go (a wrapped paste), then the blanks around it. After the authority
+// of an `http` or `https` address, every character that `is_http_url` refuses (a control
+// character, white space, one of `\ < > " ` { } | ^`) becomes the `%XX` of its UTF-8 bytes,
+// and a `%` that starts no escape becomes `%25`. Nothing else changes: the scheme and the
+// authority are left for the validator, escapes are not decoded or re-cased, and an address
+// that `is_http_url` accepts comes back byte for byte.
+pub(crate) fn address_as_pasted(raw: &str) -> String {
+    let joined: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let address = joined.trim_matches(|c: char| c.is_whitespace() || c.is_ascii_control());
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return address.to_owned();
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return address.to_owned();
+    }
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let mut out = String::with_capacity(address.len() + 16);
+    out.push_str(scheme);
+    out.push_str("://");
+    out.push_str(authority);
+    let bytes = tail.as_bytes();
+    for (i, c) in tail.char_indices() {
+        if c == '%' {
+            let escape = bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+            out.push_str(if escape { "%" } else { "%25" });
+        } else if refused_in_address(c) {
+            let mut utf8 = [0; 4];
+            for byte in c.encode_utf8(&mut utf8).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn refused_in_address(c: char) -> bool {
+    c.is_control() || c.is_whitespace() || "\\<>\"`{}|^".contains(c)
+}
+
 // Validate the stored spelling, without resolving a host or repairing a malformed URL.
 fn is_http_url(s: &str) -> bool {
     let Some((scheme, rest)) = s.split_once("://") else {
         return false;
     };
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || rest
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || "\\<>\"`{}|^".contains(c))
+        || rest.chars().any(refused_in_address)
     {
         return false;
     }
@@ -1041,6 +1086,157 @@ more = {"odd.key" = []}
             "https://x/%xx",
         ] {
             assert!(!is_http_url(invalid), "{invalid}");
+        }
+    }
+
+    // The rule of `DESIGN.md` §4.2 "An address as it is pasted", row by row.
+    #[test]
+    fn a_pasted_address_is_stored_as_a_browser_would_encode_it() {
+        let rows: &[(&str, &str)] = &[
+            // blanks around it, a wrapped paste
+            ("  https://example.org/a  ", "https://example.org/a"),
+            ("\thttps://example.org/a\r\n", "https://example.org/a"),
+            (
+                "https://example.org/a\n/b\tc\r\n?d=e",
+                "https://example.org/a/bc?d=e",
+            ),
+            ("https://exam\nple.org/x", "https://example.org/x"),
+            ("\u{a0}https://example.org/\u{2003}", "https://example.org/"),
+            // a space or another refused character inside
+            ("https://example.org/a b", "https://example.org/a%20b"),
+            (
+                "https://example.org/?q=a b&r=c d#e f",
+                "https://example.org/?q=a%20b&r=c%20d#e%20f",
+            ),
+            (
+                "https://example.org/a\u{a0}b",
+                "https://example.org/a%C2%A0b",
+            ),
+            (
+                "https://example.org/\u{7}\u{7f}x",
+                "https://example.org/%07%7Fx",
+            ),
+            (
+                "https://example.org/\u{2028}x",
+                "https://example.org/%E2%80%A8x",
+            ),
+            // the nine characters, in the path, the query and the fragment
+            (
+                "https://example.org/\"<>`{}|^\\",
+                "https://example.org/%22%3C%3E%60%7B%7D%7C%5E%5C",
+            ),
+            (
+                "https://example.org/?q=\"<>`{}|^\\",
+                "https://example.org/?q=%22%3C%3E%60%7B%7D%7C%5E%5C",
+            ),
+            (
+                "https://example.org/#\"<>`{}|^\\",
+                "https://example.org/#%22%3C%3E%60%7B%7D%7C%5E%5C",
+            ),
+            (
+                "https://example.org?c={\"a\":{\"b\":true}}",
+                "https://example.org?c=%7B%22a%22:%7B%22b%22:true%7D%7D",
+            ),
+            // a % that starts no escape is a literal percent sign
+            ("https://example.org/50%", "https://example.org/50%25"),
+            ("https://example.org/%zz", "https://example.org/%25zz"),
+            ("https://example.org/%4", "https://example.org/%254"),
+            ("https://example.org/%4{", "https://example.org/%254%7B"),
+            ("https://example.org/% 41", "https://example.org/%25%2041"),
+            // escapes are neither decoded nor re-cased, nothing else is cleaned
+            (
+                "https://example.org/%7b%7D%41",
+                "https://example.org/%7b%7D%41",
+            ),
+            (
+                "https://example.org/p?utm_source=x&b=1&a=2",
+                "https://example.org/p?utm_source=x&b=1&a=2",
+            ),
+            (
+                "https://example.org/a'b(c)*;,~!$",
+                "https://example.org/a'b(c)*;,~!$",
+            ),
+            // scheme and authority are left to the validator
+            ("HTTPS://Example.ORG:8080/A", "HTTPS://Example.ORG:8080/A"),
+            ("https://exa mple.org/a b", "https://exa mple.org/a%20b"),
+            ("https://exa{mple.org/a b", "https://exa{mple.org/a%20b"),
+            ("https://user:pw@host/a b", "https://user:pw@host/a%20b"),
+            ("https://host\\a b", "https://host\\a b"),
+            ("ftp://example.org/a b", "ftp://example.org/a b"),
+            ("javascript:alert(\"x y\")", "javascript:alert(\"x y\")"),
+            ("example.org/a b", "example.org/a b"),
+            ("", ""),
+            ("   ", ""),
+        ];
+        for (input, stored) in rows {
+            let got = address_as_pasted(input);
+            assert_eq!(got, *stored, "{input:?}");
+            assert_eq!(address_as_pasted(&got), got, "idempotent: {input:?}");
+        }
+        for accepted in [
+            "https://example.org/a%20b",
+            "https://example.org?c=%7B%22a%22:%7B%22b%22:true%7D%7D",
+            "https://example.org/50%25",
+        ] {
+            assert!(is_http_url(accepted), "{accepted}");
+        }
+        for refused in [
+            "https://exa mple.org/a%20b",
+            "https://exa{mple.org/a%20b",
+            "https://host\\a b",
+            "ftp://example.org/a%20b",
+            "example.org/a%20b",
+            "",
+        ] {
+            assert!(!is_http_url(&address_as_pasted(refused)), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_valid_is_stored_byte_for_byte() {
+        for valid in [
+            "http://localhost",
+            "HTTPS://example.org:44/a%20b?q=α#section",
+            "http://[::1]:8080/",
+            "https://example.org/a%2fb%2Fc?x=%7B%22y%22%7D&z=1#%E2%82%AC",
+            "https://user:pw@example.org/p'q(r)*;,~!$&=+:@?/#/?",
+            "https://example.org/\u{feff}ü/日本語?q=ü",
+        ] {
+            assert!(is_http_url(valid), "{valid}");
+            assert_eq!(address_as_pasted(valid), valid);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_rewritten_address_is_stable_and_accepted_when_its_head_is(
+            host in "[a-z0-9.-]{1,12}",
+            tail in prop::collection::vec(
+                prop::sample::select(vec![
+                    "a", "Z", "0", "%", "%4", "%41", "%7b", " ", "\t", "\n", "\r\n", "\"", "<", ">", "`",
+                    "{", "}", "|", "^", "\\", "/", "?", "#", "&", "=", ":", "α", "日", "\u{a0}", "\u{7}",
+                    "\u{2028}", "'", "~", "@",
+                ]),
+                0..40,
+            ),
+            blanks in "[ \t\n]{0,3}",
+        ) {
+            let raw = format!("{blanks}https://{host}/{}{blanks}", tail.concat());
+            let stored = address_as_pasted(&raw);
+            prop_assert_eq!(address_as_pasted(&stored), stored.clone());
+            prop_assert!(is_http_url(&stored), "{:?} -> {:?}", raw, stored);
+            if is_http_url(&raw) {
+                prop_assert_eq!(&stored, &raw);
+            }
+        }
+
+        #[test]
+        fn any_text_is_stable_and_what_is_accepted_is_untouched(raw in "\\PC{0,60}|[ -~\t\n\r]{0,60}") {
+            let stored = address_as_pasted(&raw);
+            prop_assert_eq!(address_as_pasted(&stored), stored.clone());
+            if is_http_url(&raw) {
+                prop_assert_eq!(&stored, &raw);
+            }
         }
     }
 
