@@ -2962,11 +2962,19 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
      last two are `graph::check_change`'s refusals (§5.2) made by row before any id exists, and
      they keep its rule that stored damage is not a refusal (§4.3 "The lock"): a kept stage that
      already needs itself, or already has more needs than the limit, is not refused for that
-     unless the draft adds to them (a draft that has more distinct needs than the stage had);
+     unless the draft adds to them (a draft that has more distinct needs than the stage had).
+     A need in a draft must be the `key` of a row of the same draft: a stored need that names no
+     stage of the item is not echoed into a draft, because it is refused as an unknown key
+     (`Invalid`, key `todo.stages[n].needs` with `n` the row that holds it), so a page builds
+     each row's needs only from the rows it draws;
   6. a name is trimmed and checked by `Item::validate` in the shared write path, which refuses
      it when it is empty, has a line break or is over `MAX_STAGE_NAME_CHARS` (key
      `todo.stages[n].name`; `edit_stages` has no check of its own either);
-  7. a cycle: `OpError::StageCycle`, from `check_stages` below.
+  7. a cycle: `OpError::StageCycle { stages: Vec<String> }`, from `check_stages` below. `stages`
+     holds the trimmed names of the stages along the cycle, in order, with the first name again
+     at the end (its message is `stage cycle: A -> B -> A`). It has **no key and no row**, and
+     names may repeat (two stages may both be named "Review"), so a front end shows the sentence
+     and marks no row for it.
 
   The result then goes through `check_stages` and so `graph::check_change(Some(old), new)`
   (§5.2), as `edit_stages` does. The draft checks of row 5 make the same refusals first and by
@@ -2988,9 +2996,19 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
   **`Ok(None)`** is returned when the draft, in that normal form (names trimmed, needs sorted
   and without repeats, removed ids dropped), equals the stored list in the same normal form;
   nothing is written then, also when the stored bytes are not in normal form (hand-edited
-  needs out of order or given twice, a padded name). Any other draft writes the whole list in
-  normal form, which drops a stored need that names no stage and trims a stored name, as every
-  write does (§4.3 allows it). With `Expect::Any`, a draft that became equal to the stored list
+  needs out of order or given twice, a padded name). Any other draft writes the whole list, and
+  then `replace_stages` does two things that `edit_stages` and the other writes do not (they
+  keep both; §4.3 allows removing a need): for **every stage it keeps, whether or not the draft
+  changed that stage**, it writes the draft's trimmed name, which trims a padded stored name, and
+  the draft's needs, which drops a stored need that names no stage of the item (a draft holds
+  only needs that name its rows). The two differ in what counts as a change. Dropping such a need
+  **is** a change of that stage's needs, because "changed" is decided on the stored needs with
+  only the removed stages taken out: that stage's `updated` is set to the time of the write.
+  Trimming a name is **not** a change: `updated` stays, and a padded name alone leaves a draft
+  that is equal in all else `Ok(None)`, the name staying padded on disk until a write of the list
+  trims it. So a todo that has a stored need naming no stage never gets `Ok(None)` from a draft
+  that does not hold that need, as a page draws it: the first save from the stage page writes the
+  item once, and the next is `Ok(None)`. With `Expect::Any`, a draft that became equal to the stored list
   between the op's two reads of the item is written as a save that changes nothing in meaning;
   every front end passes the hash it showed, so none sees this.
   **Events** are those of every stage op, because `replace_stages` goes through `change()` as
