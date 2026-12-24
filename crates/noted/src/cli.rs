@@ -309,6 +309,9 @@ pub struct AddArgs {
     /// of the store]
     #[arg(long, value_name = "SLUG")]
     pub workflow: Option<String>,
+    /// Make a todo with no workflow and the one stage "Done"; implies --todo
+    #[arg(long, conflicts_with = "workflow")]
+    pub own_stages: bool,
     /// A label; may be repeated
     #[arg(long = "label", visible_alias = "tag", value_name = "LABEL", value_parser = label_name)]
     pub tags: Vec<String>,
@@ -456,6 +459,63 @@ pub enum TodoCommand {
         item: String,
         stage: String,
         text: Option<String>,
+    },
+    /// Change the stages of a todo
+    Stage {
+        /// What to do.
+        #[command(subcommand)]
+        command: TodoStageCommand,
+    },
+}
+
+/// The subcommands of `noted todo stage`; each is one edit of the todo's own stage list.
+#[derive(Debug, Subcommand)]
+pub enum TodoStageCommand {
+    /// Add a stage
+    Add {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The name of the new stage
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Put it after this stage: its id, its 1-based number or a unique prefix of its name
+        /// [default: at the end]
+        #[arg(long, value_name = "STAGE")]
+        after: Option<String>,
+    },
+    /// Rename a stage
+    Rename {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The stage: its id, its 1-based number or a unique prefix of its name
+        #[arg(value_name = "STAGE")]
+        stage: String,
+        /// The new name
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Move a stage to another place
+    Mv {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The stage: its id, its 1-based number or a unique prefix of its name
+        #[arg(value_name = "STAGE")]
+        stage: String,
+        /// The 1-based place it takes
+        #[arg(value_name = "TO")]
+        to: usize,
+    },
+    /// Remove a stage; the last stage of a todo stays
+    Rm {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The stage: its id, its 1-based number or a unique prefix of its name
+        #[arg(value_name = "STAGE")]
+        stage: String,
     },
 }
 
@@ -841,6 +901,10 @@ mod tests {
             "noted todo reopen",
             "noted todo needs",
             "noted todo note",
+            "noted todo stage add",
+            "noted todo stage rename",
+            "noted todo stage mv",
+            "noted todo stage rm",
             "noted label ls",
             "noted label add",
             "noted label remove",
@@ -916,6 +980,13 @@ mod tests {
             "noted board mv REF --unsorted --before OTHER",
             "noted todo needs REF STAGE a b",
             "noted todo note REF STAGE text",
+            "noted todo stage add REF Review --after 2",
+            "noted todo stage add REF Review",
+            "noted todo stage rename REF 2 Review",
+            "noted todo stage mv REF Review 1",
+            "noted todo stage rm REF Review",
+            "noted add --own-stages Title",
+            "noted add --own-stages --parent 01JABC --tag a Title",
             "noted workflow stages paper --json",
             "noted workflow stage paper add Draft --after Review",
             "noted workflow stage paper describe Review text",
@@ -982,6 +1053,13 @@ mod tests {
             "noted todo ls --view someday",
             "noted todo ls --label BAD",
             "noted add --label BAD Title",
+            "noted add --own-stages --workflow paper Title",
+            "noted todo stage",
+            "noted todo stage add REF",
+            "noted todo stage rename REF 2",
+            "noted todo stage mv REF 1",
+            "noted todo stage mv REF 1 second",
+            "noted todo stage rm REF",
             "noted label add REF",
             "noted board mv REF",
             "noted board mv REF work --unsorted",

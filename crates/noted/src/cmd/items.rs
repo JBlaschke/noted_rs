@@ -63,7 +63,7 @@ pub fn add(ctx: &Context, args: &cli::AddArgs) -> anyhow::Result<()> {
         .map(|r| resolve(&index, r))
         .transpose()?;
     let new = NewItem {
-        kind: if args.todo || args.workflow.is_some() {
+        kind: if args.todo || args.workflow.is_some() || args.own_stages {
             Kind::Todo
         } else {
             Kind::Note
@@ -72,6 +72,7 @@ pub fn add(ctx: &Context, args: &cli::AddArgs) -> anyhow::Result<()> {
         place: Placement::Last(parent),
         tags: args.tags.clone(),
         workflow: args.workflow.clone(),
+        own_stages: args.own_stages,
         ..Default::default()
     };
     println!(

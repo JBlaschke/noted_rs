@@ -16,7 +16,7 @@ pub use board::{board_init, move_card, set_columns};
 pub use files::{StoredFile, attach_file, clean_file_name, import_file, media_type_for, seal_file};
 pub use labels::{define_label, delete_label, rename_label, set_labels};
 pub use schema::{load_config, raise_schema};
-pub use stages::{edit_stages, set_resource_note};
+pub use stages::{StageDraft, edit_stages, replace_stages, set_resource_note};
 pub use workflow::edit_workflow;
 
 use crate::position::PosKey;
@@ -70,6 +70,10 @@ pub struct NewItem {
     /// For a todo: the slug of the workflow whose stages are copied; `None` = the store's
     /// `todo.default_workflow`. Ignored for a note.
     pub workflow: Option<String>,
+    /// For a todo: start with no workflow and the one stage "Done" (D47, Q42): the todo has no
+    /// `workflow` key, and neither `todo.default_workflow` nor a workflow file is read. Refused
+    /// together with `workflow: Some(_)`. Ignored for a note.
+    pub own_stages: bool,
     /// For a todo: the due date. Ignored for a note.
     pub due: Option<jiff::civil::Date>,
 }
@@ -810,11 +814,21 @@ pub fn create_item(
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
+    if new.kind == Kind::Todo && new.own_stages && new.workflow.is_some() {
+        return Err(invalid(
+            "workflow",
+            "a todo with its own stages has no workflow",
+        ));
+    }
     let mut changes = tree_commit(store, actor, |live, observed| {
         let (parent, window) = current_placement(store, live, index, id, new.place)?;
         let position = gap(id, window.left.as_ref(), window.right.as_ref())?;
         let mut docs = tree_dependencies(live, id, parent, true);
-        let todo = if new.kind == Kind::Todo {
+        let todo = if new.kind == Kind::Todo && new.own_stages {
+            let mut t = Todo::new(None, Workflow::simple().instantiate());
+            t.due = new.due;
+            Some(t)
+        } else if new.kind == Kind::Todo {
             let slug = match &new.workflow {
                 Some(slug) => slug.clone(),
                 None => {

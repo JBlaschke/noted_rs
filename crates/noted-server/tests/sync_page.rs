@@ -162,6 +162,7 @@ fn note(store: &Store, title: &str) -> ItemId {
             body: String::new(),
             workflow: None,
             due: None,
+            ..Default::default()
         },
         "fixture",
     )

@@ -14,6 +14,10 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[];
 const IMPLEMENTED: &[&[&str]] = &[
     &["todo", "needs", "a", "1"],
     &["todo", "note", "a", "1"],
+    &["todo", "stage", "add", "a", "A"],
+    &["todo", "stage", "rename", "a", "1", "A"],
+    &["todo", "stage", "mv", "a", "1", "2"],
+    &["todo", "stage", "rm", "a", "1"],
     &["workflow", "stages", "paper"],
     &["workflow", "stage", "paper", "add", "A"],
     &["workflow", "stage", "paper", "rename", "1", "A"],
