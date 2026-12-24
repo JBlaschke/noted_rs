@@ -537,7 +537,6 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
             Some(parse_due(&form.due)?)
         },
         own_stages: form.workflow.as_deref() == Some(OWN_STAGES),
-        ..Default::default()
     })
 }
 /// Create an item and redirect to its page.
