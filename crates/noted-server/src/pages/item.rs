@@ -1434,6 +1434,9 @@ fn save_move(
     let (item, hash) = load(s, id)?;
     let issue =
         match expected(&form.hash, hash).and_then(|h| Ok((h, placement(index, &item, form)?))) {
+            // "Move" to the parent the item has (the version was checked above): nothing to
+            // write, and `Placement::Last` would send it to the end of its siblings.
+            Ok((_, Placement::Last(wanted))) if wanted == item.parent => return Ok(redirect(id)),
             Ok((hash, place)) => {
                 match ops::move_item(s, index, &id, place, Expect::Hash(hash), &user.actor) {
                     Ok(_) => return Ok(redirect(id)),

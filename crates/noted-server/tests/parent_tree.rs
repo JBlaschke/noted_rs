@@ -753,6 +753,88 @@ async fn a_move_to_a_parent_or_to_the_top_level_is_the_existing_post() {
     assert_eq!(parent_of(&b, T4), None);
 }
 
+/// The ids under `parent` in the order the index draws them.
+fn order_under(b: &Browser, parent: Option<&str>) -> Vec<String> {
+    let index = noted_core::Index::build(&b.store).unwrap();
+    let mut siblings: Vec<_> = index
+        .entries()
+        .into_iter()
+        .filter(|e| e.parent.map(|p| p.to_string()).as_deref() == parent)
+        .map(|e| (e.position.clone(), e.id.to_string()))
+        .collect();
+    siblings.sort();
+    siblings.into_iter().map(|(_, id)| id).collect()
+}
+
+#[tokio::test]
+async fn a_move_to_the_place_the_item_already_has_writes_nothing_and_keeps_the_order() {
+    let b = Browser::new("store-v12", false).await;
+    let under_n1 = order_under(&b, Some(N1));
+    let roots = order_under(&b, None);
+    assert_eq!(under_n1, [T1, T2, T3]);
+    assert!(roots.len() > 3);
+    for (item, parent, siblings) in [(T1, N1, &under_n1), (T4, "", &roots)] {
+        let owner = (!parent.is_empty()).then_some(parent);
+        // The Move pop-over of the item page and the wider view post the same form.
+        for page in [format!("/items/{item}"), format!("/items/{item}/move")] {
+            let mut form = move_form(&b.get(&page).await);
+            form.set("parent", parent);
+            let before = state_of(&b);
+            let response = b.submit(&form, 303).await;
+            assert_eq!(
+                response.headers()["location"],
+                format!("/items/{item}").as_str(),
+                "{page}"
+            );
+            assert_eq!(state_of(&b), before, "{page}: nothing is written");
+            assert_eq!(&order_under(&b, owner), siblings, "{page}: the order stays");
+        }
+    }
+    // The item page afterwards still says where the item is.
+    let page = b.get(&format!("/items/{T1}")).await;
+    assert_eq!(values(&page, TICKED), [N1]);
+    // A stale form is still refused first: the hash is read before the parent is compared.
+    let mut form = move_form(&b.get(&format!("/items/{T1}")).await);
+    let mut edit = Form::read(
+        &b.get(&format!("/items/{T1}/edit")).await,
+        ".item-editor button",
+    );
+    edit.set("title", "Onboard new user: Lovelace, again");
+    b.submit(&edit, 303).await;
+    form.set("parent", N1);
+    let before = state_of(&b);
+    b.submit(&form, 409).await;
+    assert_eq!(state_of(&b), before);
+}
+
+#[tokio::test]
+async fn the_editor_and_the_new_item_page_keep_the_place_of_an_unchanged_parent() {
+    let b = Browser::new("store-v12", false).await;
+    let under_n1 = order_under(&b, Some(N1));
+    // The editor with the parent as it was shown: the item keeps its place among its siblings.
+    for item in [T1, T2] {
+        let mut edit = Form::read(
+            &b.get(&format!("/items/{item}/edit")).await,
+            ".item-editor button",
+        );
+        assert_eq!(edit.values["parent"], N1);
+        edit.set("title", &format!("Renamed {item}"));
+        b.submit(&edit, 303).await;
+        assert_eq!(order_under(&b, Some(N1)), under_n1, "{item}");
+    }
+    // The new-item page has no stored place to keep: the item is last under the parent it names.
+    let page = b.get(&format!("/items/new?parent={N1}")).await;
+    let mut form = Form::read(&page, ".item-editor button");
+    form.set("title", "A fourth child");
+    let created = b.submit(&form, 303).await;
+    let location = created.headers()["location"].to_str().unwrap().to_owned();
+    let created = location.trim_start_matches("/items/");
+    let after = order_under(&b, Some(N1));
+    assert_eq!(after.len(), 4);
+    assert_eq!(&after[..3], &under_n1[..]);
+    assert_eq!(after[3], created);
+}
+
 #[tokio::test]
 async fn a_post_to_a_descendant_is_422_with_the_panel_open_and_nothing_is_written() {
     let b = Browser::new("store-v12", false).await;

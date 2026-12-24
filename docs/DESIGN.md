@@ -7167,6 +7167,15 @@ the wireframes).**
   **422** (a made-up post that names a descendant, or a parent that is gone) keeps the pop-over
   open with the sentence and the choice ticked while its row is offered; nothing is written in
   either. The fallback page of a move of an item that is gone draws the same tree.
+  **A Move to the parent the item already has** (the pop-over and the wider view post
+  `action=to` with the parent unchanged) writes nothing and returns to the item page as after a
+  move: the handler checks the version first (a stale form is a 409 as before), then compares
+  the posted parent with the parent of the item it has read, with no second read; the page has
+  no way to carry a notice, so there is none. Without this check `Placement::Last` would have
+  rewritten the item and sent it to the end of its siblings. The editor's save with its parent
+  unchanged goes through `update_item` and never changes the item's place among its siblings;
+  the new-item page has no stored place and creates the item last under the parent it names,
+  as every create does.
 * **The stage page (D47).** `GET /items/{id}/workflow` is a page in the main column: the heading
   "Stages of TITLE" with "Back to item", the line "Started from workflow NAME. These stages
   belong to this todo; the workflow is not changed." (`data-origin`; for a todo with no
