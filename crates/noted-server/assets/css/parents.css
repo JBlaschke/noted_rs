@@ -103,15 +103,18 @@
   .editor-details .side-row:has(> .side-edit > .pop[open]) > .side-value { min-height: var(--control-h);
     padding-inline-end: 6rem; overflow-wrap: anywhere; }
   /* Below 1280 px the open Parent panel is a pop-over panel in the flow of the side column, so it is at most
-     60 % of the window high (§10.3). Everything around the list keeps its size and the list gives way (its own
-     max-height stays), so that the list scrolls inside the panel and [Move] and [Cancel] stay in view; the
-     panel scrolls itself only where the window is too low for even a short list. From 1280 px the rules of
-     that block put these back. */
+     60 % of the window high (§10.3). Its form is a flex column and the tree's two wrappers are `contents`, so
+     the Find field, the lines, the list, "Wider view" and the buttons are all rows of that one column: only
+     the list gives way (its own max-height stays) and nothing can paint over another row. Where the window is
+     too low even for the list's least height the panel scrolls itself. The small padding, taken back by the
+     margin, keeps the focus rings of the first and last rows from being cut by the panel's scroll box. From
+     1280 px the rules of that block put all of this back. */
   [data-side] .pop[open] > .pop-panel:has(.ptree) { display: flex; flex-direction: column; max-height: 60vh;
-    max-height: 60dvh; overflow: auto; }
-  [data-side] .pop-panel:has(.ptree) :is(.ptree-form, .ptree, .ptree-body) { display: flex; flex-direction: column;
-    min-height: 0; }
-  [data-side] .pop-panel:has(.ptree) .ptree-list { min-height: 6rem; }
+    max-height: 60dvh; overflow: auto; margin: calc(var(--s2) - 5px) -5px -5px; padding: 5px; }
+  [data-side] .pop-panel:has(.ptree) .ptree-form { display: flex; flex-direction: column; flex-wrap: nowrap;
+    align-items: stretch; flex: 0 1 auto; min-height: 0; }
+  [data-side] .pop-panel:has(.ptree) :is(.ptree, .ptree-body) { display: contents; }
+  [data-side] .pop-panel:has(.ptree) .ptree-list { flex: 0 1 auto; min-height: 6rem; }
   /* The wider view is two columns: the tree on the left, the panel on the right, which stays in view
      while the tree scrolls. */
   .ptree-form { max-width: none; }
@@ -124,8 +127,11 @@
 }
 @media (min-width: 1280px) {
   .ptree-list { max-height: min(22rem, 40vh); }
-  [data-side] .pop[open] > .pop-panel:has(.ptree) { display: block; max-height: none; overflow: visible; }
-  [data-side] .pop-panel:has(.ptree) :is(.ptree-form, .ptree, .ptree-body) { display: grid; min-height: auto; }
+  [data-side] .pop[open] > .pop-panel:has(.ptree) { display: block; flex-direction: row; max-height: none;
+    overflow: visible; margin: var(--s2) 0 0; padding: 0; }
+  [data-side] .pop-panel:has(.ptree) :is(.ptree-form, .ptree, .ptree-body) { display: grid; }
+  [data-side] .pop-panel:has(.ptree) .ptree-form { flex: 0 1 auto; flex-direction: row; flex-wrap: wrap;
+    align-items: start; min-height: auto; }
   [data-side] .pop-panel:has(.ptree) .ptree-list { min-height: auto; }
   /* The item page's open Move panel is wider than the side column and lies over the main column: it is
      fixed to the page, under the pencil that opened it and at the right edge of the column, so that
