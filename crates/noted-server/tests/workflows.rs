@@ -2022,7 +2022,7 @@ async function load({glue = false, room = 600, tall = 0, wide = true, count = ST
   doc.body.append(h('main', {}, form));
 
   const posts = [];
-  hooks.parse = html => { const draft = JSON.parse(html); return [picture(draft), ...list()]; };
+  hooks.parse = html => { const draft = JSON.parse(html); return draft.errors ? [h('p', {role: 'alert'}, draft.errors[0])] : [picture(draft), ...list()]; };
   const timers = [];
   let ids = 0;
   const win = {listeners: {}, addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }, NotedEditor: null};
@@ -2038,6 +2038,7 @@ async function load({glue = false, room = 600, tall = 0, wide = true, count = ST
     posts.push({url, body});
     if (mode === 'reject') throw Error('offline');
     if (mode === '500') return {status: 500, text: async () => '<p>broken</p>'};
+    if (mode === '422') return {status: 422, text: async () => JSON.stringify({errors: ['a name is too long']})};
     const keys = body.getAll('stage_key');
     const names = body.getAll('stage_name');
     const nodes = keys.map((key, i) => ({key, name: names[i].trim()})).filter(s => s.name);
@@ -2283,6 +2284,22 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     name.value = '';
     env.fire('input', name);
     check('(stage page) a card with no name is not a stage: its ✕ is not held off', remove('okta').disabled === false, null);
+  }
+  {
+    // A refused preview (422) draws only its errors where the graph and `data-effects` were: the page is still
+    // the stage page, so the only stage's ✕ stays off while the user types on.
+    const env = await load({count: 1, effects: true});
+    const remove = key => env.cardOf(key).querySelector('button[value=remove]');
+    env.setMode('422');
+    const name = env.cardOf('okta').querySelector('[name=stage_name]');
+    name.value = 'Request Okta, and a name that is too long';
+    env.fire('input', name);
+    await env.flush();
+    check('(stage page) a 422 answer replaced the graph region and its list', env.posts.length >= 1 && !env.drawing.querySelector('[data-effects]') && !!env.drawing.querySelector('[role=alert]'), env.posts.length);
+    name.value = 'Request Okta, shorter';
+    env.fire('input', name);
+    check('(stage page) after a 422 answer typing still leaves the only stage\'s ✕ disabled', remove('okta').disabled === true, null);
+    env.setMode('ok');
   }
   {
     const env = await load({count: 2, effects: true});
