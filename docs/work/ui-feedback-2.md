@@ -58,3 +58,19 @@ These are readings of the code, to be checked by each package's author; they are
 * **Feature 1 (git repositories).** A resource is a link (`url`, `http` or `https` only) or a file
   (`file`); an address such as `git@host:group/repo.git` is refused today. What a repository
   resource holds and does is a question for the owner.
+
+## The owner's answers to Q30 and Q31 (2026-12-25, verbatim)
+
+> Q30: It's a git-cloneably URI (either HTTP(s), SSH, or GH CLI identifier + possibly a branch -- e.g. `#main`). Please clone it, and keep the reference in case folks want to refer to a different version, etc. So I care about vendoring + easily finding related repos (and resources).
+>
+> Q31: New schema is fine if there is a way to migrate an old one. I have started using noted, so migration is a prerequisite for using a new schema. Yet this is early days, so I don't want to be bogged down with schema hacking (that will carry forward technical debt)
+
+The orchestrator's reading, to be confirmed by the owner:
+
+* **Q30 is not the default.** A repository is cloned, not only referred to; the reference (address
+  and branch) is kept beside the clone. The three spellings are HTTP(S), SSH and the GitHub CLI's
+  `OWNER/REPO`, each with an optional `#BRANCH`. This is the "high" case of `DESIGN.md` §12 Q30:
+  `noted` runs `git`, uses the network and meets credentials, so WP-157a, WP-157b, WP-158 and WP-159
+  as planned are not built (`PLAN.md` M11 "Order") and repositories get a design round of their own.
+* **Q31:** a schema 3 is allowed, under one condition: the owner's present stores are raised in
+  place and lose nothing. No layer that keeps an older build syncing with a raised store is wanted.
