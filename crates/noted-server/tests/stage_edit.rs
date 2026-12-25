@@ -1430,6 +1430,276 @@ async fn at_the_bound_nothing_can_be_added_and_a_form_over_it_keeps_every_typed_
     assert!(!saved.contains(&"Stage 10".to_owned()));
 }
 
+/// The post of a script: the rows of `blank` stay in the form with no name (that is how the
+/// script removes a stored stage) and a row for each name in `added`.
+fn scripted(post: &Post, blank: &[usize], added: &[&str]) -> Post {
+    let mut script = post.clone();
+    for &row in blank {
+        script.set("stage_name", row, "");
+    }
+    for (n, name) in added.iter().enumerate() {
+        script.push("stage_id", "");
+        script.push("stage_key", &format!("new-{}", n + 1));
+        script.push("stage_name", name);
+    }
+    script
+}
+
+async fn big_editor(b: &Browser, id: &str) -> (Document, Post) {
+    let response = b
+        .request("GET", &format!("/items/{id}/workflow"), "", 200)
+        .await;
+    let page = big_document(response).await;
+    let post = Post::read(&page, SAVE, Order::Rendered);
+    (page, post)
+}
+
+// C156-1: a row with no name is a stage that goes, not a stage of the draft. At 200 stages a
+// script that takes one away and puts another in its place posts 201 rows that name 200 stages.
+#[tokio::test]
+async fn at_200_stages_a_script_can_take_one_away_and_put_another_in_its_place() {
+    let b = Browser::new("store-v12", true).await;
+    two_hundred_stages(&b, T5, "s60001");
+    let first = stages(&b, T5);
+    ops::set_stage(
+        &b.store,
+        &item_id(T5),
+        &first[7].id,
+        StageStatus::InProgress,
+        Expect::Any,
+        "fixture-device",
+    )
+    .unwrap();
+    edit(
+        &b,
+        T5,
+        StagesEdit::SetNote {
+            stage: first[8].id.clone(),
+            note: Some("keep this".into()),
+        },
+    );
+    let old = stages(&b, T5);
+    let (_, post) = big_editor(&b, T5).await;
+    let mut script = scripted(&post, &[5], &["Typed new"]);
+    script.set("stage_name", 3, "Typed rename");
+    assert_eq!(script.values("stage_name").len(), 201);
+    let seq = b.store.head_seq();
+    send(&b, &script, 303).await;
+    assert_eq!(written_since(&b, seq), [format!("items/{T5}.md")]);
+
+    let now = stages(&b, T5);
+    assert_eq!(now.len(), 200);
+    assert!(now.iter().all(|s| s.id != old[5].id), "the blanked stage");
+    let last = now.last().unwrap();
+    assert_eq!(last.name, "Typed new");
+    assert_eq!(last.status, StageStatus::NotStarted);
+    assert!(old.iter().all(|s| s.id != last.id));
+    assert_eq!(now[3].id, old[3].id);
+    assert_eq!(now[3].name, "Typed rename");
+    // Every other stage is as it was, in its place, with its status, note and needs.
+    let rest = |list: &[Stage]| -> Vec<_> {
+        list.iter()
+            .enumerate()
+            .filter(|(i, s)| *i != 3 && s.id != old[5].id && s.name != "Typed new")
+            .map(|(_, s)| {
+                (
+                    s.id.clone(),
+                    s.name.clone(),
+                    s.status,
+                    s.note.clone(),
+                    s.needs.clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(rest(&now).len(), 198);
+    let mut expected = rest(&old);
+    expected.retain(|(id, ..)| *id != old[3].id);
+    let mut got = rest(&now);
+    got.retain(|(id, ..)| *id != old[3].id);
+    assert_eq!(got, expected);
+    let kept = |id: &str| now.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(kept(&old[7].id).status, StageStatus::InProgress);
+    assert_eq!(kept(&old[8].id).note.as_deref(), Some("keep this"));
+}
+
+// C156-1: the bound counts the stages that the draft names; the rows that name none do not count,
+// and a draft over it keeps every typed text and can be brought under it with or without a script.
+#[tokio::test]
+async fn a_draft_over_the_bound_counts_what_it_names_and_can_be_brought_under_it() {
+    let b = Browser::new("store-v12", true).await;
+    two_hundred_stages(&b, T5, "s60001");
+    let (_, post) = big_editor(&b, T5).await;
+    // One row blanked and two new ones: 202 rows, 201 stages named.
+    let mut over = scripted(&post, &[5], &["Typed new 1", "Typed new 2"]);
+    over.set("stage_name", 3, "Typed rename");
+    let before = snapshot(&b);
+    let refused = big_document(send(&b, &over, 422).await).await;
+    assert_eq!(snapshot(&b), before, "nothing is written");
+    assert!(
+        alert(&refused).contains("at most 200 stages; this one has 201: remove 1 before you save"),
+        "{}",
+        alert(&refused)
+    );
+    let names = values_of(&refused, "stage_name");
+    assert_eq!(names.len(), 202);
+    for typed in ["Typed rename", "Typed new 1", "Typed new 2"] {
+        assert!(names.contains(&typed.to_owned()), "{typed}");
+    }
+    assert_eq!(names[5], "", "the removed stage stays a card with no name");
+    assert!(
+        refused
+            .select("main form[data-draft][data-unsaved]")
+            .exists()
+    );
+    let preview = over.at(&format!("/items/{T5}/workflow/preview"));
+    let fragment = document(send(&b, &preview, 422).await).await;
+    assert!(
+        fragment
+            .select("p[role=alert]")
+            .text()
+            .contains("this one has 201"),
+        "{}",
+        fragment.html()
+    );
+    // Without a script: a row button takes a card away, and the page is under the bound.
+    let remove = Post::read(&refused, "#stage-10 button[value=remove]", Order::Rendered);
+    let under = big_document(send(&b, &remove, 200).await).await;
+    assert!(!under.select("p[role=alert]").exists(), "{}", alert(&under));
+    assert_eq!(snapshot(&b), before);
+    send(&b, &Post::read(&under, SAVE, Order::Rendered), 303).await;
+    let saved: Vec<_> = stages(&b, T5).into_iter().map(|s| s.name).collect();
+    assert_eq!(saved.len(), 200);
+    for typed in ["Typed rename", "Typed new 1", "Typed new 2"] {
+        assert!(saved.contains(&typed.to_owned()), "{typed}");
+    }
+    assert!(!saved.contains(&"Stage 5".to_owned()) && !saved.contains(&"Stage 10".to_owned()));
+
+    // With a script: one more blanked row, which is what its "✕" does, and the save is not refused.
+    let b = Browser::new("store-v12", true).await;
+    two_hundred_stages(&b, T5, "s60001");
+    let (_, post) = big_editor(&b, T5).await;
+    let mut script = scripted(&post, &[5, 10], &["Typed new 1", "Typed new 2"]);
+    script.set("stage_name", 3, "Typed rename");
+    send(&b, &script, 303).await;
+    let saved: Vec<_> = stages(&b, T5).into_iter().map(|s| s.name).collect();
+    assert_eq!(saved.len(), 200);
+    assert!(
+        saved.contains(&"Typed rename".to_owned()) && saved.contains(&"Typed new 2".to_owned())
+    );
+}
+
+// C156-1: stages that another writer added can take a draft over the bound; the page that says
+// the item changed offers the way back under it, and the save that follows is not refused again.
+#[tokio::test]
+async fn a_stale_save_that_goes_over_the_bound_can_be_brought_under_it() {
+    for script in [false, true] {
+        let b = Browser::new("store-v12", true).await;
+        two_hundred_stages(&b, T5, "s60001");
+        let (_, post) = big_editor(&b, T5).await;
+        for name in ["Added by B 1", "Added by B 2"] {
+            edit(
+                &b,
+                T5,
+                StagesEdit::Add {
+                    name: name.into(),
+                    after: None,
+                },
+            );
+        }
+        let before = snapshot(&b);
+        let mut typed = post.clone();
+        typed.set("stage_name", 3, "Typed rename");
+        let stale = big_document(send(&b, &typed, 409).await).await;
+        assert_eq!(snapshot(&b), before);
+        assert_eq!(stale.select("li.stage-card .stage-elsewhere").length(), 2);
+        assert!(
+            alert(&stale).contains("The draft names 202 stages and the page saves at most 200: remove 2 before you save"),
+            "{}",
+            alert(&stale)
+        );
+        assert_eq!(values_of(&stale, "hash"), [hash_of(&b, T5).to_string()]);
+        let retry = Post::read(&stale, SAVE, Order::Rendered);
+        let page = if script {
+            // "✕" on two cards: their rows stay with no name. One is not enough.
+            let mut one = retry.clone();
+            one.set("stage_name", 10, "");
+            let page = big_document(send(&b, &one, 422).await).await;
+            assert!(
+                alert(&page).contains("this one has 201: remove 1"),
+                "{}",
+                alert(&page)
+            );
+            assert_eq!(values_of(&page, "stage_name")[3], "Typed rename");
+            let mut two = Post::read(&page, SAVE, Order::Rendered);
+            two.set("stage_name", 11, "");
+            two
+        } else {
+            // The first card to go leaves 201 stages (422 and the page again), the second 200.
+            let mut page = stale;
+            for status in [422, 200] {
+                let remove = Post::read(&page, "#stage-10 button[value=remove]", Order::Rendered);
+                page = big_document(send(&b, &remove, status).await).await;
+            }
+            assert!(!page.select("p[role=alert]").exists(), "{}", alert(&page));
+            Post::read(&page, SAVE, Order::Rendered)
+        };
+        send(&b, &page, 303).await;
+        let saved: Vec<_> = stages(&b, T5).into_iter().map(|s| s.name).collect();
+        assert_eq!(saved.len(), 200, "script: {script}");
+        assert!(saved.contains(&"Typed rename".to_owned()));
+        assert!(
+            saved.contains(&"Added by B 1".to_owned())
+                && saved.contains(&"Added by B 2".to_owned())
+        );
+        assert!(!saved.contains(&"Stage 10".to_owned()) && !saved.contains(&"Stage 11".to_owned()));
+    }
+}
+
+// C156-1: the rows that name nothing are bounded too, so that no post makes the page draw an
+// unbounded form: more than 400 rows are refused with a plain page, whatever they name.
+#[tokio::test]
+async fn a_post_of_more_than_400_rows_is_never_drawn_again() {
+    let b = Browser::new("store-v12", true).await;
+    let (_, post) = editor(&b, T5, Order::Rendered).await;
+    let padded = |total: usize| {
+        let mut long = post.clone();
+        for i in long.values("stage_key").len()..total {
+            long.push("stage_id", "");
+            long.push("stage_key", &format!("pad-{i}"));
+            long.push("stage_name", "");
+        }
+        long
+    };
+    let before = snapshot(&b);
+    let over = padded(401);
+    let page = document(send(&b, &over, 422).await).await;
+    assert!(
+        page.select("main")
+            .text()
+            .contains("at most 400 rows; this one has 401"),
+        "{}",
+        page.select("main").text()
+    );
+    assert!(!page.select("form[data-draft]").exists());
+    let mut button = over.at(&format!("/items/{T5}/workflow?row=pad-9"));
+    button.push("action", "remove");
+    let page = document(send(&b, &button, 422).await).await;
+    assert!(!page.select("form[data-draft]").exists());
+    let preview = over.at(&format!("/items/{T5}/workflow/preview"));
+    let fragment = document(send(&b, &preview, 422).await).await;
+    assert!(
+        fragment
+            .select("p[role=alert]")
+            .text()
+            .contains("at most 400 rows")
+    );
+    assert_eq!(snapshot(&b), before, "nothing is written");
+    // The bound itself is a form that saves: the rows that name nothing are not stages.
+    send(&b, &padded(400), 303).await;
+    assert_eq!(stages(&b, T5).len(), 1);
+}
+
 #[tokio::test]
 async fn too_many_stages_are_refused_before_anything_is_drawn_or_written() {
     let b = Browser::new("store-v12", true).await;
