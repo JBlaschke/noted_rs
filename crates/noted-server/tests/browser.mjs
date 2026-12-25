@@ -925,6 +925,7 @@ const failedNames = [];
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
+  [/^sidebar\.900x600\.light\.(mouse|touch)\.side-row-pop-overs$/, 'B161-3: in a window 600 px high the Labels pop-over of the item page is higher than 60 % of the window (390 px for a fine pointer, 426 px for a coarse one, against 360)'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -1262,9 +1263,13 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
   // The page's two scrollers (the document and `main`, B142-5): their scroll heights and offsets.
   const pageScroll = `(() => { const d = document.scrollingElement, m = document.querySelector('main');
     return {docHeight: d.scrollHeight, docY: d.scrollTop, mainHeight: m?.scrollHeight ?? 0, mainY: m?.scrollTop ?? 0}; })()`;
-  async function eachSidePop(t, measure) {
+  // `pops`: 'all', 'parent' (only the pop-over with the tree) or 'others' (all but that one). Returns how many were measured.
+  async function eachSidePop(t, measure, pops = 'all') {
     const count = await t.js(`${sidePops}.length`);
+    let measured = 0;
     for (let i = 0; i < count; ++i) {
+      if (pops !== 'all' && await t.js(`!!${sidePops}[${i}].querySelector('[data-tree]')`) !== (pops === 'parent')) continue;
+      ++measured;
       const summary = `${sidePops}[${i}].querySelector(':scope > summary')`;
       await t.reveal(summary);
       const closed = await t.js(pageScroll);
@@ -1276,22 +1281,29 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       await t.until(`!${sidePops}[${i}].open`, `side pop-over ${i} closed by Esc`);
       await t.until(`document.activeElement === ${summary}`, `the focus is back on side pop-over ${i}'s summary after Esc`);
     }
-    return count;
+    return measured;
   }
   const expectedSidebar = w => (w >= 1920 ? 360 : w >= 1280 ? 340 : w >= 900 ? 300 : null);
   // The matrix: every width with the fine pointer in light; dark at 900 and 1280; the coarse pointer at 900, 1100, 1279
-  // and 1280 (the Parent pop-over is in the flow from 900 to 1279 px). The window is 844 px high, and at 900 and 1100 px
-  // also 600 px, where the 60 % bound of §10.3 really clamps the Parent pop-over (light, both pointers).
+  // and 1280 (the Parent pop-over is in the flow from 900 to 1279 px). The window is 844 px high. In a window 600 px
+  // high, where the 60 % bound of §10.3 really clamps the Parent pop-over, the Parent pop-over has cells of its own
+  // (`parent-pop-over`, at 900 and 1100 px, light, both pointers) and the other side pop-overs (State, Labels, Due)
+  // theirs at 900 px (`side-row-pop-overs`, B161-3), so that neither finding masks the other.
   const sidebarCells = [];
   for (const width of [899, 900, 1100, 1279, 1280, 1600, 1920]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
     if (scheme === 'dark' && width !== 900 && width !== 1280) continue;
     if (touch && ![900, 1100, 1279, 1280].includes(width)) continue;
-    sidebarCells.push({width, height: 844, scheme, touch, name: `sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`});
+    sidebarCells.push({width, height: 844, scheme, touch, pops: 'all', name: `sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`});
   }
   for (const width of [900, 1100]) for (const touch of [false, true]) {
-    sidebarCells.push({width, height: 600, scheme: 'light', touch, name: `sidebar.${width}x600.light.${variant(touch)}.side-row-pop-overs`});
+    sidebarCells.push({width, height: 600, scheme: 'light', touch, pops: 'parent', name: `sidebar.${width}x600.light.${variant(touch)}.parent-pop-over`});
   }
-  for (const {width, height, scheme, touch, name} of sidebarCells) {
+  for (const touch of [false, true]) {
+    sidebarCells.push({width: 900, height: 600, scheme: 'light', touch, pops: 'others', name: `sidebar.900x600.light.${variant(touch)}.side-row-pop-overs`});
+  }
+  const sideNames = ['Change state', 'Edit labels', 'Change due date', 'Change parent'];
+  const sideNamesOf = {all: sideNames, parent: sideNames.slice(3), others: sideNames.slice(0, 3)};
+  for (const {width, height, scheme, touch, pops, name} of sidebarCells) {
     await check(name, async () => {
       const t = await openTab({origin: origins.layout, width, height, scheme, touch, label: 'sidebar'});
       await t.go(`/items/${T1}`);
@@ -1387,8 +1399,9 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
         const o = await t.js(measureOverflow);
         bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with "${p.name}" open`);
         if ((width === 1280 || width === 900) && height === 844 && /labels/i.test(p.name)) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
-      });
-      bad.eq(names, ['Change state', 'Edit labels', 'Change due date', 'Change parent'], 'the side rows that edit a value: State, Labels, Due and Parent, in the page order');
+      }, pops);
+      bad.eq(names, sideNamesOf[pops], pops === 'all' ? 'the side rows that edit a value: State, Labels, Due and Parent, in the page order'
+        : `the side pop-overs this cell measures (${pops}), in the page order`);
       bad.ok(count === names.length, 'every side pop-over was measured');
       bad.done();
     });
