@@ -20,6 +20,7 @@ pub mod ops;
 pub mod path;
 pub mod position;
 pub mod proto;
+pub mod repository;
 pub mod store;
 pub mod todo;
 pub mod workflow;
