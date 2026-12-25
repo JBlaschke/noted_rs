@@ -1337,7 +1337,7 @@ the clone is and how to find it (`noted repo path`); that the clone is not synce
 | What | By |
 |---|---|
 | the crate `noted-git` (a workspace member: `crates/noted-git/{Cargo.toml,src/…}`, one dependency line in `crates/noted/Cargo.toml` and in `crates/noted-tui/Cargo.toml`, one package line in `Cargo.lock`; **no external crate is added**) | WP-174a |
-| `noted-core/src/repository.rs` and its `pub mod` line in `lib.rs`; six constants of `limits.rs` of §3.6 | WP-172a |
+| `noted-core/src/repository.rs` and its `pub mod` line in `lib.rs`; the eleven constants of `limits.rs` of §3.6 | WP-172a |
 | `Resource::{git, git_ref, git_pin}`, `Resource::kind`, `ResourceKind`, `Resource::repository`, `Item::needs_schema_3`, `config::SCHEMA = 3` and the schema levels of `store::required_schema` | WP-171, WP-172b |
 | `ops::{add_repository, edit_repository, pin_repository}` with `NewRepository`, `RepositoryPatch`, `PinChange` | WP-173 |
 | the routes `POST /items/{id}/repositories` and `POST /items/{id}/repositories/{rid}`; `pages/repositories.rs`; the hooks `data-repo`, `data-clone`, `data-copy`, `data-pin`; the lines of `css/item.css` and `js/ui.js` | WP-178 |

@@ -196,6 +196,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
+    src/repository.rs         M12 (D49, D53): RepoInput, Repository, check_address/ref/pin, the
+                              quoted clone commands; pure, starts no process
     src/label.rs              v1.2: label definitions, Color and contrast (D27)
     src/graph.rs              v1.2: waiting, cycles, tracker links and layout (D29, D33, D38)
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
@@ -208,6 +210,11 @@ crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-e
                               lang.rs (the language list, fence resolution), scope.rs (scopes to
                               kinds), line.rs (LineState), doc.rs (DocState: Markdown with
                               fences), budget.rs (Budget)
+crates/noted-git/             M12 (D52, D53): the only code that starts `git`. lib.rs (GitRunner,
+                              GitCall, Mode, GitError), env.rs (the environment, HARDEN), text.rs
+                              (clean_line), real.rs (RealGit, supervision), fake.rs (FakeGit),
+                              inspect.rs, clone.rs, update.rs (the actions, §5.8); depends on
+                              `noted-core`, `rustix` and `thiserror` only
 crates/noted-sync/            remote.rs (Remote trait, HttpRemote), state.rs, engine.rs,
                               conflicts.rs, clone.rs
 crates/noted-archive/         fetch.rs, guard.rs (address rules), inline.rs, lib.rs (archive_url)
@@ -215,7 +222,8 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
                               assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs,
-                              v1.3: pages/{item_edit,items,dag}.rs, pages/files.rs (D45, WP-147)
+                              v1.3: pages/{item_edit,items,dag}.rs, pages/files.rs (D45, WP-147),
+                              M12: pages/repositories.rs (D53, WP-178)
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               manifest.webmanifest, icon.svg,
                               v1.2: css/{stages,labels,editor,syntax}.css, editor-glue.js, editor.js,
@@ -227,10 +235,11 @@ crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, t
                               v1.3: views/items.rs (replaces tree, todos and search, D40),
                               widgets/{archive,markdown,progress,prompt}.rs,
                               v1.2: views/{board,workflows}.rs, widgets/{panel,command,editor,graph}.rs,
-                              editor/{mod,buffer,motion,vim,history,highlight}.rs (D34)
+                              editor/{mod,buffer,motion,vim,history,highlight}.rs (D34),
+                              M12: gitjob.rs (the git worker, D53)
 crates/noted/                 the binary: main.rs, cli.rs (clap),
                               cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs,
-                              v1.2: cmd/{label,board}.rs
+                              v1.2: cmd/{label,board}.rs, M12: cmd/repo.rs
 tests/fixtures/               committed sample stores and their README (§11); v1.2: store-v12/
 tools/web-editor/             v1.2 (D35): the sources of editor.js, not built by cargo (below)
 THIRD_PARTY_NOTICES           v1.2: generated licences of the vendored bundle and of two-face's data
@@ -303,7 +312,10 @@ workflow, `.github/workflows/web-editor.yml`, run only when `tools/web-editor/**
 `package.json` (`engines`) and runs `refresh.sh --check`.
 
 Dependency direction: `noted-core` ← `noted-sync`, `noted-archive` ← `noted-server`, `noted-tui` ←
-`noted`. Nothing depends on a crate to its right. **Changed (v1.2):** `noted-highlight` depends
+`noted`. Nothing depends on a crate to its right. **Changed (M12, D52):** `noted-git` depends on
+`noted-core` and is a dependency of `noted-tui` and `noted` only; **`noted-server`, `noted-sync`
+and `noted-archive` do not list it**, so that neither a page nor a sync round can start `git`
+(`noted-git/tests/boundary.rs` reads the manifests). **Changed (v1.2):** `noted-highlight` depends
 on nothing of ours (it takes `&str` and returns token kinds); `noted-server` and `noted-tui`
 depend on it. One exception, for tests only: `noted-sync`
 has `noted-server` as a dev-dependency, because its tests sync against a real server (§11). Such
@@ -415,7 +427,7 @@ to D53 and the parts of §4, §5, §6, §9, §10, §11 and §12 marked "M12" or 
 dependency line each in `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` and its
 package line in `Cargo.lock`; **no external crate is added** (`rustix` and `thiserror` are in
 `[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and the
-six constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
+the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
 `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
 three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
 the schema levels of `store::required_schema`; (4) the routes `POST /items/{id}/repositories` and
@@ -479,7 +491,7 @@ package to `Cargo.lock` besides itself. **Changed (v1.2, WP-116b):** `ratatui-te
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
-| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
+| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux; **M12:** `process` for the process group of a `git` child in `noted-git`, and `fs` for the lock and the free-space check of a clone) |
 | Unix signals | `signal-hook 0.3` (already used by crossterm; safely flag process-directed SIGINT so the TUI can restore the terminal outside the handler) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
@@ -516,6 +528,14 @@ package to `Cargo.lock` besides itself. **Changed (v1.2, WP-116b):** `ratatui-te
   above, its licences are in `THIRD_PARTY_NOTICES`, and the README says how to refresh it.
   Compression of the editor assets is done once by `refresh.sh`, so the server needs no
   compression crate.
+* **Changed (M12, D52):** no external crate is added. `noted-git` is a new package of `Cargo.lock`
+  (one line, no download) and a dependency of `noted` and `noted-tui`; its dependencies
+  (`noted-core`, `rustix`, `thiserror`) are already in the workspace. **`git` itself is not a
+  dependency of the build**: it is the program on the user's `PATH` that `noted repo clone` and
+  `noted repo update` start, git 2.30 or newer (the README says so; no test of the default gates
+  needs the network, and the tests that start a real `git` need only a local one: §11). A device
+  without `git` gets the sentence `git was not found on PATH` from those two commands and loses
+  nothing else.
 * A new dependency needs a line in this table.
 
 ---------------------------------------------------------------------------------------------------
@@ -527,6 +547,13 @@ stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow 
 `needs` (§4.4), the `[board]` and `[labels.NAME]` tables of `noted.toml` (§4.5) and the
 `labels` event (§4.6). §4.7 says which of them need `schema = 2` (rank, labels on items and
 `labels` events do not) and how the two schemas meet. The layout of §4.1 does not change.
+**Changed (M12):** this section describes schema 3 (D50), which adds exactly one thing: a
+resource that is a **repository** (§4.2, the keys `git`, `git_ref` and `git_pin`). A store is
+schema 3 exactly when such a resource was written into it; every other schema 2 rule stands, and
+a store without one stays at its schema. §4.7 has the levels, the upgrade and what an older
+build does. The directory `.noted/repos/` of §4.1 is device state and is not part of the format.
+The word *clone* in this document means a **git clone of a repository resource** (§5.8) except in
+§7 and in "Keep `.noted/` with an interrupted clone" (the first sync of a new device).
 
 ### 4.1 Layout
 
@@ -558,6 +585,11 @@ stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow 
         conflicts/unacknowledged/   exact recovery copies for ambiguous writes (§7.2)
         conflicts/deleted-files/    original files retained after pulled deletions (§7.2)
         conflicts/deleted-events/   event histories retained for a potential restoration (§7.2)
+        repos/<ULID>-<rid>/         M12 (D51): a git clone of a repository resource, this device
+                                    only, made by `noted repo clone`, never synced, never read by
+                                    anything but `noted-git` (§5.8)
+        repos/.new-<ULID>-<rid>/    a clone being made; removed on failure, a cancel or a timeout
+        repos/.lock-<ULID>-<rid>    advisory lock of one clone
 ```
 
 **Changed:** SYNC-1, SYNC-2. Keep `.noted/` with an interrupted clone: staged files, retained
@@ -776,7 +808,7 @@ Three classes of trouble, and who handles each (v1.2):
 | Class | What | Handled by |
 |---|---|---|
 | Unreadable or invalid | bytes that do not parse for their kind, over `MAX_DOC_BYTES`, an id that does not match the path, a problem of `Item::validate`, a workflow or config that its strict parser refuses | refused everywhere a doc is written or received: ops, `Store::write`, `apply_batch`, `install_pull`, the server's PUT, the client's push (as in v1.1); read tolerantly where §4.2 says so |
-| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels, a stored repository part that fails its check (address, reference, folder or web address: §4.2 rule 4) | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
+| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels, a stored repository part that fails its check (address, reference or pin: §4.2 "Repository resources", rule 3) | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
 | Forbidden transition | an op that would start a waiting stage, add an unknown or self need, grow a stage's needs past 32 or close a cycle | refused by the op that makes the change, by comparing the todo's stages before and after (§4.3 "The lock"); never checked on stored data |
 | Schema order | a doc that needs schema 2 under a schema 1 `noted.toml`; a `noted.toml` that lowers the schema | refused where a doc is installed (§4.7); a file already on disk (a hand edit) is read as it is, listed by doctor and fixed by `doctor --fix`; sync does not push it until then |
 
@@ -794,7 +826,7 @@ Three classes of trouble, and who handles each (v1.2):
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
 | `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, written sorted and without duplicates; ops keep it to at most `MAX_STAGE_NEEDS` (32) known ids; see §4.3. |
-| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); **M11:** a repository has `git` instead (the address that `git clone` takes, stored as typed, not percent-encoded) with the optional `git_ref`, `git_path` and `git_web` (below); exactly one of `url`, `file` and `git`. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. **M11 (WP-151):** the *validator* (and the reader) stay as strict as above; what changed is what `add_resource` and `edit_resource` write: an address as the address bar shows it is stored in the percent-encoded form that the validator accepts (§5.4 "An address as it is pasted"). **M11 (WP-157a):** a repository's `git` is not a web address and goes through none of that; `git_web` is one and goes through it like a link's `url`. |
+| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); **M12:** a repository has `git` instead (the address of a git repository, stored as typed, not percent-encoded) with the optional `git_ref` and `git_pin` (below); exactly one of `url`, `file` and `git`. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. **M11 (WP-151):** the *validator* (and the reader) stay as strict as above; what changed is what `add_resource` and `edit_resource` write: an address as the address bar shows it is stored in the percent-encoded form that the validator accepts (§5.4 "An address as it is pasted"). A repository's `git` is not a web address and goes through none of that. |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
 **File resources (v1.3, D44).** A resource is a link or a file. A file is a blob (§4.6) that
@@ -857,9 +889,10 @@ Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 5. **Unknown keys.** As for links, an unknown key of a file resource survives in `extra`, in
    both versions.
 
-**Repository resources (M11, D48, D49).** A repository is a reference to a git repository: an
-address and the parts that say where in it. `noted` never runs `git` and never contacts the
-address. The table has `git` where a link has `url`:
+**Repository resources (M12, D48 to D50).** **Changed (M12):** a repository is a git address
+that `noted` clones **on request, on one device**, with the branch it follows and the commit it
+is pinned to. The three keys are stored and synced; **the clone is not** (§4.1 `repos/`, §5.8).
+The table has `git` where a link has `url`:
 
 ~~~markdown
 +++
@@ -874,8 +907,7 @@ updated = "2026-12-14T09:40:00Z"
 id = "r4m7qa"
 git = "git@example.org:team/noted_rs.git"
 git_ref = "main"
-git_path = "docs"
-git_web = "https://example.org/team/noted_rs"
+git_pin = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4"
 title = "noted source"
 note = "the design is in docs/"
 +++
@@ -884,62 +916,73 @@ The code behind the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
 
 (This block is the fourth example that a test of `noted-core` compares with `Item::to_bytes`,
-WP-157a; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
-where a link has `url`:", which must stay unique.) The rules:
+WP-172b; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
+where a link has `url`:", which must stay unique. The `git_pin` is the 40 digits of a SHA-1
+commit; it is an invented value.) The rules:
 
 1. **One of three.** A resource has exactly one of `url`, `file` and `git`. The reader fails
    (`FormatError::Field`) when it has none; more than one is a problem of `Item::validate`
    (key `resources[n].git`, "a resource is a link, a file or a repository"). `Resource::kind()`
    decides, in this order: `file` present is a file, else `git` present is a repository, else a
-   link. A `git` that is not a string is unreadable, like a `url` that is not (the first class).
-2. **The parts.** `git` is the address of D49. `git_ref` is a branch, a tag or a commit: not
-   empty, at most `limits::MAX_GIT_REF_BYTES` bytes, no whitespace or control character, none of
-   `~ ^ : ? * [ \`, not `..` and not `@{`, it does not start with `-` or `/` and does not end
-   with `/`, `.` or `.lock`. `git_path` is a folder inside the repository: relative (no leading
-   `/`), `/`-separated, no `..` part, no control character, at most `MAX_GIT_PATH_BYTES`
-   bytes; one trailing `/` is dropped on write. `git_web` is an address to open: **it is stored
-   as `item::address_as_pasted` makes it** (an address as the address bar shows it becomes the
-   percent-encoded form, WP-151, §5.4 "An address as it is pasted") **and must then pass
-   `item::is_http_url`**, the two steps that a link's `url` goes through; `repository::check_web`
-   does both. **`git` is not put through `address_as_pasted`: it is stored byte for byte as
-   typed** (the ends trimmed), because it is what `git clone` takes and an encoded address is
-   another address. The three parts without `git` are a problem of `Item::validate`; a
-   repository has no `archive` and no `archived_at` (a problem of `Item::validate` too: there is
-   no page to copy, and `ops::set_archive` refuses it). Credentials are refused in the address
-   (D49) and no key holds one.
-3. **Order and the empty `url`.** The writer writes `git`, `git_ref`, `git_path` and `git_web`
-   right after `file` and before `title`; `url` only for a link, or for a resource that has both
-   keys so that nothing is dropped silently (the rule of `file`).
-4. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
+   link. A `git`, `git_ref` or `git_pin` that is not a string is unreadable, like a `url` that is
+   not (the first class).
+2. **The keys.** `git` is the address as typed (the ends trimmed), **without** `#BRANCH`: it is
+   what `git clone` takes, so it is **not** put through `item::address_as_pasted` (an encoded
+   address is another address). `git_ref` is the branch or tag that the reference follows;
+   absent means the repository's default branch. `git_pin` is the commit that the reference is
+   pinned to, 40 (SHA-1) or 64 (SHA-256) **lower-case hexadecimal** digits; absent means not
+   pinned yet. `#BRANCH` is input syntax of the commands and forms (`RepoInput::parse` splits at
+   the first `#`); it is never stored. `repository::check_address` accepts exactly four forms,
+   each ASCII only, at most `limits::MAX_GIT_ADDRESS_BYTES` bytes: (a) `https://` or `http://`
+   with a host (`[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?`, optional port) and a path of the
+   characters `A-Z a-z 0-9 . _ ~ / % + @ -`, **no user part** (a credential in a synced address
+   would be shared, so `@` in the authority is refused), no `..` segment; (b) `ssh://` with an
+   optional user (`[A-Za-z0-9][A-Za-z0-9._-]*`, so no password), host, optional port and the same
+   path; (c) scp-like `[USER@]HOST:PATH`, the path of the same characters, **not starting with
+   `-`** and without `..`; (d) the GitHub shorthand `OWNER/REPO`, which `noted` expands to
+   `https://github.com/OWNER/REPO.git` itself (`gh` is never run: Q43). A host never starts with
+   `-` or a dot. Refused, each with a sentence that says what to type instead: `git://`,
+   `file://` and any path, `ext::` and every `scheme::`, a value that starts with `-`,
+   whitespace, a control character or a quote, `HOST/OWNER/REPO`, an IPv6 literal. `check_ref`
+   accepts 1 to `MAX_GIT_REF_BYTES` bytes of `[A-Za-z0-9._/+-]`, not starting with `-`, `.`,
+   `/` or `refs/`, not ending with `/`, `.` or `.lock`, without `..`, `//`, `/.` or `.lock/`, not
+   `@` and not `HEAD` (stricter than git on purpose; what it accepts git accepts). `check_pin`
+   accepts the hexadecimal digits above. The checks are pure functions of `noted-core`
+   (`repository.rs`, §5.2).
+3. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
    `Item::validate` reports exactly three problems of a repository, all of the first class
    (§4.2 "Three classes"), and so refuses every write, receive and push of the item as it does
-   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); `git_ref`,
-   `git_path` or `git_web` with no `git`; and `archive` or `archived_at` on a repository
-   (rule 2). **`Item::validate` does not check the address, the reference, the folder or the
-   web address.** `check_address`, `check_ref`, `check_folder` and `check_web` live in
-   `repository.rs` (§5.2): the ops call them on the parts they write (`add_repository`,
-   `edit_resource`; §5.4), and a stored part that fails one is a diagnostic of the second class
-   (the class "Diagnostic" of §4.2). `noted doctor` lists it with its key (`resources[n].git`,
-   `.git_ref`, `.git_path`, `.git_web`) and the sentence of the check; a page, the TUI and the
-   CLI show the part as text with "this address fails its check" and offer neither Copy nor Open
-   (`clone_command()` is `None` and `open_url()` skips what fails, §5.4); nothing refuses a
-   write, a transfer or a merge result for it. An item whose stored `git` fails its check is
-   read, shown with that diagnostic, can have its title or note edited, and is written back with
-   the address byte for byte; the part is repaired by editing that part. A whole-file edit is not
-   checked for these parts either. **A link is different on purpose:** a stored `url` that is
-   not an absolute `http(s)` URL is a problem of `Item::validate` (first class), so it refuses
-   every write of its item today and still does; M11 does not change that, and no repository
-   problem follows it.
-5. **Schema.** A repository is schema 2 content (D37, D48): `Item::needs_schema_2` is true for it
-   and the pre-filter of the byte classifier of `store::required_schema` looks for the text
-   `git` **anywhere in the front matter** (the body is not searched; it is a substring, not a line
-   that starts with `git =`, because a quoted key `"git"`, an inline table and an escaped key must
-   be found as `file` and `needs` are), with the authoritative `Item::parse` check behind it. The
-   cost is one `Item::parse` of each item that has `git` in its front matter, a github URL or the
-   word "digital" among them; those items are not raised, because `Item::needs_schema_2` says no; an item with one under a schema 1
-   `noted.toml` is refused where it is installed (§4.7) and raised by any op that writes it.
+   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); `git_ref` or
+   `git_pin` with no `git`; and `archive` or `archived_at` on a repository. **`Item::validate`
+   does not check the address, the reference or the pin.** The ops call `check_address`,
+   `check_ref` and `check_pin` on the parts they write (§5.4), and a stored part that fails one
+   is a diagnostic of the second class. `noted doctor` lists it with its key
+   (`resources[n].git`, `.git_ref`, `.git_pin`) and the sentence of the check; every front end
+   shows the part as text with "this address fails its check" and offers neither a copy of a
+   command nor `clone`; **`noted-git` refuses to run on it** (D49: a stored value is untrusted
+   when it is used); nothing refuses a write, a transfer or a merge result for it. An item whose
+   stored `git` fails its check is read, shown with that diagnostic, can have its title or note
+   edited, and is written back with the address byte for byte; the part is repaired by editing
+   that part. A whole-file edit is not checked for these parts either. **A link is different on
+   purpose:** a stored `url` that is not an absolute `http(s)` URL is a problem of
+   `Item::validate` (first class), so it refuses every write of its item; M12 does not change
+   that.
+4. **Order and the empty `url`.** The writer writes `git`, `git_ref` and `git_pin` right after
+   `file` and before `title`; `url` only for a link, or for a resource that has more than one of
+   the keys so that nothing is dropped silently (the rule of `file`).
+5. **Schema 3.** A repository is schema 3 content (D50): `Item::needs_schema_3` is true for it
+   (any of the three keys is present), and the pre-filter of the byte classifier of
+   `store::required_schema` looks for the text `git` **anywhere in the front matter** (the body
+   is not searched; it is a substring, not a line that starts with `git =`, because a quoted
+   key `"git"`, an inline table and an escaped key must be found as `file` and `needs` are), with
+   the authoritative `Item::parse` check behind it. The cost is one `Item::parse` of each item
+   that has `git` in its front matter, a github URL or the word "digital" among them; those
+   items are not raised, because `Item::needs_schema_3` says no. An item with one under a
+   `noted.toml` of a lower schema is refused where it is installed (§4.7) and raised by any op
+   that writes it.
 6. **Unknown keys.** An unknown key of a repository resource survives in `extra`, in both
-   versions.
+   versions. The keys `git_path` and `git_web` that the M11 plan named were never built and are
+   not keys of this format; a hand-written one is an unknown key.
 
 Links in the body:
 
