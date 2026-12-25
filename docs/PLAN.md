@@ -3118,8 +3118,10 @@ classifier, the merge) · wave 2 · After: WP-171 and WP-172a merged
   `Resource::{git, git_ref, git_pin}` and their reader and writer (the key order of §4.2; `url`
   is empty for a repository), `Resource::kind` and `ResourceKind` (the one `match`: `file`, else
   `git`, else link), `Resource::repository()`, `Item::needs_schema_3`, the rules of
-  `Item::validate` (three problems of a repository: two of `url`, `file`, `git`; a `git_ref` or
-  `git_pin` with no `git`; an archive on a repository; **there is no address check in `validate`**:
+  `Item::validate` (two problems of a repository: two of `url`, `file`, `git`; an archive on a
+  repository; **there is no address check in `validate`**; **level 3 is "the resource has `git`"
+  and a `git_ref` or `git_pin` with no `git` stays in `extra` as today (R170-9): the reader reads
+  the two keys as the repository's only when `git` is present**;
   a stored address that fails its check is read, shown and written back byte for byte), the
   classifier's level 3 (the pre-filter finds `git`, `Item::parse` decides), `same_resource` and
   `merge_resource` (**the triple `(git, git_ref, git_pin)` merges as one scalar**; a result with
@@ -3133,7 +3135,9 @@ classifier, the merge) · wave 2 · After: WP-171 and WP-172a merged
 * Accept: the case "Format and merge" of §11, each line by a test: the fourth block of §4.2
   parses and is written back as it is, `Resource::kind` is `Repository`, `needs_schema_3` is
   false for a link, a file and an item whose title or body says `git` or a GitHub address; the
-  three problems of `validate` and no other; the key order; an unknown key survives; the
+  two problems of `validate` and no other; **a link with `git_ref = "x"` and no `git` parses,
+  validates, is not level 3, keeps both keys when written and leaves a schema 1 or 2 store
+  `Consistent`**; the key order; an unknown key survives; the
   classifier finds a quoted key `"git"` and an inline table; `merge3` gives both of two sides that
   edit different keys (title and branch), one triple and the conflict record when two sides edit
   the triple differently, and is unmergeable for a whole-file edit that gives a resource two
@@ -3314,7 +3318,8 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   (`noted: the store is now schema 3; …`) prints once on standard error for the command that
   raises the store; `show` and `show --json` list a repository; `unlink` of a repository says
   `a clone on a device stays there`; `archive` skips it; `link` refuses an SSH address with `use
-  noted repo add`; `doctor` lists a stored value that fails its check with its key, and a
+  noted repo add`; `doctor` lists a stored value that fails its check with its key, **a `git_ref` or `git_pin` on a
+  resource with no `git` as a problem of the second class (R170-9; a scan of `resource.extra`)**, and a
   directory of `.noted/repos` that no resource names and each `.new-*`, and runs **no `git`**.
   The help of `ADDRESS` says "do not put a password or a token in the address"; `add` and `edit`
   of an `http://` address print `noted: note: ` and `repository::HTTP_NOTICE` on standard error.
@@ -3323,7 +3328,7 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   file; no network): every subcommand's argument list, exit code and text; `add`, `edit`,
   `status` without a clone and `path` leave the file empty; the notice prints once, and not for
   the second repository; `doctor` lists a stored address `--upload-pack=…`, a `file://` address and
-  a branch `-x` each with its key; `readme_commands.rs` passes; the three gates.
+  a branch `-x` each with its key, and a link with a stray `git_pin`; `readme_commands.rs` passes; the three gates.
 * Tests that change: the lines of `skeleton.rs` that move `repo` from `NOT_IMPLEMENTED` to
   `IMPLEMENTED` (the shared file's rule), and `files_commands.rs`'s `show` cases only if a kind
   count changes (§11).

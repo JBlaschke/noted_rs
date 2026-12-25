@@ -233,10 +233,14 @@ note = "the design is in docs/"
    (`FormatError::Field`) when it has none (`read_resource`, `item.rs:736-755`, today refuses a
    missing `url` unless `file` is present; `git` joins `file` there). More than one is a problem
    of `Item::validate`, first class (`resources[n].git`: "a resource is a link, a file or a
-   repository"). `Resource::kind()` decides: `file`, else `git`, else link.
+   repository"). `Resource::kind()` decides: `file`, else `git`, else link. **A repository is a
+   resource that has `git`** (R170-9): `git_ref` and `git_pin` are read as the repository's only
+   when `git` is present; on a resource without it they are **unknown keys** and stay in `extra`,
+   exactly as a v1.1 or v1.2 reader treats them (`item.rs:736-755`).
 2. **`Item::validate` checks only the shape**, as it does for `file` (`item.rs:296-312`): the
-   three problems of the first class are (a) two or more of `url`, `file`, `git`; (b) `git_ref`
-   or `git_pin` with no `git`; (c) `archive` or `archived_at` on a repository. **It does not
+   two problems of the first class are (a) two or more of `url`, `file`, `git`; (b) `archive` or
+   `archived_at` on a repository. (The first version had a third, `git_ref` or `git_pin` with no
+   `git`: R170-9 removed it, §3.3 rule 6.) **It does not
    check the address, the reference or the pin**: `repository::check_address`, `check_ref` and
    `check_pin` (a pure module of `noted-core`, §8) do, and the ops call them on what they write
    (writing is strict, D21). A stored value that fails its check is a **diagnostic of the second
@@ -253,6 +257,25 @@ note = "the design is in docs/"
 5. **`git_pin` has no meaning without a clone on this device and does not need one**: a device
    that has no clone, or no `git`, reads, shows, merges, edits and syncs the three keys exactly as
    it does a link's `url`. Nothing in the format refers to this device.
+6. **A `git_ref` or `git_pin` on a resource that has no `git` is not a repository key (R170-9).**
+   Today (v1.1, v1.2) it is an unknown key of a link or a file and sits in `extra`: **lab, the
+   build of this branch before M12** (`target/debug/noted`, a copy of `store-basic` whose link
+   `j2v6ys` had `git_ref = "x"` and a `git_pin`): `noted doctor` said `schema 1` and `no problems
+   found`, `show` listed the link, and `todo note` on that item (a write) kept both keys, moved
+   after the known keys in key order (`git_pin`, then `git_ref`), and the store stayed schema 1. If M12
+   made such a key level 3 and a problem of `validate`, bytes that were readable and writable would
+   become a refusal (sync stops until `doctor --fix` raises the store to 3 and locks the older
+   builds out; every write and push of the item is refused), against "a diagnostic that v1.1 gave
+   stays a diagnostic, a new one is not a refusal" (AGENTS.md "Stored data"). So: **level 3 is
+   "the resource has `git`"** (`Item::needs_schema_3`); the reader leaves the two keys in `extra`
+   when `git` is absent; `validate` does not look at them (no stored bytes give a `Resource` with
+   `git_ref` and no `git`, and no op builds one); a write keeps them as it does today;
+   `Item::needs_schema_3` is false and the store is not raised. **`noted doctor` lists it as a
+   problem of the second class** (§9: `items/….md: resources[0].git_ref: a repository key on a
+   resource that has no git; it is kept and not used`), found by a scan of `resource.extra` for the
+   two names in `cmd/doctor.rs`, with no new public item; nothing refuses a write, a transfer or a
+   merge because of it. *Not tried:* the merge of two sides that differ in such a key (it is the
+   merge of any unknown key of a resource, as today).
 
 ### 3.4 Who writes which key, and with which version
 
@@ -352,7 +375,7 @@ The schema machinery is written for two levels. Read:
 * `config.rs:20-22`: `SCHEMA = 2`, `MIN_SCHEMA = 1`. M12 sets `SCHEMA = 3`; `MIN_SCHEMA` stays 1.
 * `store/mod.rs:839-879` `required_schema(path, bytes) -> u32` returns `MIN_SCHEMA` or `SCHEMA`
   by `needs_two`. It becomes a function of **levels**: 1, 2 or 3. For an item, level 3 when
-  `Item::needs_schema_3` (a repository resource); the front-matter pre-filter gains the
+  `Item::needs_schema_3` (a resource with `git`, R170-9); the front-matter pre-filter gains the
   substring `git`, with the authoritative `Item::parse` behind it (the cost: one parse of each
   item whose front matter contains `git`, which `needs_schema_2`'s pre-filter already pays for `file`).
 * `ops/schema.rs`: `raised(bytes)` sets `schema` to the constant `SCHEMA`, `plan_raise` raises
@@ -1187,7 +1210,7 @@ pub fn clone_dirs(store: &Store) -> BTreeSet<String>;                           
 Everything here is pure except `clone_dirs`; no function reads the environment or runs anything.
 `Resource` gains `git: Option<String>`, `git_ref: Option<String>`, `git_pin: Option<String>`,
 `Resource::kind() -> ResourceKind { Link, File, Repository }` and `Resource::repository()
--> Option<Repository<'_>>`; `Item::needs_schema_3()` (a resource has any of the three keys).
+-> Option<Repository<'_>>`; `Item::needs_schema_3()` (a resource has `git`; R170-9, §3.3 rule 6).
 
 **The three ops** (`ops.rs`; WP-173), each `-> Result<Option<Change>, OpError>`, each checking
 `expect` in the shared write path (`checked_item`, `ops.rs:282`), each going through `commit`
@@ -1301,7 +1324,9 @@ that wants to know whether a clone is at its pin reads `status`.
 
 **`noted doctor`** (`cmd/doctor.rs`) adds, and runs no git (R1): a **problem** for a stored value
 that fails its check (`items/….md: resources[0].git: the address has a user name or password`,
-the second class, §3.3) and, for the schema, the line of §4.3; a **note** for each directory of
+the second class, §3.3), **a problem of the second class for a `git_ref` or `git_pin` on a resource
+that has no `git`** (R170-9, §3.3 rule 6; the item is not level 3 and nothing refuses it) and, for
+the schema, the line of §4.3; a **note** for each directory of
 `.noted/repos/` that no resource names (`…/repos/01JF…-zzzzzz is not named by any resource; remove
 it with rm -r if you do not want it`) and for each `.new-*` left by an interrupted clone. The exit
 code of `doctor` is what it is.

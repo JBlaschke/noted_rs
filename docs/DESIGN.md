@@ -929,7 +929,8 @@ commit; it is an invented value.) The rules:
    (key `resources[n].git`, "a resource is a link, a file or a repository"). `Resource::kind()`
    decides, in this order: `file` present is a file, else `git` present is a repository, else a
    link. A `git`, `git_ref` or `git_pin` that is not a string is unreadable, like a `url` that is
-   not (the first class).
+   not (the first class) **when the resource has `git`**; `git_ref` and `git_pin` of a resource
+   with no `git` are unknown keys, of any type, and stay in `extra` (R170-9, rule 3 below).
 2. **The keys.** `git` is the address as typed (the ends trimmed), **without** `#BRANCH`: it is
    what `git clone` takes, so it is **not** put through `item::address_as_pasted` (an encoded
    address is another address). `git_ref` is the branch or tag that the reference follows;
@@ -955,10 +956,13 @@ commit; it is an invented value.) The rules:
    accepts the hexadecimal digits above. The checks are pure functions of `noted-core`
    (`repository.rs`, §5.2).
 3. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
-   `Item::validate` reports exactly three problems of a repository, all of the first class
+   `Item::validate` reports exactly two problems of a repository, both of the first class
    (§4.2 "Three classes"), and so refuses every write, receive and push of the item as it does
-   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); `git_ref` or
-   `git_pin` with no `git`; and `archive` or `archived_at` on a repository. **`Item::validate`
+   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); and `archive` or
+   `archived_at` on a repository. **A `git_ref` or `git_pin` on a resource with no `git` is not a
+   problem and not level 3 (R170-9):** the reader keeps both keys in `extra`, as a v1.1 and a v1.2
+   reader do, a write keeps both keys (after the known ones, in key order, as for any unknown key) and does not raise the store, and `noted doctor`
+   lists it as a problem of the second class. **`Item::validate`
    does not check the address, the reference or the pin.** The ops call `check_address`,
    `check_ref` and `check_pin` on the parts they write (§5.4), and a stored part that fails one
    is a diagnostic of the second class. `noted doctor` lists it with its key
@@ -976,7 +980,7 @@ commit; it is an invented value.) The rules:
    `file` and before `title`; `url` only for a link, or for a resource that has more than one of
    the keys so that nothing is dropped silently (the rule of `file`).
 5. **Schema 3.** A repository is schema 3 content (D50): `Item::needs_schema_3` is true for it
-   (any of the three keys is present), and the pre-filter of the byte classifier of
+   (a resource has `git`; a `git_ref` or `git_pin` alone does not count, R170-9), and the pre-filter of the byte classifier of
    `store::required_schema` looks for the text `git` **anywhere in the front matter** (the body
    is not searched; it is a substring, not a line that starts with `git =`, because a quoted
    key `"git"`, an inline table and an escaped key must be found as `file` and `needs` are), with
@@ -1591,8 +1595,8 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
 * **Schema 3 and repositories (M12, D50; written by WP-170; no package edits this bullet).** The
   owner's answer to Q31 is that a new schema is fine when a present store is raised in place and
   loses nothing. **(a) Levels.** A doc has a *level*, 1, 2 or 3: `store::required_schema` returns
-  it. Level 3 is exactly an item with a repository resource (`Item::needs_schema_3`: one of the
-  keys `git`, `git_ref`, `git_pin`, §4.2); nothing else is level 3, and no other rule of level 2
+  it. Level 3 is exactly an item with a repository resource (`Item::needs_schema_3`: a resource that
+  has `git`, §4.2; a `git_ref` or `git_pin` with no `git` is an unknown key and not level 3); nothing else is level 3, and no other rule of level 2
   changes. A doc *needs schema N* when its level is N or more. Every rule above that raises,
   checks or refuses by "schema 2" is a rule by level: an op that writes a doc raises
   `noted.toml` in the same batch to the highest level of any doc of the batch, when that is
@@ -1934,7 +1938,7 @@ impl Todo {
 }
 impl Item {
     pub fn needs_schema_2(&self) -> bool;                 // a stage with needs, a note with a line break (§4.7); v1.3: a file
-    pub fn needs_schema_3(&self) -> bool;                 // M12 (D50): a resource with `git`, `git_ref` or `git_pin`
+    pub fn needs_schema_3(&self) -> bool;                 // M12 (D50): a resource with `git` (R170-9: `git_ref` or `git_pin` alone do not count)
 }
 pub enum ResourceKind { Link, File, Repository }          // M12; Copy
 impl Resource {                           // M12 (D48): the one place that tells the kinds apart
@@ -5079,7 +5083,8 @@ noted repo path ITEM [RID]
   `git_ref` and `git_pin` as stored and no `url`; `ls --json` is unchanged.
 * `doctor` runs no git (R1). It adds a **problem** (the second class, §4.2 rule 3) for a stored
   address, branch or pin that fails its check (`items/….md: resources[0].git: the address has a user
-  name or password`), the finding `PATH needs schema 3 and noted.toml says 2` for a store that
+  name or password`), one for a `git_ref` or `git_pin` on a resource that has no `git` (R170-9:
+  `resources[0].git_ref: a repository key on a resource that has no git; it is kept and not used`), the finding `PATH needs schema 3 and noted.toml says 2` for a store that
   holds a repository under a lower schema, and a **note** for each directory of `.noted/repos/` that
   no resource names (`may be removed with rm -r`) and for each `.new-*` an interrupted clone left.
 
@@ -9852,8 +9857,12 @@ a later package may extend it, never weaken it.
   has `url`:" parses, `validate()` is `[]`, `to_bytes()` is identical, `resource.git` is set with no
   `url`, `Resource::kind` is `Repository`, `item.needs_schema_3()`; `needs_schema_3` is false for a
   link, a file and an item whose title or body says `git` or a github URL; two of `url`, `file`,
-  `git`, or `git_ref` or `git_pin` with no `git`, or `archive` on a repository, are problems of
-  `validate` and nothing else of a repository is; a stored address that fails its check is read,
+  `git`, or `archive` on a repository, are problems of `validate` and nothing else of a repository is;
+  **a link with `git_ref = "x"` and no `git` (R170-9) parses, `validate()` is `[]`, `needs_schema_3`
+  is false, `required_schema` is the level it was before M12, `to_bytes()` is identical when the
+  input has `git_pin` and `git_ref` after the known keys in that order (where the writer puts unknown keys) and keeps both otherwise, a store at
+  schema 1 or 2 with such an item is `Consistent` and a sync round carries it, and `noted doctor`
+  lists it as a problem of the second class**; a stored address that fails its check is read,
   shown, **written back byte for byte** and is not a problem of `validate`; the classifier finds a
   quoted key `"git"` and an inline table, and does not raise on `github` in a title; `merge3` of
   two sides that edit different keys of one repository (title and branch) gives both, of two that
@@ -9936,7 +9945,7 @@ a later package may extend it, never weaken it.
   and `edit` and `status` without a clone and `path` run **no git** (the file stays empty); the
   schema notice for 2 to 3 prints once, on standard error, and not for the second repository; `show`
   and `show --json`; `unlink` (the sentence about the clone); `archive` skips; `link` refuses a
-  repository address; `doctor` lists a stored bad address with its key, a directory of
+  repository address; `doctor` lists a stored bad address with its key, a stray `git_ref` or `git_pin` on a link (R170-9), a directory of
   `.noted/repos` that no resource names and a `.new-*`; the help of `ADDRESS` says "do not put a
   password or a token in the address".
 * **The browser** (WP-178; `noted-server/tests/repositories.rs`, new, `tower::oneshot`): the Add
