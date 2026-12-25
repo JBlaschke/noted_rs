@@ -160,7 +160,7 @@ fn m11_store(store: &Store, repeat: usize) {
             ..ops::NewItem::default()
         }));
     }
-    for i in 1..=10 * repeat {
+    for i in 1..=16 * repeat {
         create(ops::NewItem {
             kind: Kind::Note,
             title: format!("Tree mover {i:02}"),

@@ -925,6 +925,7 @@ const failedNames = [];
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
+  [/^stages\.page\.the-only-stage-cannot-be-removed$/, 'B161-1: dag.js:96 renumbers the cards and sets `disabled` only for up and down, so the only stage\'s ✕ (disabled by stage_edit.rs) is turned on again'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -2339,9 +2340,10 @@ await check('item.stage-node-opens-its-entry-without-javascript', async () => {
 // ---------------------------------------------------------------- links in the tracker
 // M11 (§10.2 "Parent tree", D46): the parent is chosen in the Parent row's pop-over, a tree of radios (`data-tree`) whose
 // rows are `data-tree-item` (the item's id, `""` for "Top level"), with the line "Chosen" (`data-tree-chosen`) and the
-// button `action=to` "Move". `parent` is the id of the wanted parent, `""` for the top level.
+// button `action=to` "Move". `parent` is the id of the wanted parent, `""` for the top level. With `find`, that text is
+// typed into the Find field first (WP-161). Returns the number of folds it opened by their summaries.
 const parentPop = `${qa('[data-side] details[data-pop]')}.find(d => d.querySelector('[data-tree]'))`;
-async function chooseParent(t, id, parent, label) {
+async function chooseParent(t, id, parent, label, {find} = {}) {
   await t.go(itemUrl(id));
   await t.click(`${parentPop}.querySelector(':scope > summary')`);
   await t.until(`${parentPop}.open`, 'the Parent pop-over opened');
@@ -2350,11 +2352,20 @@ async function chooseParent(t, id, parent, label) {
   const radio = `${row}.querySelector('input[type=radio][value="${parent}"]')`;
   assert.ok(await t.js(`!!${radio}`), `the parent tree has a row with a radio for ${label} (${parent || 'top level'})`);
   assert.ok(await t.js(`${radio}.closest('label').textContent.includes(${j(label)})`), `the row of ${parent || 'top level'} names ${label}: ${await t.js(`${row}.textContent.trim()`)}`);
+  if (find !== undefined) {
+    const field = `${parentPop}.querySelector('[data-tree-search]')`;
+    await t.click(field);
+    await t.type(find);
+    await t.until(`${field}.value === ${j(find)}`, `Find holds ${j(find)}`);
+    await t.until(`${row}.checkVisibility()`, `Find ${j(find)} shows the row of ${label}`);
+  }
   // A row inside a closed branch is reached as a user does: each fold around it is opened by its summary.
+  let folds = 0;
   for (let fold = 0; fold < 64; ++fold) {
     const outer = `(() => { let last = null; for (let d = ${row}.parentElement.closest('details'); d && ${tree}.contains(d); d = d.parentElement.closest('details')) if (!d.open) last = d; return last; })()`;
     if (!(await t.js(`!!${outer}`))) break;
     await t.click(`${outer}.querySelector(':scope > summary')`, {left: true});
+    ++folds;
   }
   await t.click(`${radio}.closest('label')`);
   await t.until(`${radio}.checked`, `${label} is ticked`);
@@ -2367,6 +2378,7 @@ async function chooseParent(t, id, parent, label) {
   await t.submitted(() => t.click(`${parentPop}.querySelector('button[name=action][value=to]')`), 'Move', 200);
   assert.equal(await t.js(`location.pathname`), `/items/${id}`, 'Move goes back to the item page');
   assert.deepEqual(await t.js(`[...${tree}.querySelectorAll('input[type=radio]:checked')].map(b => b.value)`), [parent], `the stored parent is ${label}: the page drawn after Move ticks it`);
+  return folds;
 }
 await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   const {a, b} = await itemTabs('links');
@@ -5242,6 +5254,623 @@ for (const [width, touch] of vimVariants) {
       await eventually(async () => (await columnOf(s, T4)) === home, 'Undo put the card back');
       bad.done();
     });
+  }
+
+  // ================================================================ M11: the parent tree and the stage page (WP-161)
+  // These cells run on a store of their own (`m11`: a copy of `store-v12` with the items of `m11_store` in browser.rs, and
+  // no repository). Every expectation is a sentence of DESIGN.md §10.2 "Parent tree" (D46) or "The stage page" (D47); a
+  // cell whose page does not meet it stays as it is and is listed in KNOWN_RED with its finding. Each run of a cell that
+  // writes takes items of its own (`m11Take`), so that BROWSER_REPEAT works.
+  {
+    const m11Tab = (label, o = {}) => openTab({origin: origins.m11, width: 1280, label, ...o});
+    const m11Items = await poolOf('m11');
+    const m11Used = {};
+    const m11Take = prefix => {
+      const n = m11Used[prefix] = (m11Used[prefix] ?? 0) + 1;
+      const title = `${prefix} ${String(n).padStart(2, '0')}`;
+      const id = m11Items.get(title);
+      assert.ok(id, `browser.rs made no "${title}" on m11: raise its count in m11_store`);
+      return {id, title};
+    };
+    const [TA, TB, TC, TD] = ['Tree root A', 'Tree branch B', 'Tree twig C', 'Tree leaf D'].map(title => m11Items.get(title));
+    const pathOfD = 'Tree root A › Tree branch B › Tree twig C › Tree leaf D';
+    const m11File = id => readFileOf('m11', `items/${id}.md`);
+    const storedParent = async id => /^parent = "(.*)"$/m.exec(await m11File(id))?.[1] ?? '';
+    const shown = (t, expression) => t.js(seen(expression));
+    const flat = expression => `(${expression})?.textContent.replace(/\\s+/g, ' ').trim()`;
+
+    // ---------------------------------------------------------------- parent.tree: the parts of a pop-over with the tree
+    // `pop` is an expression for the `details[data-pop]` that holds the tree; every part is found by its hook, role or name.
+    const treeParts = pop => {
+      const root = `${pop}.querySelector('[data-tree]')`;
+      return {
+        pop, root,
+        summary: `${pop}.querySelector(':scope > summary')`,
+        row: id => `${root}.querySelector('li[data-tree-item="${id}"]')`,
+        radio: id => `${root}.querySelector('li[data-tree-item="${id}"] input[type=radio][name=parent][value="${id}"]')`,
+        fold: id => `${root}.querySelector('li[data-tree-item="${id}"] > details')`,
+        find: `${pop}.querySelector('[data-tree-search]')`,
+        count: `${pop}.querySelector('[data-tree-count]')`,
+        chosen: `${pop}.querySelector('[data-tree-chosen=""]')`,
+        move: `${pop}.querySelector('button[name=action][value=to]')`,
+        cancel: `${pop}.querySelector('a[data-cancel]')`,
+      };
+    };
+    const itemTree = treeParts(parentPop);
+    const editorTree = treeParts(`${qa('details[data-pop]')}.find(d => d.querySelector('[data-tree]'))`);
+    // What Cancel puts back: the ticked radios, the Find text and every fold of the tree in document order.
+    const treeState = (t, p) => t.js(`({ticked: [...${p.root}.querySelectorAll('input[type=radio]:checked')].map(b => b.value),
+      find: ${p.find}.value, folds: [...${p.root}.querySelectorAll('details')].map(d => d.open)})`);
+    const openPop = async (t, p) => { await t.click(p.summary); await t.until(`${p.pop}.open`, 'the pop-over opened'); await t.frames(); };
+    const openFold = async (t, p, id) => {
+      await t.click(`${p.fold(id)}.querySelector(':scope > summary')`, {left: true});
+      await t.until(`${p.fold(id)}.open`, `the branch of ${id} opened`);
+    };
+    const tickRow = async (t, p, id) => { await t.click(`${p.radio(id)}.closest('label')`); await t.until(`${p.radio(id)}.checked`, `the row of ${id} is ticked`); };
+    const typeFind = async (t, p, text) => {
+      await t.click(p.find);
+      await t.type(text);
+      await t.until(`${p.find}.value === ${j(text)}`, `Find holds ${j(text)}`);
+      await t.frames();
+    };
+    // The closed state of every fold around a row, inside the tree, the nearest first.
+    const foldsAround = (t, p, id) => t.js(`[...(function* (el) { for (let d = el.parentElement.closest('details'); d && ${p.root}.contains(d); d = d.parentElement.closest('details')) yield d.open; })(${p.row(id)})]`);
+
+    // "the Find field … filters case-insensitively by the title, a row stays when it or a row below it matches and the
+    // branches with a match open; `data-tree-count` reads "n of N"; `data-tree-chosen` is rewritten with the path of the
+    // ticked radio"; a branch is "closed unless it is on the path to the chosen row or holds a match".
+    await check('parent.tree.open-a-branch-find-choose-move', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      await openPop(t, p);
+      const bad = collect();
+      bad.eq(await t.js(`${p.fold(TA)}.open`), false, 'the branch "Tree root A" is closed: the item is at the top level');
+      bad.ok(!await shown(t, p.row(TB)), '"Tree branch B" is inside the closed branch');
+      await openFold(t, p, TA);
+      bad.ok(await shown(t, p.row(TB)), 'opening "Tree root A" shows "Tree branch B"');
+      bad.ok(!await shown(t, p.row(TC)), '"Tree twig C" stays inside the closed branch "Tree branch B"');
+      await typeFind(t, p, 'LEAF d');
+      await t.until(`${seen(p.row(TD))} && !${seen(p.row(T5))} && !${seen(p.row(T4))}`, 'Find "LEAF d" shows "Tree leaf D" and hides the roots that do not match')
+        .catch(e => bad.ok(false, e.message));
+      for (const [row, name] of [[TA, 'Tree root A'], [TB, 'Tree branch B'], [TC, 'Tree twig C']]) bad.ok(await shown(t, p.row(row)), `"${name}" stays: a row below it matches`);
+      bad.ok(await t.js(`${p.fold(TB)}.open && ${p.fold(TC)}.open`), 'the branches that hold the match are open');
+      const count = await t.js(`${flat(p.count)} ?? ''`);
+      const n = /^(\d+) of (\d+)$/.exec(count);
+      bad.ok(n && Number(n[1]) >= 1 && Number(n[1]) < Number(n[2]) && await shown(t, p.count), `data-tree-count reads "n of N" with n below N: ${j(count)}`);
+      await tickRow(t, p, TD);
+      await t.until(`${flat(p.chosen)} === ${j(pathOfD)} && ${seen(p.chosen)}`, 'the line "Chosen" shows the path of "Tree leaf D"')
+        .catch(async e => bad.ok(false, `${e.message}: ${j(await t.js(flat(p.chosen)))}`));
+      bad.done();
+      await t.submitted(() => t.click(p.move), 'Move', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Move goes back to the item page');
+      assert.equal(await storedParent(id), TD, 'the item is stored under "Tree leaf D"');
+    });
+
+    // "[Cancel] restores only what the pop-over changed: the checked radio, the Find text and the folds".
+    await check('parent.tree.cancel-restores-the-radio-the-find-text-and-the-folds', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree cancel');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      const file = await m11File(id);
+      await openPop(t, p);
+      const before = await treeState(t, p);
+      await openFold(t, p, TA);
+      await typeFind(t, p, 'twig');
+      await t.until(seen(p.row(TC)), 'Find "twig" shows "Tree twig C"');
+      await tickRow(t, p, TC);
+      const changed = await treeState(t, p);
+      assert.ok(j(changed.ticked) !== j(before.ticked) && changed.find !== before.find && j(changed.folds) !== j(before.folds), 'the pop-over changed the radio, the Find text and the folds');
+      await t.click(p.cancel);
+      await t.frames();
+      const bad = collect();
+      bad.eq(await treeState(t, p), before, 'Cancel puts back the ticked radio, the Find text and the folds');
+      if (!await t.js(`${p.pop}.open`)) await openPop(t, p);
+      bad.ok(await shown(t, p.row(T5)), 'with the Find text gone the roots that did not match show again');
+      bad.ok(!await shown(t, p.row(TB)), 'the branch "Tree root A" is closed again');
+      bad.eq(posts(t, `/items/${id}/move`).length, 0, 'Cancel posts nothing');
+      bad.eq(await m11File(id), file, 'Cancel writes nothing');
+      bad.done();
+    });
+
+    // "Esc in the field clears it and does nothing else"; "Esc and a click outside only close".
+    await check('parent.tree.esc-and-a-click-outside-only-close', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree esc');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      const file = await m11File(id);
+      await openPop(t, p);
+      await openFold(t, p, TA);
+      await typeFind(t, p, 'twig');
+      await t.until(seen(p.row(TC)), 'Find "twig" shows "Tree twig C"');
+      await tickRow(t, p, TC);
+      await t.click(p.find);
+      await t.key('Escape');
+      await t.frames();
+      const bad = collect();
+      bad.eq(await t.js(`${p.find}.value`), '', 'Esc in Find clears it');
+      bad.ok(await t.js(`${p.pop}.open`), 'Esc in Find leaves the pop-over open');
+      bad.eq((await treeState(t, p)).ticked, [TC], 'Esc in Find keeps the ticked radio');
+      await t.until(seen(p.row(T5)), 'with Find empty the other rows show again').catch(e => bad.ok(false, e.message));
+      const kept = await treeState(t, p);
+      await t.tabTo(p.move, {max: 60});
+      await t.key('Escape');
+      await t.until(`!${p.pop}.open`, 'Esc closes the pop-over').catch(e => bad.ok(false, e.message));
+      bad.eq(await treeState(t, p), kept, 'Esc keeps the radio, the Find text and the folds');
+      await openPop(t, p);
+      await t.click(q('h1'));
+      await t.until(`!${p.pop}.open`, 'a click outside closes the pop-over').catch(e => bad.ok(false, e.message));
+      bad.eq(await treeState(t, p), kept, 'a click outside keeps the radio, the Find text and the folds');
+      bad.eq(posts(t, `/items/${id}/move`).length, 0, 'nothing is posted');
+      bad.eq(await m11File(id), file, 'nothing is written');
+      bad.done();
+    });
+
+    // §11 M11: "keyboard only" — Tab, Enter, typing and the arrow keys reach Find, a row and Move.
+    await check('parent.tree.keyboard-only', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree keyboard');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      await t.tabTo(p.summary, {max: 120});
+      await t.key('Enter');
+      await t.until(`${p.pop}.open`, 'Enter on the summary opens the pop-over');
+      await t.tabTo(p.find, {max: 12});
+      await t.type('leaf');
+      await t.until(`${seen(p.row(TD))} && !${seen(p.row(T5))}`, 'Find "leaf" shows "Tree leaf D"');
+      const onRadio = `(() => { const a = document.activeElement; return a?.matches('input[type=radio]') && ${p.root}.contains(a) ? a : null; })()`;
+      await t.tabTo(onRadio, {max: 12});
+      for (const key of [...Array(12).fill('ArrowDown'), ...Array(12).fill('ArrowUp')]) {
+        if (await t.js(`${p.radio(TD)}.checked`)) break;
+        await t.key(key);
+      }
+      assert.ok(await t.js(`${p.radio(TD)}.checked && document.activeElement === ${p.radio(TD)}`), 'the arrow keys reach and tick "Tree leaf D"');
+      await t.until(`${flat(p.chosen)} === ${j(pathOfD)}`, 'the line "Chosen" shows the path of "Tree leaf D"');
+      await t.tabTo(p.move, {max: 40});
+      await t.submitted(() => t.key('Enter'), 'Move by Enter', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Move goes back to the item page');
+      assert.equal(await storedParent(id), TD, 'the item is stored under "Tree leaf D"');
+    });
+
+    // §11 M11: "320 px still reaches Move".
+    await check('parent.tree.320px-reaches-move', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree 320', {width: 320});
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      await openPop(t, p);
+      await openFold(t, p, TA);
+      await tickRow(t, p, TB);
+      await t.reveal(p.move);
+      const r = await t.rect(p.move);
+      assert.ok(r && r.w > 0 && r.x >= 0 && r.right <= 320, `Move lies inside the 320 px window: ${j(r)}`);
+      assert.equal(await t.js(`${p.move}.disabled`), false, 'Move is on');
+      await t.submitted(() => t.click(p.move), 'Move at 320 px', 200);
+      assert.equal(await storedParent(id), TB, 'the item is stored under "Tree branch B"');
+    });
+
+    // The suite's helper `chooseParent` (§11 M11, WP-161 line): it opens each closed fold around the row by its summary;
+    // here the row really sits inside three closed branches. With `find`, the Find field opens them instead.
+    await check('parent.tree.helper-opens-the-folds-around-a-row-in-a-closed-branch', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree helper');
+      await t.go(itemUrl(id));
+      assert.deepEqual(await foldsAround(t, itemTree, TD), [false, false, false], '"Tree leaf D" sits inside three closed branches');
+      assert.equal(await chooseParent(t, id, TD, 'Tree leaf D'), 3, 'the helper opened the three folds by their summaries');
+      assert.equal(await storedParent(id), TD, 'the item is stored under "Tree leaf D"');
+    });
+    await check('parent.tree.helper-with-find', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree helper find');
+      assert.equal(await chooseParent(t, id, TC, 'Tree twig C', {find: 'twig c'}), 0, 'Find opened the branches that hold the match');
+      assert.equal(await storedParent(id), TC, 'the item is stored under "Tree twig C"');
+    });
+
+    // "A Move to the parent the item already has … writes nothing and returns to the item page as after a move".
+    await check('parent.tree.move-to-the-current-parent-writes-nothing', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree same parent');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      const file = await m11File(id);
+      await openPop(t, p);
+      assert.deepEqual((await treeState(t, p)).ticked, [''], '"Top level" is ticked: the item is at the top level');
+      await t.submitted(() => t.click(p.move), 'Move to the same parent', 200);
+      assert.equal(await t.page(), itemUrl(id), 'it returns to the item page');
+      assert.equal(await m11File(id), file, 'the item file is unchanged, its place among its siblings too');
+    });
+
+    // "A stale save (409) draws the item page again with the Parent pop-over open, `data-unsaved`, the chosen radio ticked
+    // with its path open, the plain sentence and the current version beside it … nothing is written".
+    await check('parent.tree.stale-move-keeps-the-choice', async () => {
+      const {id} = m11Take('Tree mover');
+      const a = await m11Tab('tree stale A'), b = await m11Tab('tree stale B');
+      const p = itemTree;
+      await a.go(itemUrl(id));
+      const form = `${p.root}.closest('form')`;
+      const version = `${form}.querySelector('[name=hash]')?.value`;
+      const seenVersion = await a.js(version);
+      await openPop(a, p);
+      for (const fold of [TA, TB, TC]) await openFold(a, p, fold);
+      await tickRow(a, p, TD);
+      await chooseParent(b, id, TA, 'Tree root A');
+      await a.submitted(() => a.click(p.move), 'the stale Move', 409);
+      const bad = collect();
+      bad.ok(await a.js(`${p.pop}.open`), 'the Parent pop-over is drawn open');
+      bad.ok(await a.js(`${form}?.hasAttribute('data-unsaved')`), 'its form carries data-unsaved');
+      bad.eq(await a.js(`[...${p.root}.querySelectorAll('input[type=radio]:checked')].map(b => b.value)`), [TD], 'the chosen row "Tree leaf D" is ticked');
+      bad.eq(await foldsAround(a, p, TD), [true, true, true], 'the path to the chosen row is open');
+      bad.ok(await a.js(`${version} !== ${j(seenVersion)}`), 'the form carries the current version');
+      bad.eq(await storedParent(id), TA, 'nothing is written: the item stays where tab B put it');
+      bad.done();
+    });
+
+    // §10.2 "(2) The editor page's Parent field": a value with the title of the ticked row (`data-tree-chosen="title"`,
+    // its `title` the path of "Chosen"), a "Choose…" pop-over with the same tree and no "Wider view", its radios posted
+    // with the page's one form.
+    const editorForm = `${q('input[name=title]')}.form`;
+    const editorSave = `[...${editorForm}.querySelectorAll('button[type=submit]')].find(b => !b.name && b.checkVisibility())`;
+    const valueLine = `${editorForm}.querySelector('[data-tree-chosen="title"]')`;
+    await check('parent.tree.editor.choose-and-save', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree editor');
+      const p = editorTree;
+      await t.go(`/items/${id}/edit`);
+      await openPop(t, p);
+      const bad = collect();
+      bad.eq(await t.js(`!!${p.pop}.querySelector('a[href$="/move"]')`), false, 'the editor\'s pop-over has no "Wider view"');
+      await typeFind(t, p, 'leaf');
+      await t.until(seen(p.row(TD)), 'Find "leaf" shows "Tree leaf D"');
+      await tickRow(t, p, TD);
+      await t.until(`${flat(valueLine)} === 'Tree leaf D'`, 'the Parent value shows the title of the ticked row')
+        .catch(async e => bad.ok(false, `${e.message}: ${j(await t.js(flat(valueLine)))}`));
+      bad.eq(await t.js(`${valueLine}.getAttribute('title')`), pathOfD, 'its title is the path of "Chosen"');
+      await t.key('Escape');
+      await t.until(`!${p.pop}.open`, 'Esc closes the pop-over').catch(e => bad.ok(false, e.message));
+      bad.eq((await treeState(t, p)).ticked, [TD], 'Esc only closes: "Tree leaf D" stays ticked');
+      bad.done();
+      await t.submitted(() => t.click(editorSave), 'Save', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Save goes to the item page');
+      assert.equal(await storedParent(id), TD, 'the item is stored under "Tree leaf D"');
+    });
+    await check('parent.tree.editor.cancel-restores-only-the-pop-over', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree editor cancel');
+      const p = editorTree;
+      await t.go(`/items/${id}/edit`);
+      const file = await m11File(id);
+      const loaded = await t.js('performance.timeOrigin');
+      await t.click(q('input[name=title]'));
+      await t.key('End');
+      await t.type(' typed');
+      const title = await t.js(`${q('input[name=title]')}.value`);
+      const value = await t.js(flat(valueLine));
+      await openPop(t, p);
+      const before = await treeState(t, p);
+      await openFold(t, p, TA);
+      await typeFind(t, p, 'twig');
+      await t.until(seen(p.row(TC)), 'Find "twig" shows "Tree twig C"');
+      await tickRow(t, p, TC);
+      await t.until(`${flat(valueLine)} === 'Tree twig C'`, 'the Parent value follows the tick');
+      await t.click(p.cancel);
+      await t.frames();
+      const bad = collect();
+      bad.eq(await t.js('performance.timeOrigin'), loaded, 'the pop-over\'s Cancel stays on the editor page');
+      bad.eq(await treeState(t, p), before, 'Cancel puts back the ticked radio, the Find text and the folds');
+      bad.eq(await t.js(`${q('input[name=title]')}.value`), title, 'the typed title is not the pop-over\'s: Cancel keeps it');
+      bad.eq(await t.js(flat(valueLine)), value, 'the Parent value names the restored row again');
+      bad.eq(posts(t, /^\/items\//).length, 0, 'nothing is posted');
+      bad.eq(await m11File(id), file, 'nothing is written');
+      bad.done();
+    });
+
+    // The images of the Parent pop-over: from 1280 px "an overlay … so that nothing of the main column moves", and "the tree's
+    // list scrolls inside the panel … so that [Move] and [Cancel] stay in view while the panel is open".
+    const mainPlaces = t => t.js(`[...document.querySelectorAll('[data-item] *')].filter(e => !e.closest('[data-side]') && !e.querySelector('[data-side]') && e.offsetParent).slice(0, 80)
+      .map(e => { let x = 0, y = 0; for (let n = e; n; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; } return [e.tagName, x, y, e.offsetWidth, e.offsetHeight]; })`);
+    for (const width of [1280, 1920]) for (const scheme of SCHEMES) {
+      await check(`parent.tree.look.${width}px.${scheme}`, async () => {
+        const height = width === 1920 ? 1080 : 800;
+        const t = await m11Tab(`tree look ${width} ${scheme}`, {width, height, scheme});
+        const p = itemTree;
+        await t.go(itemUrl(T3));
+        const bad = collect();
+        const before = await mainPlaces(t);
+        bad.ok(before.length > 0, 'the main column has parts to measure');
+        await openPop(t, p);
+        bad.eq(await mainPlaces(t), before, 'nothing of the main column moves when the pop-over opens');
+        await typeFind(t, p, 'leaf');
+        await t.until(seen(p.row(TD)), 'Find "leaf" shows "Tree leaf D"');
+        await tickRow(t, p, TD);
+        for (const [what, part] of [['Move', p.move], ['Cancel', p.cancel]]) {
+          const r = await t.rect(part);
+          bad.ok(r && r.w > 0 && r.y >= 0 && r.bottom <= height && r.x >= 0 && r.right <= width, `${what} is in view while the panel is open: ${j(r)}`);
+        }
+        await t.shot(`m11-parent-tree-${width}-${scheme}`);
+        bad.done();
+      });
+    }
+
+    // ---------------------------------------------------------------- stages.page: GET and POST /items/{id}/workflow, …/preview
+    const stagePage = id => `/items/${id}/workflow`;
+    const stageForm = `${q('input[name=needs_present]')}?.form`;
+    // The cards a user sees that have a name field, in order; the blank card's name is "".
+    const cardsJs = `${qa('input[name=stage_name]')}.map(i => i.closest('li')).filter(li => li?.checkVisibility())`;
+    const cardNames = t => t.js(`${cardsJs}.map(li => li.querySelector('[name=stage_name]').value)`);
+    const named = t => cardNames(t).then(names => names.filter(Boolean));
+    const cardAt = i => `${cardsJs}.at(${i})`;
+    const cardNamed = name => `${cardsJs}.find(li => li.querySelector('[name=stage_name]').value === ${j(name)})`;
+    const saveStages = `[...${stageForm}.querySelectorAll('button')].filter(b => b.checkVisibility() && b.textContent.trim() === 'Save stages').at(-1)`;
+    const addStage = `${stageForm}.querySelector('button[name=add_stage]')`;
+    const rowButton = (card, action) => `${card}.querySelector('button[name=action][value=${action}]')`;
+    const storedStages = async id => (await m11File(id)).split('[[todo.stages]]').slice(1).map(b => b.split(/\n\[/)[0]).map(b => ({
+      id: /^id = "(.*)"$/m.exec(b)?.[1], name: /^name = "(.*)"$/m.exec(b)?.[1], status: /^status = "(.*)"$/m.exec(b)?.[1] ?? 'not_started',
+      needs: JSON.parse(/^needs = (\[.*\])$/m.exec(b)?.[1] ?? '[]'),
+    }));
+    const rename = async (t, card, name) => {
+      const field = `${card}.querySelector('[name=stage_name]')`;
+      await t.click(field);
+      await t.selectAll();
+      await t.type(name);
+      await t.until(`${field}.value === ${j(name)}`, `the name field holds ${j(name)}`);
+    };
+    const onboarding = ['Request Okta PAM OPA', 'Provision Slurm account', 'Send welcome mail'];
+
+    // "the heading "Stages of TITLE" with "Back to item", the line "Started from workflow NAME. …" (`data-origin`), then
+    // the editor of D42: the graph … beside the cards of the stages (name, needs options, up, down, remove, "Add stage")
+    // … [Save stages] and [Cancel] (a link to the item). The form is one `form[data-draft]` with the item's `hash`, one
+    // `was` per stage id that was drawn …; it has no description field"; "`POST` redirects to the item and the item's
+    // stages are the draft's" (§11 M11); a stage kept by `id` keeps it.
+    await check('stages.page.add-rename-need-save', async () => {
+      const {id, title} = m11Take('Stage todo');
+      const t = await m11Tab('stages add');
+      const before = await storedStages(id);
+      await t.go(stagePage(id));
+      const bad = collect();
+      bad.eq(await t.js(flat(q('h1'))), `Stages of ${title}`, 'the heading');
+      bad.eq(await t.js(flat(q('[data-origin]'))), 'Started from workflow New user account. These stages belong to this todo; the workflow is not changed.', 'the line data-origin');
+      bad.ok(await t.js(`[...document.querySelectorAll('main a')].some(a => a.textContent.trim() === 'Back to item' && a.getAttribute('href') === ${j(itemUrl(id))})`), '"Back to item" links to the item');
+      bad.eq(await t.js(`${stageForm}.querySelector('a[data-cancel]')?.getAttribute('href')`), itemUrl(id), 'Cancel is a link to the item');
+      bad.ok(await t.js(`${stageForm}.matches('form[data-draft]') && !!${stageForm}.querySelector('input[name=hash]')?.value`), 'one form[data-draft] with the item\'s hash');
+      bad.eq(await t.js(`[...${stageForm}.querySelectorAll('input[name=was]')].map(i => i.value)`), before.map(s => s.id), 'one was per stage id drawn');
+      bad.eq(await t.js(`[...${stageForm}.elements].filter(e => /description/.test(e.name)).length`), 0, 'no description field');
+      bad.eq(await named(t), onboarding, 'a card for each stage');
+      bad.ok(await shown(t, q('[data-dag]')), 'the graph is drawn');
+      await rename(t, cardAt(0), 'Request access');
+      await t.click(addStage);
+      await t.until(`${cardsJs}.filter(li => li.querySelector('[name=stage_name]').value).length === 4`, '"Add stage" adds a card');
+      const added = cardAt(3);
+      await rename(t, added, 'Badge photo');
+      const need = `[...${added}.querySelectorAll('input[name=need]')].find(b => b.closest('label').textContent.includes('Request access'))`;
+      bad.ok(await t.js(`!!${need}`), 'the new card offers "Request access" as a need');
+      bad.done();
+      await t.click(`${need}.closest('label')`);
+      await t.until(`${need}.checked`, 'the need is ticked');
+      await t.submitted(() => t.click(saveStages), 'Save stages', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Save goes to the item');
+      const after = await storedStages(id);
+      const stored = collect();
+      stored.eq(after.map(s => s.name), ['Request access', ...onboarding.slice(1), 'Badge photo'], 'the item\'s stages are the draft\'s');
+      stored.eq(after[0]?.id, before[0].id, 'the renamed stage keeps its id');
+      stored.eq(after[3]?.needs, [after[0]?.id], '"Badge photo" needs "Request access"');
+      stored.ok(/^workflow = "onboarding"$/m.test(await m11File(id)), 'the todo still names the workflow it started from');
+      stored.done();
+    });
+
+    // "the list "What saving does" (`data-effects`, rewritten by the preview), the box `drop` where a stage with a status
+    // other than `not_started` or with a note goes ("Drop STAGE, which has a note"; native `required` while it is shown)";
+    // "a save that drops a stage with a status or a note without `drop` is 422 and writes nothing, with it it writes"; "a
+    // removed stage takes its status and note and the needs that named it with it" (§11 M11).
+    await check('stages.page.remove-with-drop', async () => {
+      const {id} = m11Take('History todo');
+      const t = await m11Tab('stages drop');
+      const before = await storedStages(id);
+      assert.equal(before[0]?.status, 'in_progress', 'browser.rs started the first stage');
+      await t.go(stagePage(id));
+      const drops = qa('input[name=drop]');
+      const bad = collect();
+      bad.eq(await t.js(`${drops}.length`), 0, 'no box drop while no stage goes');
+      await t.click(rowButton(cardAt(0), 'remove'));
+      await t.until(`${drops}.length === 1 && ${drops}[0].checkVisibility()`, 'the preview draws the box drop').catch(e => bad.ok(false, e.message));
+      bad.ok(posts(t, `/items/${id}/workflow/preview`).length >= 1, 'the draft went to the preview');
+      bad.ok(await t.js(`!!${drops}[0]?.required`), 'the box is required while it is shown');
+      const label = await t.js(`${flat(`${drops}[0]?.closest('label')`)} ?? ''`);
+      bad.ok(label.startsWith('Drop Request Okta PAM OPA, which '), `the box says "Drop STAGE, which …": ${j(label)}`);
+      const effects = await t.js(`${flat(q('[data-effects]'))} ?? ''`);
+      bad.ok(!effects.includes('Nothing is removed') && effects.includes('Request Okta PAM OPA'), `"What saving does" names the stage that goes: ${j(effects)}`);
+      bad.done();
+      await t.click(saveStages);
+      await delay(800);
+      assert.equal(posts(t, `/items/${id}/workflow`).length, 0, 'Save with the box not ticked posts nothing: the box is required');
+      assert.equal(await t.page(), stagePage(id), 'the page stays');
+      await t.click(`${drops}[0].closest('label')`);
+      await t.until(`${drops}[0].checked`, 'the box is ticked');
+      await t.submitted(() => t.click(saveStages), 'Save stages', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Save goes to the item');
+      const after = await storedStages(id);
+      assert.deepEqual(after.map(s => s.name), onboarding.slice(1), 'the first stage is removed');
+      assert.deepEqual(after.map(s => s.needs), [[], [before[1].id]], 'the needs that named it go with it');
+    });
+
+    // "`POST …/preview` writes nothing and answers the fragment with the effects list" (§11 M11); the graph is the draft's.
+    await check('stages.page.preview-writes-nothing', async () => {
+      const {id} = m11Take('Stage todo');
+      const t = await m11Tab('stages preview');
+      await t.go(stagePage(id));
+      const file = await m11File(id);
+      const name = 'Provision the account';
+      await rename(t, cardAt(1), name);
+      const bad = collect();
+      await t.until(`(${q('[data-dag]')}?.outerHTML ?? '').includes(${j(name)})`, 'the graph is drawn again with the typed name').catch(e => bad.ok(false, e.message));
+      bad.ok(posts(t, `/items/${id}/workflow/preview`).some(r => r.status === 200), 'the preview answered 200');
+      bad.ok(await shown(t, q('[data-effects]')), '"What saving does" is still there');
+      bad.eq(posts(t, `/items/${id}/workflow`).length, 0, 'nothing is saved');
+      bad.eq(await m11File(id), file, 'the preview writes nothing');
+      bad.done();
+    });
+
+    // "stale (409): the page again with the typed draft, the current status of every kept stage, the current hash beside it,
+    // `data-unsaved`, a stage that exists in the item and not in `was` put back as a card marked "added elsewhere", a kept
+    // card whose name, needs or place differ from the item now marked "In the item now: named X …" (the differing parts
+    // only; the sentence says how many cards are marked …)"; nothing is written.
+    await check('stages.page.stale-save-keeps-the-draft', async () => {
+      const {id} = m11Take('Stage todo');
+      const a = await m11Tab('stages stale A'), b = await m11Tab('stages stale B');
+      await a.go(stagePage(id)); await b.go(stagePage(id));
+      const version = `${stageForm}.querySelector('input[name=hash]').value`;
+      const seenVersion = await a.js(version);
+      await rename(b, cardAt(1), 'Renamed in B');
+      await b.click(addStage);
+      await b.until(`${cardsJs}.filter(li => li.querySelector('[name=stage_name]').value).length === 4`, '"Add stage" adds a card in B');
+      await rename(b, cardAt(3), 'Added in B');
+      await b.submitted(() => b.click(saveStages), 'B saves', 200);
+      const written = await m11File(id);
+      await rename(a, cardAt(0), 'Typed in A');
+      await a.submitted(() => a.click(saveStages), 'the stale save', 409);
+      const bad = collect();
+      bad.eq(await a.page(), stagePage(id), 'the page is drawn again');
+      bad.ok(await a.js(`${stageForm}.hasAttribute('data-unsaved')`), 'the form carries data-unsaved');
+      bad.eq(await a.js(`${cardAt(0)}.querySelector('[name=stage_name]').value`), 'Typed in A', 'the typed draft is kept');
+      bad.ok(await a.js(`${version} !== ${j(seenVersion)}`), 'the current hash is beside the draft');
+      bad.ok(await a.js(`(${flat(cardNamed('Added in B'))} ?? '').toLowerCase().includes('added elsewhere')`), 'the stage that B added is put back as a card marked "added elsewhere"');
+      const second = await a.js(`${flat(cardAt(1))} ?? ''`);
+      bad.ok(second.includes('In the item now: named Renamed in B'), `the card that B renamed says "In the item now: named Renamed in B": ${j(second.slice(0, 240))}`);
+      const marked = await a.js(`${cardsJs}.filter(li => li.textContent.includes('In the item now:')).length`);
+      const sentence = await a.js(`${flat(q('[role=alert]'))} ?? ''`);
+      bad.ok(marked >= 1 && sentence.includes(`${marked} card${marked === 1 ? ' is' : 's are'} marked`), `the sentence says how many cards are marked (${marked}): ${j(sentence)}`);
+      bad.eq(await m11File(id), written, 'the stale save writes nothing');
+      bad.done();
+    });
+
+    // "no script: the workflow editor's no-script form (each action posts the form and the server draws it again), Save the
+    // last button"; "a blank name removes the stage" is how a card's name typed into the blank card becomes a stage.
+    await check('stages.page.without-javascript', async () => {
+      const {id} = m11Take('Stage todo');
+      const t = await m11Tab('stages nojs', {script: false});
+      await t.go(stagePage(id));
+      const file = await m11File(id);
+      const bad = collect();
+      bad.ok(!await shown(t, addStage), 'the script\'s "Add stage" is not shown');
+      const add = `${stageForm}.querySelector('button[name=action][value=add]')`;
+      bad.ok(await shown(t, add), 'the form\'s own "+ Add stage" is shown');
+      await rename(t, cardAt(-1), 'Nojs stage');
+      const step = async (button, what, want) => {
+        await t.submitted(() => t.click(button), what, 200);
+        bad.eq(await t.js('location.pathname'), stagePage(id), `${what}: the server draws the page again`);
+        bad.eq(await named(t), want, `${what}: the cards`);
+      };
+      await step(add, '+ Add stage', [...onboarding, 'Nojs stage']);
+      await step(rowButton(cardNamed('Nojs stage'), 'up'), 'Move stage 4 up', [onboarding[0], onboarding[1], 'Nojs stage', onboarding[2]]);
+      await step(rowButton(cardAt(0), 'remove'), 'Remove stage 1', [onboarding[1], 'Nojs stage', onboarding[2]]);
+      await step(`${stageForm}.querySelector('button[name=action][value=draw]')`, 'Draw again', [onboarding[1], 'Nojs stage', onboarding[2]]);
+      // The first stage of `onboarding` carries a note, so the server draws the box `drop` for it.
+      const drop = `${stageForm}.querySelector('input[name=drop]')`;
+      bad.ok(await t.js(`!!${drop}?.required && ${drop}.checkVisibility()`), 'without a script the server draws the required box drop');
+      bad.eq(await m11File(id), file, 'no action writes');
+      bad.eq(await t.js(`[...${stageForm}.querySelectorAll('button')].filter(b => b.checkVisibility()).at(-1)?.textContent.trim()`), 'Save stages', 'Save is the last button');
+      bad.done();
+      await t.click(`${drop}.closest('label')`);
+      await t.until(`${drop}.checked`, 'the box drop is ticked');
+      await t.submitted(() => t.click(saveStages), 'Save stages', 200);
+      assert.equal(await t.page(), itemUrl(id), 'Save goes to the item');
+      assert.deepEqual((await storedStages(id)).map(s => s.name), [onboarding[1], 'Nojs stage', onboarding[2]], 'the item\'s stages are the draft\'s');
+    });
+
+    // "the new-item page (a second submit button "Create and edit stages" posting `then=stages`, for a todo; the workflow
+    // select … gets a last choice "None, my own stages" (value `-` …))"; "the stage page of the new todo says "These stages
+    // belong to this todo." with `data-origin` and no "Started from"" (§11 M11); the todo "has no `workflow` key and one
+    // stage "Done""; "a todo with one stage: the stage's "✕" is disabled".
+    let ownStages = 0;
+    await check('stages.page.own-stages-from-the-new-item-page', async () => {
+      const title = `Own stages todo ${String(++ownStages).padStart(2, '0')}`;
+      const t = await m11Tab('stages own');
+      await t.go('/items/new?kind=todo');
+      const select = q('select[name=workflow]');
+      const then = q('button[name=then][value=stages]');
+      const bad = collect();
+      bad.eq(await t.js(`(o => o && [o.value, o.textContent.trim()])(${select}?.options[${select}.options.length - 1])`), ['-', 'None, my own stages'], 'the last choice of the workflow select');
+      bad.eq(await t.js(`${flat(then)} ?? null`), 'Create and edit stages', 'the second submit button');
+      bad.done();
+      await t.click(q('input[name=title]'));
+      await t.type(title);
+      await choose(t, select, 'None, my own stages');
+      await t.submitted(() => t.click(then), 'Create and edit stages', 200);
+      const page = await t.page();
+      const made = /^\/items\/([0-9A-Z]{26})\/workflow$/.exec(page);
+      assert.ok(made, `then=stages sends the new todo to its stage page: ${page}`);
+      const text = await m11File(made[1]);
+      const own = collect();
+      own.eq(await t.js(flat(q('[data-origin]'))), 'These stages belong to this todo.', 'the line data-origin');
+      own.ok(!await t.js(`document.body.innerText.includes('Started from')`), 'no "Started from"');
+      own.eq(await named(t), ['Done'], 'the one stage "Done"');
+      own.eq(await t.js(`${rowButton(cardAt(0), 'remove')}?.disabled`), true, 'the only stage\'s ✕ is disabled');
+      own.ok(text.includes(`title = ${j(title)}`), 'the stored title');
+      own.ok(!/^workflow = /m.test(text), 'the todo has no workflow key');
+      own.done();
+    });
+
+    // "States: a todo with one stage: the stage's "✕" is disabled" — while the page is open, too.
+    await check('stages.page.the-only-stage-cannot-be-removed', async () => {
+      const {id} = m11Take('One stage todo');
+      const t = await m11Tab('stages only');
+      await t.go(stagePage(id));
+      const remove = rowButton(cardAt(0), 'remove');
+      const bad = collect();
+      bad.eq(await named(t), ['Done'], 'one stage');
+      bad.eq(await t.js(`${remove}.disabled`), true, 'the ✕ of the only stage is disabled when the page is drawn');
+      await rename(t, cardAt(0), 'Done and dusted');
+      await t.frames();
+      bad.eq(await t.js(`${remove}.disabled`), true, 'the ✕ of the only stage stays disabled after its name is typed');
+      bad.done();
+    });
+
+    // "a note: 404 with the sentence "only a todo has stages"".
+    await check('stages.page.a-note-is-404', async () => {
+      const t = await m11Tab('stages note');
+      await t.go(stagePage(N2), 404);
+      assert.ok((await t.js('document.body.innerText')).includes('only a todo has stages'), 'the sentence "only a todo has stages"');
+    });
+
+    // "Reached from the item page's Stages section (a "Stages" header line with the origin, "Started from workflow NAME" or,
+    // for a todo with no workflow, "Own stages", and the button "Edit stages"), the editor page's details column (a row
+    // "Stages — N stages" with the link "Edit stages", for a todo that exists)".
+    await check('stages.page.reached-from-the-item-and-the-editor', async () => {
+      const {id: own} = m11Take('One stage todo');
+      const t = await m11Tab('stages links');
+      const link = id => `[...document.querySelectorAll('a')].find(a => a.getAttribute('href') === ${j(stagePage(id))})`;
+      const bad = collect();
+      await t.go(itemUrl(T1));
+      bad.eq(await t.js(`${flat(link(T1))} ?? null`), 'Edit stages', 'the item page has "Edit stages"');
+      bad.ok(await t.js(`document.body.innerText.includes('Started from workflow New user account')`), 'the item page says "Started from workflow New user account"');
+      await t.go(`/items/${T1}/edit`);
+      bad.eq(await t.js(`${flat(link(T1))} ?? null`), 'Edit stages', 'the editor has "Edit stages"');
+      bad.ok(await t.js(`document.body.innerText.includes('3 stages')`), 'the editor\'s row says "3 stages"');
+      await t.go(itemUrl(own));
+      bad.eq(await t.js(`${flat(link(own))} ?? null`), 'Edit stages', 'a todo with its own stages has "Edit stages"');
+      bad.ok(await t.js(`document.body.innerText.includes('Own stages')`), 'its item page says "Own stages"');
+      bad.done();
+    });
+
+    // The images of the stage page, with the box `drop` shown (T1's first stage is done and has a note). Nothing is saved.
+    for (const width of [1280, 1920]) for (const scheme of SCHEMES) {
+      await check(`stages.page.look.${width}px.${scheme}`, async () => {
+        const height = width === 1920 ? 1080 : 800;
+        const t = await m11Tab(`stages look ${width} ${scheme}`, {width, height, scheme});
+        await t.go(stagePage(T1));
+        const bad = collect();
+        bad.ok(await shown(t, q('[data-dag]')), 'the graph is drawn');
+        bad.eq(await named(t), onboarding, 'a card for each stage');
+        await t.click(rowButton(cardAt(0), 'remove'));
+        await t.until(`${qa('input[name=drop]')}.length === 1`, 'the box drop').catch(e => bad.ok(false, e.message));
+        await t.reveal(saveStages);
+        bad.ok(await shown(t, saveStages), '"Save stages" is shown');
+        await t.shot(`m11-stage-page-${width}-${scheme}`);
+        bad.done();
+      });
+    }
   }
 
   // ------------------------------------------------------------ summary and teardown
