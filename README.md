@@ -191,12 +191,20 @@ one form that you save once.
 
 ![The editor page: body, preview and details](docs/img/web-editor.png)
 
+To move an item, press the pencil beside **Parent** on its page. The pop-over holds the whole
+tree: open a branch with its triangle, pick a row and press **Move**. **Now under** names the
+current parent and **Chosen** your pick. The item itself and everything below it are not offered,
+so no choice can make a cycle. **Find a parent…** narrows the rows by title when scripts are on.
+**Wider view** shows the same tree as a page, where the search is an ordinary form and works
+without scripts. The editor page and the New item page have the same tree behind **Choose…**.
+
 In the TUI, the header tells you where you are and the bottom row hints at the keys. Press `1`
 for Items, `2` for open todos by due date, `3` for Board, `4` for Workflows and `S` for Sync;
 `Enter` on a row opens the item. `/` filters the items, `Ctrl-P` or `:` opens a searchable
 palette of the current view's actions and `u` syncs now. In Items, `z` changes the sort order,
 `#` filters by label, `[` and `]` step through the states, `f` cycles the kind and `0` clears every
-filter. In Board, `h`/`l` choose a column, `H`/`L` move the card to the next column, `J`/`K`
+filter, `m` moves the item under another parent (see below) and `J`/`K` move it among its
+siblings. In Board, `h`/`l` choose a column, `H`/`L` move the card to the next column, `J`/`K`
 move it within its column, `m` picks a column, `U` undoes the move, and `N`, `f`, `r`, `C`, `D`
 add a column, change its label, rename the label, change its colour and remove it. Press `?` for
 the view's keys, or `F1` while the filter line has the keyboard (there `?` is part of the query);
@@ -214,6 +222,27 @@ the view's keys, or `F1` while the filter line has the keyboard (there `?` is pa
  ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────╯
  a add · t todo · T child todo · e edit · : commands · ? help
  noted  Cluster board  Items
+```
+
+In the TUI, `m` in Items asks for the new parent. The prompt lists the whole tree as an outline,
+"Top level" first, with the current parent marked `(now)`. The item itself and everything below
+it are left out. Type to filter the rows by their text, press Enter to move the item to the end of
+the chosen parent's children, and Esc to cancel. A row with seven or more
+ancestors ends with "in PARENT", so that deep rows stay readable.
+
+```
+ ╭ new parent of “Onboard new user: A. Lovelace” ─────────────────────────────╮
+ │   Top level                                                                │
+ │ › Operations (now)                                                         │
+ │     Onboard new user: G. Hopper                                            │
+ │     Rebuild the login node                                                 │
+ │   Order spare disks                                                        │
+ │   Renew the TLS certificate                                                │
+ │   Retire the old scratch file system                                       │
+ │   Order a replacement PSU                                                  │
+ │   Runbook: Slurm                                                           │
+ │ ›                                                                          │
+ ╰───────────────────────────────────────────────────enter accept · esc cancel╯
 ```
 
 Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
@@ -242,6 +271,56 @@ noted tree
 Stage names are yours to choose; stage statuses are `not_started`, `in_progress`, `blocked`,
 `done` and `skipped`. Todos copy their stages when created. Later workflow edits affect future
 todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
+
+The stages of a todo belong to that todo, whether they came from a workflow or not. **Stages**
+on the item page says where they started, "Started from workflow NAME" or "Own stages", and
+**Edit stages** opens the stage page. It shows the stages as cards beside their graph. Rename,
+reorder, add and remove stages and tick what each one needs, then press **Save stages**: the
+whole list is saved in one change, and **What saving does** says what it will remove. A stage
+that has a status other than not started, or a note, goes only when you tick the box for it. A
+todo keeps at least one stage. If the todo changed meanwhile, nothing is saved and the page
+shows your draft again, marking what differs in the todo now.
+
+To start a todo with no ready-made workflow, choose **None, my own stages** in the workflow list
+of the New item page, or press **Create and edit stages** to make the todo and open its stage
+page. The todo gets one stage, **Done**, and no workflow. On the command line:
+
+```sh
+noted add --own-stages 'Plan the move'
+noted todo stage add '@Plan the move' 'Pack the boxes'
+noted todo stage add '@Plan the move' 'Book movers' --after 1
+noted todo stage rename '@Plan the move' Pack 'Pack the boxes now'
+noted todo stage mv '@Plan the move' 'Book movers' 1
+noted todo stage rm '@Plan the move' 'Book movers'
+```
+
+A stage is named by its ID, its number or a unique start of its name. `noted todo needs` sets
+what a stage waits for.
+
+In the TUI, `t` and `T` ask which workflow the new todo starts from; the last choice is **None,
+my own stages**. On a terminal of at least 120 columns and 28 rows, the preview of a todo in Items
+and the Item view's **Stages** panel draw the stage graph when some stage waits for another and
+the drawing fits the pane. In the Item view, `Tab` moves the focus from the stage list into that
+graph. There `h`, `j`, `k`, `l` or the arrow keys walk from stage to stage along the edges, and
+the keys of the list act on the stage that the graph has selected: `r` renames it, `n` sets its
+needs, `s` its status, `Space` ticks it, `a` adds a stage after it, `J` and `K` move it and `d`
+removes it (after asking). `Tab` again goes on to the next panel and `Shift-Tab` back to the list.
+On a smaller terminal the list works as before and there is no graph focus.
+
+```
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶› ◐ Provision Slu…─┬─▶  ○ Send welcome … │
+ │                      ╰─────────────────────╯                     │
+ │                                                                  │
+ │   ● Request Okta PAM OPA  done                                   │
+ │     └ Confirm the request. …                                     │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  │
+ │   Waiting for the project code                                   │
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │
+ │   OPA, Provision Slurm account                                   │
+ ╰──────────────────────────────────────────────────────────────────╯
+ space tick · s status · n needs · h previous layer · l next layer · tab region · : commands · ? help
+```
 
 In the TUI, `e` edits the item's Markdown body. `Ctrl-S` saves (with Vim keys on, which is the
 default, `:w` saves too), `F2` toggles the Markdown preview, and `Esc` asks before leaving with
