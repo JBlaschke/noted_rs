@@ -2314,6 +2314,12 @@ async fn the_short_cards_and_the_save_row_belong_to_the_stage_page_only() {
             "background: var(--bg)",
         ],
     );
+    // The control that has the focus is scrolled to above the row: the height of the row (a
+    // control, two paddings and the border) and a gap are kept free at the foot of main.
+    has(
+        "main:has(.stage-edit)",
+        &["scroll-padding-block-end: calc(var(--control-h) + 2 * var(--s3) + 1px + var(--s2))"],
+    );
     has(
         ".stage-edit .stage-needs {",
         &["max-height", "overflow-y: auto"],

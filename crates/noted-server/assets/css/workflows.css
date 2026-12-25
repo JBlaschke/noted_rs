@@ -107,8 +107,10 @@
 
   /* Save and Cancel stay in view at the foot of the stages column, over the cards that scroll by.
      The page scrolls inside main, and a sticky box keeps off the padding of its scroller: the
-     negative offset puts the row on the edge of the window, where no card shows under it. */
+     negative offset puts the row on the edge of the window, where no card shows under it. Tab and
+     a scroll to a control stop above the row: main keeps room for its height and a gap. */
   .stage-edit > .button-row { position: sticky; inset-block-end: calc(-1 * var(--s5)); z-index: 3; margin: 0; padding-block: var(--s3); border-top: 1px solid var(--line); background: var(--bg); }
+  main:has(.stage-edit) { scroll-padding-block-end: calc(var(--control-h) + 2 * var(--s3) + 1px + var(--s2)); }
 }
 
 @media (min-width: 1280px) {
