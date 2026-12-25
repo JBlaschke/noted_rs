@@ -2912,7 +2912,9 @@ item by item (below). These hold for every WP of this milestone:
   `config.rs`'s constants and the engine sites of `noted-sync` that name "schema 2" (WP-171);
   (c) **§4.7**, which M11 closed: WP-170 has replaced its bullet "Git resources (M11, D48)" by
   "Schema 3 and repositories (M12, D50)", and no package edits it again; (d) a new crate and its
-  package line of `Cargo.lock` (WP-174a). **Not lifted:** no external dependency, no fixture (a
+  package line of `Cargo.lock` (WP-174a); (e) **`noted-core/src/store/watch.rs`**, closed since M9:
+  the paths that the store's watcher watches and only those, so that a clone under `.noted/` costs
+  no inotify watch (WP-174a; Q51). **Not lifted:** no external dependency, no fixture (a
   test makes a repository with `ops::add_repository` on a copy of `store-v12` or `store-basic`,
   and a schema 3 store by editing the `noted.toml` of a copy), no bundle rebuild, nothing of
   `js/core.js`, no other declaration, route, hook, `Cargo.toml` or `Cargo.lock` line. A package
@@ -3028,6 +3030,7 @@ copies a command. WP-180 is written by a model that wrote none of WP-178.
 | `noted-sync/src/{engine,conflicts,clone,remote}.rs`, `engine/checkpoint.rs`, `tests/{schema,sync,files,transport}.rs`, `noted-server/tests/sync_api.rs`, `noted-server/src/api.rs` (only if the constants are not enough) | WP-171 (the schema sites and the tests of §11 "What changes in the present tests (M12)") → WP-172b (the new cases in `noted-sync/tests/{schema,sync}.rs`) |
 | `crates/noted-git/**` | WP-174a (`Cargo.toml`, `lib.rs`, `env.rs`, `text.rs`, `fake.rs`, the stubs of `real.rs`, `inspect.rs`, `clone.rs`, `update.rs`, `tests/{calls,env,clean,boundary}.rs`) → WP-174b (`real.rs`, `tests/real_git.rs`, the `RealGit` lines of `boundary.rs`) → WP-175 (`inspect.rs`, `clone.rs`, `update.rs`, `tests/actions.rs`, the action cases of `real_git.rs`) |
 | `Cargo.lock`, `crates/noted/Cargo.toml`, `crates/noted-tui/Cargo.toml` | WP-174a alone (one dependency line in each manifest, one package line) |
+| `noted-core/src/store/watch.rs`, `noted-core/tests/watch.rs` (new) | WP-174a alone (the watched paths, `repositories.md` §5.1a; no public item) |
 | `crates/noted/src/{main,cli}.rs`, `cmd/{repo,doctor,items,archive}.rs`, `tests/{repo_commands,files_commands,skeleton}.rs` | WP-171 (`cmd/doctor.rs`: line 165 and the line that names the store's schema) → WP-176 (everything else; `main.rs`: the `mod repo;` line and the schema notice) |
 | `noted-tui/src/{app,keymap,worker,lib}.rs`, `tests/architecture.rs` | WP-177a (`OpRequest::{AddRepository, EditRepository}`, their arms of `perform`, `Snapshot::clone_dirs`) → WP-177b (`Effect::{Git, CancelGit}`, `Msg::{GitProgress, GitDone}`, `gitjob.rs` with its `pub mod` line in `lib.rs`, the keys `c`, `u`, `s`, `p`, `y`, `Stop git`) |
 | `noted-tui/src/views/{item,items}.rs`, `tests/{item,items,resources}.rs`, snapshots `item__*` | WP-177a (the panel's rows, the keys `g`, `r`, `e`, `d`, the empty line, `links()`) → WP-177b (the state line, the keys of the git worker) |
@@ -3170,13 +3173,15 @@ classifier, the merge) · wave 2 · After: WP-171 and WP-172a merged
 * Look at it: nothing.
 * Size: **6 h**. It gates WP-175, WP-177a and WP-178.
 
-**WP-174a — `noted-git`: the calls, the environment, clean text and `FakeGit`** · Tier **H** ·
+**WP-174a — `noted-git`: the calls, the environment, clean text and `FakeGit`; and the store's watcher** · Tier **H** ·
 second review with WP-174b (the two make one reviewed unit) · wave 2 · After: WP-172a merged
 * Owns: `crates/noted-git/` (new: `Cargo.toml`, `src/{lib,env,text,fake}.rs`, the stubs `real.rs`
   (WP-174b), `inspect.rs`, `clone.rs`, `update.rs` (WP-175), `tests/{calls,env,clean,boundary}.rs`);
   one dependency line in `crates/noted/Cargo.toml` and in `crates/noted-tui/Cargo.toml`; the
   package line of `Cargo.lock` (made by `cargo build --offline`: no download, and no external
-  crate); of `docs/DESIGN.md` only what tier H allows, listed in the report.
+  crate); of `noted-core`, **only** `src/store/watch.rs` and `tests/watch.rs` (new; the one `noted-core`
+  file of this package, lifted from M9's freeze: Q51); of `docs/DESIGN.md` only what tier H allows,
+  listed in the report.
 * Do: D52, `DESIGN.md` §5.8 (rules 1 to 4 are this package's) and `repositories.md` §6 and §8.3. **The declarations** of §5.8
   (`GitRunner`, `GitCall`, `GitArg`, `Mode`, `CallKind`, `GitOutput`, `Cancel`, `Target`,
   `CloneOptions`, `UpdateOptions`, `CloneState`, `CloneOutcome`, `UpdateOutcome`, `GitReport`,
@@ -3191,16 +3196,29 @@ second review with WP-174b (the two make one reviewed unit) · wave 2 · After: 
   the sentences of §6.9 (`GitFailure`'s `Display`) and `FakeGit` (a queue of answers and a log of
   the calls, a plain item, not behind a feature). If `GitCall` needs a field to name the
   directory that the size watch of WP-174b reads, WP-174a adds it to §5.8 (tier H) and says so.
+  **The store's watcher** (D51, `repositories.md` §5.1a, `DESIGN.md` §5.3 "store"): today `watch`
+  gives `notify` the store root with `RecursiveMode::Recursive`, which on Linux is one inotify watch
+  per directory, `.noted/repos/` included; afterwards it watches the root without recursion, and
+  `items/`, `workflows/`, `blobs/` with it when each is a directory, and nothing under `.noted/`.
+  `watch_plan(root, is_dir)` (pure) gives the list, `needs_scan(root, paths)` (pure) is the
+  callback's rule moved out with today's truth table, and `run` asks for the plan after every scan
+  and watches what is new. No public item changes; the failure fallback (periodic scans) stays. It
+  is merged before WP-175, the first package that makes a clone.
 * Accept: the cases "`noted-git`, with `FakeGit`" of §11 that need no real process, each line by
   a test: the argument vectors as lists, in order; the environment (`GIT_DIR` of the test
   process is not passed); the mode and the timeout of each call; `GitArg::value`; `clean_line`;
   `choose_mode`; every failure sentence; `boundary.rs`: `noted-git` is a dependency of `noted`
   and `noted-tui` only, and `noted-core`, `noted-sync`, `noted-archive`, `noted-server` and
   `noted-highlight` do not list it; `cargo build --workspace --locked` with the new `Cargo.lock`;
-  `cargo +1.88 build --workspace --locked`; the three gates.
+  `cargo +1.88 build --workspace --locked`; the three gates. **The watcher:** the case "The store's
+  watcher" of §11 (`watch_plan` exactly as listed, with a recording closure; `needs_scan` with
+  today's truth table, written first against the present code; a real watcher gives no wake for
+  `.noted/repos/` and one for `items/`; a `workflows/` made later is watched; the Linux-only count
+  of `inotify wd:` lines is written and **run where Linux is, the report says if it was not**);
+  every present test that subscribes to the change feed passes unchanged.
 * Tests that change: none.
 * Look at it: nothing.
-* Size: **5 h**.
+* Size: **6 h** (5 for the crate, 1 for the watcher).
 
 **WP-174b — `noted-git`: `RealGit`, supervision and the real-`git` tests** · Tier **H** · second
 review (processes; hostile repositories) · wave 3 · After: WP-174a merged
@@ -3446,8 +3464,8 @@ WP-178 · wave 6, beside WP-179 · After: WP-178 and WP-161 merged
 * Size: **6 h**.
 
 **Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed time:
-WP-171 6, WP-172a 6, WP-172b 7, WP-173 6, WP-174a 5, WP-174b 7, WP-175 8, WP-176 6, WP-177a 5,
-WP-177b 7, WP-178 8, WP-179 4, WP-180 6: **81 hours** of work in all. M11 had sized 26 hours for
+WP-171 6, WP-172a 6, WP-172b 7, WP-173 6, WP-174a 6, WP-174b 7, WP-175 8, WP-176 6, WP-177a 5,
+WP-177b 7, WP-178 8, WP-179 4, WP-180 6: **82 hours** of work in all. M11 had sized 26 hours for
 a reference only; M12 is bigger because the owner asked for a clone: a process runner in a crate
 of its own, a schema, and two front ends that show only what `git` has answered. With three workers and the order above, the longest package of each wave
 sets the time: wave 1 6, wave 2 7, wave 3 7, wave 4 8, wave 5 7, wave 6 6, so **about 41 hours of
@@ -3465,6 +3483,7 @@ default so that no package waits):
 | Q46 | A password in the TUI: copy the command, or suspend the TUI? | copy (`y`) | about 3 h in WP-177b; a clone becomes a sequence with no progress |
 | Q47 | Does removing a repository resource remove the clone? | no (as for files, Q23) | yes: a synced delete from another device would remove work on this one; refused by R1 and R2 |
 | Q48 | An Open button for the repository's web page? | none | `git_web` again, or derived for `OWNER/REPO` and GitHub addresses: about 3 h in WP-172b and WP-178 |
+| Q51 | May WP-174a change `store/watch.rs` so that the store's watcher does not watch `.noted/`? | yes: root without recursion, `items/`, `workflows/`, `blobs/` with it; about 1 h in WP-174a | no: a clone costs an inotify watch per directory on Linux, and Q44's default becomes the user-data directory (about 2 h in WP-175 and WP-176) |
 
 WP-170 has written the bullet "M12" of `AGENTS.md` (after "M11"): what is unfrozen and lifted,
 what stays, the look and the report, in short; the orchestrator keeps it.

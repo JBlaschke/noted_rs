@@ -446,11 +446,11 @@ by symlink if they want.
 
 *Why under `.noted/`:* it is the device's own directory (`DESIGN.md` §4.1: `draft-*/`, `local.toml`,
 `credentials.toml`, `index.json` are all there), it is already in the store's `.gitignore`, it
-travels with the store when the folder is moved, and the store's watcher and reconcile do not
-look into it (`store/watch.rs:23-48` reacts only to `noted.toml`, `items/`, `workflows/` and
-`blobs/` and the root itself; `reconcile.rs` hashes docs and writes `.noted/index.json`). Sync
-walks docs from the index and not the directory, so nothing in `.noted/repos/` is ever pushed
-(R2). *Rejected:* **the user's data directory** (`~/Library/Application Support/noted/repos/STOREID/…`
+travels with the store when the folder is moved, and reconcile does not look into it
+(`reconcile.rs` hashes docs and writes `.noted/index.json`). Sync walks docs from the index and not
+the directory, so nothing in `.noted/repos/` is ever pushed (R2). **The store's watcher did look
+into it** (the first version of this section said it did not: that was true of the filter and not
+of the watches), and §5.1a changes it. *Rejected:* **the user's data directory** (`~/Library/Application Support/noted/repos/STOREID/…`
 on macOS: a path with a space, far from the store, and a second place to find after the store is
 moved; its one advantage is that a store kept in a folder that a cloud-sync tool copies (Dropbox,
 iCloud, Syncthing) would not have its clones copied: **that is Q44, with default `.noted/repos`**);
@@ -462,6 +462,54 @@ one repository collide, and it says nothing to a person).
 A user who wants the clones on another disk makes `.noted/repos` a symlink: the runner checks
 that the **final component** `ITEMID-RID` is a real directory (`symlink_metadata`), not that
 `.noted/repos` is not a link.
+
+### 5.1a The store's watcher does not watch `.noted/` (R170-3; Q51)
+
+**What it does today.** `Store::subscribe` (`store/mod.rs:638-648`; `noted serve`, `app.rs:161`, and
+`noted tui`, `app.rs:1242`, call it) starts `store/watch.rs`, which gives one `notify` watcher the
+store root with `RecursiveMode::Recursive` (`watch.rs:23-50`). Only the callback filters by path
+(`noted.toml`, `items/`, `workflows/`, `blobs/` and the root itself start a scan). That is free on
+macOS, where FSEvents is one stream for the tree and notify drops the events itself
+(`notify-8.2.2/src/fsevent.rs:540-584`), and **not free on Linux**: the inotify backend walks the
+tree when the watch is set and adds **one watch per directory** (`inotify.rs:402-420`), and it adds a
+watch for every directory that is made under a recursive watch afterwards (`inotify.rs:61-77`). A
+clone of a large repository is thousands of directories: thousands of watches, walked at every start
+of the TUI and of the server, against `fs.inotify.max_user_watches`; when the limit is hit the watch
+fails (`ErrorKind::MaxFilesWatch`, `inotify.rs:390`, `:451-453`) and the store falls back to scans
+every 200 ms (`watch.rs:55-63`), so a clone could turn live refresh into polling without a word.
+*Read in the source, not measured: the lab is macOS, which has no inotify and no `/proc`.*
+
+**What it does after WP-174a** (the choice; Q51 can overrule it). The watcher watches exactly:
+
+1. the **store root, not recursively**: `noted.toml` changes, and the creation, removal or rename of
+   `items/`, `workflows/`, `blobs/` and `.noted/` are seen;
+2. each of **`items/`, `workflows/` and `blobs/`, recursively, when it exists and is a directory**
+   (a symlink is not followed, as `with_follow_symlinks(false)` already says);
+3. **nothing under `.noted/`**, nor any other directory of the root.
+
+So the number of inotify watches is one plus the directories of those three, **whatever number of
+clones the store has**. What counts as an event is unchanged: the callback keeps today's rule
+(`needs_scan`: an error, `need_rescan`, or a non-access event on the root, `noted.toml` or a path
+under the three directories). Nothing a user sees changes, except that a change under `.noted/`,
+which the filter dropped already, is no longer delivered at all.
+
+*How it is written* (WP-174a; all private, no public item changes, `Store::subscribe` and
+`watch::start` keep their signatures): `watch_plan(root, is_dir) -> Vec<(PathBuf, RecursiveMode)>`
+is a pure function (the root with `NonRecursive`, then each of `items`, `workflows`, `blobs` with
+`Recursive` in that order when `is_dir` says so; it asks about those three names and nothing else);
+`needs_scan(root, paths) -> bool` is the callback's rule, moved out unchanged; and `run` asks for
+the plan again **after every scan** and watches what is new (a `workflows/` made after the start),
+which the 5-second rescan already covers in the meantime. A `watch` that fails sends the store to
+periodic scans as today. *Not tried:* inotify itself (no Linux here: the Linux-only test of §12
+counts the watches of the process in `/proc/self/fdinfo` and is written, and is run where Linux is),
+and a store on a network file system (no events there either way).
+
+**The cost, for Q44 and Q51.** The change is about 1 hour of WP-174a (§15), because the file is a
+`noted-core` file that M9's freeze closed: it is **lifted** item by item (§14). The other answer to
+Q51 is to leave the watcher alone and accept the Linux cost, and then Q44's default should be the
+user-data directory (outside the root, so no watch at all), which costs about 2 hours in WP-175 and
+WP-176. The default keeps the clone beside the store and fixes the watcher, because the watcher
+watching `.noted/` is wrong whatever lives there (`index.json` is rewritten on every scan).
 
 ### 5.2 Finding it
 
@@ -1328,7 +1376,7 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
 
 ## 12. Tests (D53)
 
-**No test needs the network or a terminal.** Four layers, each for what it can show.
+**No test needs the network or a terminal.** Four layers, each for what it can show, and one more case for a file that is not `noted-git`'s (item 5).
 
 1. **Pure tests** (`noted-core`, no process): the address table of §6.2 (every accepted form and
    each refusal with its sentence, including the three ssh-host forms of E3, `file://`, `ext::`, a
@@ -1385,6 +1433,20 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    that `noted repo path` and `repo status` without a clone run no `git` (the file stays empty).
    The browser's tests are `tower::oneshot` requests as for every page.
 
+5. **The store's watcher** (`noted-core`, WP-174a; §5.1a): `watch_plan` on a root that has `items/`,
+   `workflows/`, `blobs/` and `.noted/repos/A-B/.git/objects/ab/` returns exactly the root with
+   `NonRecursive` and the three directories with `Recursive`, in that order, and the closure that
+   says "is a directory" is asked about those three names and nothing else (a recording closure);
+   with `workflows/` absent it returns three entries; `needs_scan` has today's truth table (true for
+   the root, `noted.toml`, `items/…`, `workflows/…`, `blobs/…`; false for `.noted/index.json`,
+   `.noted/repos/A-B/.git/HEAD`, `README.md` and a path outside the root; first written and run
+   against the **present** code, so that it shows nothing changed); a real watcher on a temporary
+   root: files and directories made under `.noted/repos/` give **no wake** in 2 s and a write under
+   `items/` gives one within 10 s, and a `workflows/` made after the start is watched after the
+   next scan; on Linux only (`#[cfg(target_os = "linux")]`, not run on macOS, and the report says
+   so) the `inotify wd:` lines of `/proc/self/fdinfo/*` do not grow when 200 directories are made
+   under `.noted/repos/` and grow when 20 are made under `items/`.
+
 **`#[ignore]`d, each with its reason:** `network_clone` (`#[ignore = "needs the internet and the
 repository named by NOTED_TEST_REPO"]`: an https clone of a repository the owner names, then
 `update`; it exists so that the one thing no other test shows, a real transport, can be run by a
@@ -1432,7 +1494,7 @@ merge message and the message that hands the owner preview 1 say it first):
 that `noted repo add` is the step that raises his store (and so should be tried on a **copy** of the
 store first: `cp -R STORE STORE-copy`, then `noted --store STORE-copy repo add …`); that opening,
 syncing and `doctor` never raise it; that `git` runs only on `noted repo clone` and `update`; where
-the clone is and how to find it (`noted repo path`); that the clone is not synced; and Q43 to Q48.
+the clone is and how to find it (`noted repo path`); that the clone is not synced; and Q43 to Q51.
 
 ## 14. What M12 unfreezes and lifts, item by item (`DESIGN.md` §3 "Changed (M12)")
 
@@ -1446,6 +1508,7 @@ the clone is and how to find it (`noted repo path`); that the clone is not synce
 | `ops::{add_repository, edit_repository, pin_repository}` with `NewRepository`, `RepositoryPatch`, `PinChange` | WP-173 |
 | the routes `POST /items/{id}/repositories` and `POST /items/{id}/repositories/{rid}`; `pages/repositories.rs`; the hooks `data-repo`, `data-clone`, `data-copy`, `data-pin`; the lines of `css/item.css` and `js/ui.js` | WP-178 |
 | `noted repo` (six subcommands), `cmd/repo.rs`, the lines of `cmd/{doctor,items}.rs` | WP-176 |
+| `noted-core/src/store/watch.rs` (the paths the store's watcher watches, §5.1a; no public item) and `noted-core/tests/watch.rs` (new) | WP-174a |
 | `OpRequest::{AddRepository, EditRepository}`, `Effect::{Git, CancelGit}`, `Msg::{GitProgress, GitDone}`, `gitjob.rs`, the keys of §10.2 | WP-177a, WP-177b |
 
 *Lifted from the M9 and M10 "frozen" rules:* (1) the stored format: the keys `git`, `git_ref`,
@@ -1453,7 +1516,7 @@ the clone is and how to find it (`noted repo path`); that the clone is not synce
 `ops::schema` and `config.rs`'s constants, and the engine sites of `noted-sync` that name "schema 2"
 (WP-171); (3) **§4.7**, which the M11 rule said no package edits: WP-170 edits it (the bullet "Git
 resources (M11, D48)" is replaced by "Schema 3 and repositories (M12, D50)"); no package edits it
-again; (4) a new crate and its lock line (WP-174a). **Not lifted:** no external dependency, no
+again; (4) a new crate and its lock line (WP-174a); (5) **`noted-core/src/store/watch.rs`**, a file that no package of M9 to M11 touched and that M9's freeze closed: the paths it watches, and only those (§5.1a, WP-174a; Q51). **Not lifted:** no external dependency, no
 fixture (the repositories of the tests are made by `ops::add_repository` on a copy of `store-v12`),
 nothing of `js/core.js`, the CodeMirror bundle, no other route, hook, `Cargo.toml` or
 `Cargo.lock` line.
@@ -1468,7 +1531,7 @@ Details and Accept lists are `docs/PLAN.md` M12. Hours are agent hours of one wo
 | 172a | The pure part: checks, limits, `repository.rs` | H | 6 | this design | yes (an address that must never become an option) |
 | 172b | The stored format and its merge | H | 7 | 171, 172a | yes (a stored format; merge) |
 | 173 | The three ops | M | 6 | 172b | no |
-| 174a | `noted-git`: calls, environment, clean text, `FakeGit` | H | 5 | 172a | with 174b |
+| 174a | `noted-git`: calls, environment, clean text, `FakeGit`; **and the store's watcher** (§5.1a) | H | 6 | 172a | with 174b |
 | 174b | `noted-git`: `RealGit`, supervision, real-git tests | H | 7 | 174a | yes (processes; hostile repositories) |
 | 175 | `inspect`, `clone`, `update` and their one write | H | 8 | 173, 174b | yes (what `noted` does to a clone) |
 | 176 | `noted repo` and `doctor` | M | 6 | 175 | no |
@@ -1498,19 +1561,21 @@ way to a *clone* from the command line: it needs the format (172b), the one writ
 actions (175), and the commands (176). **Preview 2** (after WP-180) is everything, and the
 README. Between wave 2 and wave 3 `Resource` can carry the three keys and no op writes them: a
 store with a repository by hand edit shows it as a repository in the core and as a link with no
-address in the front ends (a window in which no preview is cut). Total **81 hours**; with three
-workers about 41 hours of waves (35 to preview 1).
+address in the front ends (a window in which no preview is cut). Total **82 hours**; with three
+workers about 41 hours of waves (35 to preview 1). WP-174a carries the watcher (1 of its 6 hours)
+rather than WP-171, which gates WP-172b on the critical path: 172a → 174a → 174b is 6 + 6 + 7 = 19
+hours, as 172a → 172b → 173 is 6 + 7 + 6, so the path stays 33 hours.
 
 **Shared files, in order** (`PLAN.md` M12 has the full table): `noted-core/src/{item,store/mod}.rs`
 WP-171 (the schema lines) → WP-172b (the classifier's level 3, the format); `noted-core/src/ops.rs`
-WP-172b (the lines that build a `Resource`: the three keys as `None`) → WP-173 (the three ops); `noted-core/src/limits.rs` and `repository.rs` WP-172a;
+WP-172b (the lines that build a `Resource`: the three keys as `None`) → WP-173 (the three ops); `noted-core/src/limits.rs` and `repository.rs` WP-172a; `noted-core/src/store/watch.rs` and `tests/watch.rs` WP-174a alone;
 `noted-tui/src/{app,keymap,worker}.rs` WP-177a (the two `OpRequest` arms) → WP-177b
 (`Effect::Git`, `Msg::Git*`, the keys); `noted-tui/src/views/item.rs` and its snapshots WP-177a →
 WP-177b; `noted-server/src/{lib,app,assets}.rs` WP-178 (its lines only); `crates/noted/src/cli.rs`
 and `cmd/{doctor,items}.rs` WP-176; `README.md` WP-179; `docs/DESIGN.md` this design, then a tier H
 package only where tier H allows.
 
-## 16. Questions for the owner (`DESIGN.md` §12, Q43 to Q48)
+## 16. Questions for the owner (`DESIGN.md` §12, Q43 to Q51)
 
 Most important first. None repeats an answer already given (Q30, Q31, and the four of
 `ui-feedback-2.md`).
@@ -1518,8 +1583,9 @@ Most important first. None repeats an answer already given (Q30, Q31, and the fo
 | # | Question | Default | The other answer costs |
 |---|---|---|---|
 | Q43 | `OWNER/REPO` (the GH CLI form): clone from GitHub over HTTPS always, or run `gh repo clone` when `gh` is on `PATH`? | **HTTPS always** (§6.2) | `gh` path: about 3 hours in WP-175 and a second set of tests that I could not run here (no network); the protocol becomes a setting of each device, so two devices can have different `origin`s for one reference |
-| Q44 | Where does a clone live? | **`STORE/.noted/repos/`** (§5.1): found beside the store, one hidden directory | A user-data directory (`~/.local/share/noted/repos/STORE-ID/…`): safe from a store that a file-sync tool (iCloud, Dropbox) copies, harder to find; about 2 hours in WP-175 and WP-176 (the store id, the path of `doctor`'s notes) |
+| Q44 | Where does a clone live? | **`STORE/.noted/repos/`** (§5.1): found beside the store, one hidden directory | A user-data directory (`~/.local/share/noted/repos/STORE-ID/…`): safe from a store that a file-sync tool (iCloud, Dropbox) copies, harder to find, and it needs no change of the store's watcher (Q51); about 2 hours in WP-175 and WP-176 (the store id, the path of `doctor`'s notes). The default costs 1 hour of WP-174a for the watcher (§5.1a) and a store folder that a sync tool copies |
 | Q45 | Full history by default? | **Full clone** (§6.6); `--depth N` on the CLI for one device | Shallow or blobless by default: a pin older than the tip cannot be restored on a shallow clone; blobless makes `switch` need the network (breaks R1's line between local and net calls) |
 | Q46 | When git wants a password in the TUI: copy the command (`y`), or suspend the TUI and give git the terminal? | **Copy** (§10.3) | Suspending: about 3 hours in WP-177b (as `Effect::Edit` does for `$EDITOR`); a clone becomes a sequence the TUI cannot show progress for |
 | Q47 | Does deleting a repository resource delete the clone? | **No**, as for files (Q23; §7.7) | Yes: a synced delete from another device would remove work on this one; refused by R1 and R2 unless the owner insists |
 | Q48 | An Open button for the repository's web page? | **None** in M12: the address is shown as text | `git_web` again, or derived for `OWNER/REPO` and `https://github.com/…`: about 3 hours in WP-172b and WP-178, one more key to merge |
+| Q51 | May WP-174a change `noted-core/src/store/watch.rs` so that the store's watcher does not watch `.noted/` (§5.1a)? | **Yes**: the root without recursion, `items/`, `workflows/` and `blobs/` with it, nothing under `.noted/`; about 1 hour in WP-174a; no Linux cost for a clone | No: the file stays closed, a clone costs a watch per directory on Linux (read in notify's source, not measured), a full `max_user_watches` turns live refresh into polling, and Q44's default should become the user-data directory (about 2 hours in WP-175 and WP-176) |

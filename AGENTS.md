@@ -349,7 +349,10 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     (WP-177a, WP-177b). Lifted: the keys `git`, `git_ref`, `git_pin` of `[[resources]]` (a stored
     format, WP-172b); the classifier of `store::required_schema`, `ops::schema` and the sites of
     `noted-sync` that name "schema 2" (WP-171); §4.7, which WP-170 has written ("Schema 3 and
-    repositories (M12, D50)") and no package edits again. **Not lifted:** no external
+    repositories (M12, D50)") and no package edits again; `noted-core/src/store/watch.rs`, closed
+    since M9, only for the paths the store's watcher watches (the root without recursion and
+    `items/`, `workflows/`, `blobs/` with it, nothing under `.noted/`, so that a clone costs no
+    inotify watch; WP-174a, Q51). **Not lifted:** no external
     dependency, no fixture, nothing of `js/core.js`, no bundle rebuild, no other route, hook,
     `Cargo.toml` or `Cargo.lock` line. A package that needs more than its list stops and reports it.
   * **What stays** (`repositories.md` §1, R1 to R6: a review attacks these first). `git` runs only
