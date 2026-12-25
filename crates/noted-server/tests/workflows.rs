@@ -1995,16 +1995,21 @@ function card(stage, others) {
 // A fresh page, with dag.js loaded in it (and editor-glue.js when `glue` is set).
 // `room` is the width of the drawing's column, `tall` its height (0: not known) and `wide` whether
 // the page is the two-column one (1280 px and more).
-async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
+// `count` is how many of the four stages the page has; `effects` makes it the stage page, whose
+// graph region holds the list `data-effects` and whose only stage has its "✕" drawn disabled.
+async function load({glue = false, room = 600, tall = 0, wide = true, count = STAGES.length, effects = false} = {}) {
   doc.body.replaceChildren();
   doc.head.replaceChildren();
   doc.listeners = {};
   doc.activeElement = null;
   doc.point = null;
-  const named = STAGES.map(({key, name}) => ({key, name}));
-  const cards = [...STAGES.map(s => card(s, STAGES.filter(o => o !== s))), card({key: 'new', name: '', needs: []}, STAGES)];
-  const edges = STAGES.flatMap(s => s.needs.map(n => `${s.key}:${n}`));
-  const drawing = h('div', {}, picture({nodes: named, edges}));
+  const stages = STAGES.slice(0, count);
+  const named = stages.map(({key, name}) => ({key, name}));
+  const cards = [...stages.map(s => card(s, stages.filter(o => o !== s))), card({key: 'new', name: '', needs: []}, stages)];
+  const edges = stages.flatMap(s => s.needs.map(n => `${s.key}:${n}`));
+  const list = () => (effects ? [h('ul', {'data-effects': ''})] : []);
+  if (effects && count === 1) cards[0].querySelector('button[value=remove]').disabled = true;
+  const drawing = h('div', {}, picture({nodes: named, edges}), ...list());
   const toast = h('div', {'data-toast': ''});
   const dropButton = h('button', {type: 'button', name: 'remove_need', hidden: true});
   const addButton = h('button', {type: 'button', name: 'add_stage', hidden: true});
@@ -2017,7 +2022,7 @@ async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
   doc.body.append(h('main', {}, form));
 
   const posts = [];
-  hooks.parse = html => { const draft = JSON.parse(html); return [picture(draft)]; };
+  hooks.parse = html => { const draft = JSON.parse(html); return draft.errors ? [h('p', {role: 'alert'}, draft.errors[0])] : [picture(draft), ...list()]; };
   const timers = [];
   let ids = 0;
   const win = {listeners: {}, addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }, NotedEditor: null};
@@ -2033,6 +2038,7 @@ async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
     posts.push({url, body});
     if (mode === 'reject') throw Error('offline');
     if (mode === '500') return {status: 500, text: async () => '<p>broken</p>'};
+    if (mode === '422') return {status: 422, text: async () => JSON.stringify({errors: ['a name is too long']})};
     const keys = body.getAll('stage_key');
     const names = body.getAll('stage_name');
     const nodes = keys.map((key, i) => ({key, name: names[i].trim()})).filter(s => s.name);
@@ -2257,6 +2263,60 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     check('a remove on a stored stage empties its row and hides it', gone.defaultPrevented && hidden.hidden && hidden.querySelector('[name=stage_name]').value === '' && hidden.all('input[name=need]').every(b => !b.checked), null);
     await env.flush();
     check('the draft goes to the preview route and the stage is gone from the picture', env.posts.length === 1 && !env.node('mail') && env.posts[0].body.getAll('need').every(v => !v.startsWith('mail:')), env.posts.length);
+  }
+
+  // The stage page (its graph region holds `data-effects`) keeps the only stage's "✕" off through every
+  // redraw of the cards; the Workflows page has no such rule and its "✕" stays on.
+  {
+    const env = await load({count: 1, effects: true});
+    const remove = key => env.cardOf(key).querySelector('button[value=remove]');
+    check('(stage page) the only stage\'s ✕ is drawn disabled', remove('okta').disabled === true, null);
+    const name = env.cardOf('okta').querySelector('[name=stage_name]');
+    name.value = 'Request Okta now';
+    env.fire('input', name);
+    check('(stage page) typing a name leaves it disabled, and the arrows too', remove('okta').disabled === true && env.cardOf('okta').querySelector('button[value=up]').disabled === true && env.cardOf('okta').querySelector('button[value=down]').disabled === true, null);
+    env.fire('click', env.addButton);
+    await env.flush();
+    check('(stage page) a second stage enables the ✕ of both', env.cardOf('new-1') && remove('okta').disabled === false && remove('new-1').disabled === false, env.form.all('input[name=stage_key]').map(i => i.value));
+    env.fire('click', remove('new-1'));
+    await env.flush();
+    check('(stage page) with one stage left again its ✕ is disabled', remove('okta').disabled === true, null);
+    name.value = '';
+    env.fire('input', name);
+    check('(stage page) a card with no name is not a stage: its ✕ is not held off', remove('okta').disabled === false, null);
+  }
+  {
+    // A refused preview (422) draws only its errors where the graph and `data-effects` were: the page is still
+    // the stage page, so the only stage's ✕ stays off while the user types on.
+    const env = await load({count: 1, effects: true});
+    const remove = key => env.cardOf(key).querySelector('button[value=remove]');
+    env.setMode('422');
+    const name = env.cardOf('okta').querySelector('[name=stage_name]');
+    name.value = 'Request Okta, and a name that is too long';
+    env.fire('input', name);
+    await env.flush();
+    check('(stage page) a 422 answer replaced the graph region and its list', env.posts.length >= 1 && !env.drawing.querySelector('[data-effects]') && !!env.drawing.querySelector('[role=alert]'), env.posts.length);
+    name.value = 'Request Okta, shorter';
+    env.fire('input', name);
+    check('(stage page) after a 422 answer typing still leaves the only stage\'s ✕ disabled', remove('okta').disabled === true, null);
+    env.setMode('ok');
+  }
+  {
+    const env = await load({count: 2, effects: true});
+    const remove = key => env.cardOf(key).querySelector('button[value=remove]');
+    check('(stage page) two stages: both ✕ are enabled', remove('okta').disabled === false && remove('slurm').disabled === false, null);
+    env.fire('click', remove('okta'));
+    check('(stage page) removing a stored stage leaves the other with its ✕ disabled', env.cardOf('okta').hidden && remove('slurm').disabled === true, null);
+  }
+  {
+    const env = await load({count: 1});
+    const remove = env.cardOf('okta').querySelector('button[value=remove]');
+    const name = env.cardOf('okta').querySelector('[name=stage_name]');
+    name.value = 'Request Okta now';
+    env.fire('input', name);
+    check('(Workflows page) the only stage\'s ✕ is not disabled by the script, the toast says why a remove does nothing', remove.disabled === false, null);
+    env.fire('click', remove);
+    check('(Workflows page) a remove of the only stage is refused with the toast', /at least one stage/.test(env.toast.textContent) && !env.cardOf('okta').hidden, env.toast.textContent);
   }
 
   // The editor's own keys, which act on the whole form.

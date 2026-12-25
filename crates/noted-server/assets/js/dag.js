@@ -12,6 +12,9 @@
   const twins = new WeakMap();
   const made = new WeakSet();
   const toast = form.querySelector('[data-toast]');
+  // The stage page's graph region holds `data-effects` when the page is drawn; a refused preview (422) draws
+  // only its errors there, so this is read once, here, and not from the markup of the moment.
+  const stagePage = !!form.querySelector('[data-effects]');
   const addButton = form.querySelector('button[name=add_stage]');
   const dropButton = form.querySelector('button[name=remove_need]');
   const afterDraw = [];
@@ -84,6 +87,9 @@
   function sync() {
     const stages = stagesOf();
     const targets = targetsOf();
+    // The stage page keeps the one named stage of a todo: the server draws its "✕" disabled, and so it
+    // stays through every redraw of the cards.
+    const keepOne = stagePage && targets.filter(nameOf).length < 2;
     for (const card of live()) {
       const number = stages.indexOf(card) + 1;
       if (number) {
@@ -93,7 +99,8 @@
         for (const button of card.querySelectorAll('button[name=action]')) {
           const action = button.value;
           button.setAttribute('aria-label', action === 'remove' ? `Remove stage ${number}` : `Move stage ${number} ${action}`);
-          button.disabled = (action === 'up' && number === 1) || (action === 'down' && number === stages.length);
+          button.disabled = (action === 'up' && number === 1) || (action === 'down' && number === stages.length)
+            || (action === 'remove' && keepOne && !!nameOf(card));
         }
       }
       chips(card, targets.filter(other => other !== card));

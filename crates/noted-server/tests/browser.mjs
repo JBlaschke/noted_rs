@@ -925,8 +925,7 @@ const failedNames = [];
 // listed apart in the summary and does not fail the run; one that passes prints a NOTE, so that its entry is removed.
 const KNOWN_RED = [
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
-  [/^stages\.page\.the-only-stage-cannot-be-removed$/, 'B161-1: dag.js:96 renumbers the cards and sets `disabled` only for up and down, so the only stage\'s ✕ (disabled by stage_edit.rs) is turned on again'],
-  [/^sidebar\.900px\.(light|dark)\.touch\.side-row-pop-overs$/, 'B161-2: below 1280 px the Parent pop-over is higher than 60 % of the window under a coarse pointer (parents.css:19 bounds only the list; Find, the lines and the 44 px buttons come on top)'],
+  [/^sidebar\.900x600\.light\.(mouse|touch)\.side-row-pop-overs$/, 'B161-3: in a window 600 px high the Labels pop-over of the item page is higher than 60 % of the window (390 px for a fine pointer, 426 px for a coarse one, against 360)'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -1233,18 +1232,44 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
     const name = [...pop.querySelector(':scope > summary').childNodes].filter(n => !n.hasAttribute?.('aria-hidden')).map(n => n.textContent).join('').trim();
     const list = panel.querySelector('[data-tree]');
     const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return {x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width}; };
-    const tree = list && {listMax: parseFloat(getComputedStyle(list).maxHeight), listOverflow: getComputedStyle(list).overflowY,
-      top: box.top, bottom: box.bottom, rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
-      vh: innerHeight, shadow: getComputedStyle(panel).boxShadow,
-      move: rect(panel.querySelector('button[name=action][value=to]')), cancel: rect(panel.querySelector('a[data-cancel]'))};
+    // Whether a click at the centre of the element hits it (or something inside it), with nothing scrolled first.
+    const hits = el => { if (!el) return false; const r = el.getBoundingClientRect(); const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!at && el.contains(at); };
+    const moveButton = panel.querySelector('button[name=action][value=to]'), cancelLink = panel.querySelector('a[data-cancel]');
+    const tree = list && (() => {
+      const lcs = getComputedStyle(list), px = v => parseFloat(v) || 0, lr = list.getBoundingClientRect();
+      const frame = lcs.boxSizing === 'border-box' ? 0 : px(lcs.paddingTop) + px(lcs.paddingBottom) + px(lcs.borderTopWidth) + px(lcs.borderBottomWidth);
+      // The parts of the panel, by hook, role and name: the Find field, the lines "Now under" and "Chosen" (a line is the
+      // paragraph of a bdi, named by its key), the list, the link "Wider view" and the two buttons.
+      const shown = el => el && el.checkVisibility();
+      const lines = [...panel.querySelectorAll('p')].filter(p => p.querySelector('bdi') && shown(p))
+        .map(p => [p.firstElementChild?.textContent.trim() || 'a line', p]);
+      const parts = [['Find', panel.querySelector('[data-tree-search]')], ...lines, ['the list', list],
+        ['Wider view', panel.querySelector('a[href$="/move"]')], ['Move', moveButton], ['Cancel', cancelLink]]
+        .filter(([, el]) => shown(el)).map(([what, el]) => ({what, ...rect(el)}));
+      // The rows of the list (a branch's summary, a leaf's label), each highlighted over its whole width.
+      const inner = {left: lr.left + list.clientLeft, right: lr.left + list.clientLeft + list.clientWidth};
+      const rows = [...list.querySelectorAll('summary, li > .ptree-row')].filter(shown).map(el => {
+        const r = el.getBoundingClientRect(); return {title: el.querySelector('[title]')?.title ?? el.textContent.trim().slice(0, 30), left: r.left, right: r.right};
+      });
+      const pcs = getComputedStyle(panel);
+      const content = {left: box.left + px(pcs.borderLeftWidth) + px(pcs.paddingLeft), right: box.right - px(pcs.borderRightWidth) - px(pcs.paddingRight)};
+      return {listMax: parseFloat(lcs.maxHeight), listOverflow: lcs.overflowY, listHeight: lr.height - frame,
+        top: box.top, bottom: box.bottom, rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        vh: innerHeight, shadow: pcs.boxShadow, move: rect(moveButton), cancel: rect(cancelLink),
+        moveHit: hits(moveButton), cancelHit: hits(cancelLink), parts, inner, rows, content};
+    })();
     return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields, tree};
   })()`;
   // The page's two scrollers (the document and `main`, B142-5): their scroll heights and offsets.
   const pageScroll = `(() => { const d = document.scrollingElement, m = document.querySelector('main');
     return {docHeight: d.scrollHeight, docY: d.scrollTop, mainHeight: m?.scrollHeight ?? 0, mainY: m?.scrollTop ?? 0}; })()`;
-  async function eachSidePop(t, measure) {
+  // `pops`: 'all', 'parent' (only the pop-over with the tree) or 'others' (all but that one). Returns how many were measured.
+  async function eachSidePop(t, measure, pops = 'all') {
     const count = await t.js(`${sidePops}.length`);
+    let measured = 0;
     for (let i = 0; i < count; ++i) {
+      if (pops !== 'all' && await t.js(`!!${sidePops}[${i}].querySelector('[data-tree]')`) !== (pops === 'parent')) continue;
+      ++measured;
       const summary = `${sidePops}[${i}].querySelector(':scope > summary')`;
       await t.reveal(summary);
       const closed = await t.js(pageScroll);
@@ -1256,13 +1281,31 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       await t.until(`!${sidePops}[${i}].open`, `side pop-over ${i} closed by Esc`);
       await t.until(`document.activeElement === ${summary}`, `the focus is back on side pop-over ${i}'s summary after Esc`);
     }
-    return count;
+    return measured;
   }
   const expectedSidebar = w => (w >= 1920 ? 360 : w >= 1280 ? 340 : w >= 900 ? 300 : null);
+  // The matrix: every width with the fine pointer in light; dark at 900 and 1280; the coarse pointer at 900, 1100, 1279
+  // and 1280 (the Parent pop-over is in the flow from 900 to 1279 px). The window is 844 px high. In a window 600 px
+  // high, where the 60 % bound of §10.3 really clamps the Parent pop-over, the Parent pop-over has cells of its own
+  // (`parent-pop-over`, at 900 and 1100 px, light, both pointers) and the other side pop-overs (State, Labels, Due)
+  // theirs at 900 px (`side-row-pop-overs`, B161-3), so that neither finding masks the other.
+  const sidebarCells = [];
   for (const width of [899, 900, 1100, 1279, 1280, 1600, 1920]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
-    if ((width !== 900 && width !== 1280) && (scheme === 'dark' || touch)) continue;
-    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`, async () => {
-      const t = await openTab({origin: origins.layout, width, scheme, touch, label: 'sidebar'});
+    if (scheme === 'dark' && width !== 900 && width !== 1280) continue;
+    if (touch && ![900, 1100, 1279, 1280].includes(width)) continue;
+    sidebarCells.push({width, height: 844, scheme, touch, pops: 'all', name: `sidebar.${width}px.${scheme}.${variant(touch)}.side-row-pop-overs`});
+  }
+  for (const width of [900, 1100]) for (const touch of [false, true]) {
+    sidebarCells.push({width, height: 600, scheme: 'light', touch, pops: 'parent', name: `sidebar.${width}x600.light.${variant(touch)}.parent-pop-over`});
+  }
+  for (const touch of [false, true]) {
+    sidebarCells.push({width: 900, height: 600, scheme: 'light', touch, pops: 'others', name: `sidebar.900x600.light.${variant(touch)}.side-row-pop-overs`});
+  }
+  const sideNames = ['Change state', 'Edit labels', 'Change due date', 'Change parent'];
+  const sideNamesOf = {all: sideNames, parent: sideNames.slice(3), others: sideNames.slice(0, 3)};
+  for (const {width, height, scheme, touch, pops, name} of sidebarCells) {
+    await check(name, async () => {
+      const t = await openTab({origin: origins.layout, width, height, scheme, touch, label: 'sidebar'});
       await t.go(`/items/${T1}`);
       const m = await t.js(stackedFields);
       const bad = collect();
@@ -1307,6 +1350,41 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
             bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `below 1280px the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
             bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
             bad.ok(p.height <= 0.6 * t.height + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than 60 % of ${t.height}px`);
+            // §10.2 "Parent tree": "The tree's list scrolls inside the panel (`max-height` of `min(20rem, 40vh)` …), never
+            // the page, so that [Move] and [Cancel] stay in view while the panel is open". In view means a click lands:
+            // the button is what the window has at its centre, with nothing scrolled first.
+            for (const [what, r, hit] of [['Move', move, p.tree.moveHit], ['Cancel', cancel, p.tree.cancelHit]]) {
+              bad.ok(r && r.w > 0 && r.y >= 0 && r.bottom <= vh + 1 && r.x >= -1 && r.right <= width + 1, `${what} of "${p.name}" is not in view while the panel is open: ${j(r)}`);
+              bad.ok(hit, `${what} of "${p.name}" cannot be hit at its centre (elementFromPoint gives something else) at ${j(r)}; the parts: ${j(p.tree.parts)}`);
+            }
+            // The panel is the Find field, the lines, the list, "Wider view" and the buttons, one under the other
+            // (§10.2 "Parent tree" (1)): none paints over another, and each is inside the panel (§10.3 "Pop-over").
+            const parts = p.tree.parts;
+            for (const part of parts) {
+              bad.ok(part.x >= p.left - 1 && part.right <= p.right + 1 && part.y >= p.tree.top - 1 && part.bottom <= p.tree.bottom + 1,
+                `${part.what} of "${p.name}" lies outside its panel: ${j(part)} in ${j({x: p.left, y: p.tree.top, right: p.right, bottom: p.tree.bottom})}`);
+            }
+            for (let a = 0; a < parts.length; ++a) for (let b = a + 1; b < parts.length; ++b) {
+              const [u, v] = [parts[a], parts[b]];
+              const overlap = Math.min(u.right, v.right) - Math.max(u.x, v.x) > 1 && Math.min(u.bottom, v.bottom) - Math.max(u.y, v.y) > 1;
+              bad.ok(!overlap, `${u.what} and ${v.what} of "${p.name}" overlap: ${j(u)} and ${j(v)}`);
+            }
+            bad.ok(['auto', 'scroll'].includes(listOverflow), `the tree's list of "${p.name}" does not scroll: overflow-y is ${j(listOverflow)}`);
+            bad.ok(p.tree.listHeight <= listMax + 1, `the tree's list of "${p.name}" is ${Math.round(p.tree.listHeight)}px high, more than its max-height ${Math.round(listMax)}px`);
+            // The page itself does not scroll. (`main` may: parents.js brings the opened form into view with
+            // `scrollIntoView({block: 'nearest'})`; the contract does not forbid that below 1280 px, so the NOTE prints it.)
+            bad.eq(scroll.open.docY, scroll.closed.docY, `opening "${p.name}" scrolls the page (document.scrollingElement.scrollTop)`);
+            // "A row is highlighted over its whole width, from the left edge of the list to the right": each row shown
+            // spans the list's inner box. (The contract says nothing of the Find field's or the list's width in the
+            // panel; that is printed as a NOTE, not asserted.)
+            for (const row of p.tree.rows) {
+              bad.ok(Math.abs(row.left - p.tree.inner.left) <= 1 && Math.abs(row.right - p.tree.inner.right) <= 1,
+                `the row "${row.title}" of "${p.name}" is not as wide as the list: ${Math.round(row.left)}..${Math.round(row.right)} in ${Math.round(p.tree.inner.left)}..${Math.round(p.tree.inner.right)}`);
+            }
+            bad.ok(p.tree.rows.length > 0, `the list of "${p.name}" shows no row`);
+            const widthOf = what => parts.find(x => x.what === what);
+            const [findBox, listBox] = [widthOf('Find'), widthOf('the list')];
+            console.log(`NOTE sidebar ${width}x${t.height} ${variant(touch)}: panel content ${Math.round(p.tree.content.left)}..${Math.round(p.tree.content.right)}, Find ${findBox ? `${Math.round(findBox.x)}..${Math.round(findBox.right)}` : 'hidden'}, list ${listBox ? `${Math.round(listBox.x)}..${Math.round(listBox.right)}` : 'none'}, panel ${Math.round(p.height)}px high, list ${Math.round(p.tree.listHeight)}px of max ${Math.round(listMax)}px, main scrolled by ${Math.round(scroll.open.mainY - scroll.closed.mainY)}px on opening`);
           }
         } else if (want) {
           bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
@@ -1320,9 +1398,10 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
         for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} of "${p.name}" share a row`);
         const o = await t.js(measureOverflow);
         bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with "${p.name}" open`);
-        if ((width === 1280 || width === 900) && /labels/i.test(p.name)) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
-      });
-      bad.eq(names, ['Change state', 'Edit labels', 'Change due date', 'Change parent'], 'the side rows that edit a value: State, Labels, Due and Parent, in the page order');
+        if ((width === 1280 || width === 900) && height === 844 && /labels/i.test(p.name)) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      }, pops);
+      bad.eq(names, sideNamesOf[pops], pops === 'all' ? 'the side rows that edit a value: State, Labels, Due and Parent, in the page order'
+        : `the side pop-overs this cell measures (${pops}), in the page order`);
       bad.ok(count === names.length, 'every side pop-over was measured');
       bad.done();
     });
