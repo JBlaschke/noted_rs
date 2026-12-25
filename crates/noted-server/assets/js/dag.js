@@ -84,6 +84,9 @@
   function sync() {
     const stages = stagesOf();
     const targets = targetsOf();
+    // The stage page (its graph region holds `data-effects`) keeps the one named stage of a todo:
+    // the server draws its "✕" disabled, and so it stays through every redraw of the cards.
+    const keepOne = !!form.querySelector('[data-effects]') && targets.filter(nameOf).length < 2;
     for (const card of live()) {
       const number = stages.indexOf(card) + 1;
       if (number) {
@@ -93,7 +96,8 @@
         for (const button of card.querySelectorAll('button[name=action]')) {
           const action = button.value;
           button.setAttribute('aria-label', action === 'remove' ? `Remove stage ${number}` : `Move stage ${number} ${action}`);
-          button.disabled = (action === 'up' && number === 1) || (action === 'down' && number === stages.length);
+          button.disabled = (action === 'up' && number === 1) || (action === 'down' && number === stages.length)
+            || (action === 'remove' && keepOne && !!nameOf(card));
         }
       }
       chips(card, targets.filter(other => other !== card));
