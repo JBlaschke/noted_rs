@@ -1422,8 +1422,13 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    and no `git` child is left, checked by the process group), a timeout of 1 s against a
    `uploadpack` that sleeps (the same), a cancel, a clone that grows past a size limit of a few
    KiB, a dirty tree (`update` pins and does not move), a detached HEAD on no ref (does not
-   move), `origin` that is not the address (`elsewhere`), and two processes on one clone (the
-   lock). **These tests need `git` 2.30 or newer on `PATH`**: CI has it, and a test fails with
+   move, **also when only `refs/stash` or `refs/bisect/*` holds the commit**, §6.4; a second
+   `update` and a `clone` whose pin came by C3b **do** move `noted`'s own detached HEAD, and a
+   commit made on top of it is refused), **an ignored file and an ignored directory that the
+   target commit tracks (still there after `update` and after `clone`: `nothing was moved`, the
+   pin of `update` written; the cases of §7.3a rows 1 and 2), an untracked file in the way, an
+   unreadable directory (C5 prints `Permission denied` and exits 0: not moved)**, `origin` that is
+   not the address (`elsewhere`), and two processes on one clone (the lock). **These tests need `git` 2.30 or newer on `PATH`**: CI has it, and a test fails with
    the sentence `these tests need git 2.30 or newer on PATH` where it is missing (an `#[ignore]`
    would hide the one layer that shows the hardening works).
 4. **Command and page tests**: `noted repo` through the binary with a **fake `git`**: a shell
