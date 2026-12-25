@@ -9780,6 +9780,167 @@ weaken it. Each case below names the package and the file it goes in.
     page and from the editor, that Cancel writes nothing and that a stale save keeps the choice.
   * The rest: no change.
 
+**Changed (M12): the tests of M12** (PLAN.md, M12; `docs/work/repositories.md` §12). The rules above
+hold. **No fixture file changes**: a test makes a repository with `ops::add_repository` on a copy of
+`store-v12` or `store-basic`, and a store at schema 3 by editing the `noted.toml` of a copy (WP-171,
+before any op writes level 3). Every case runs without a network, a terminal or a browser, except
+the Chromium suite (`#[ignore]`), `node --check`, and the **real-`git` tests**, which run a local
+`git` (2.30 or newer, on `PATH`) against a repository made in a temporary directory with `git`
+itself; where `git` is missing they **fail** with `these tests need git 2.30 or newer on PATH`
+(an `#[ignore]` would hide the one layer that shows the hardening works). Two cases are
+`#[ignore]`d, each with its reason: `network_clone` (needs the internet and `NOTED_TEST_REPO`) and
+the compatibility case with the older binary (`NOTED_V12`). A case is accepted only by its owner and
+a later package may extend it, never weaken it.
+
+* **Schema levels** (WP-171; `noted-core/tests/schema.rs`, `noted-sync/tests/schema.rs`,
+  `noted-server/tests/sync_api.rs`): `config::SCHEMA == 3`, `MIN_SCHEMA == 1`; a copy of `store-v12`
+  whose `noted.toml` says 3 opens, syncs with a server that says 3, `doctor` prints `schema 3: …`
+  and finds nothing, and one that says 4 is `StoreError::Schema` with `the store has schema 4; this
+  version of noted supports schemas 1 to 3`; `required_schema` of **every doc of the three fixtures**
+  equals what it was (a table, so that the classifier's new line cannot change an old answer);
+  `ops::schema::raise` raises to the highest level of the batch and never down (a fake level-3 doc
+  stands in until WP-172b, through a test-only hook of the classifier that WP-171 owns); `Store::write`
+  and `install_pull` refuse a doc of level 3 under `schema = 2` with `NeedsSchema { needs: 3, states: 2 }`
+  and under `schema = 3` accept it, and the message of a level-2 doc is the same bytes as before;
+  `raise_schema` (`doctor --fix`) raises to the highest level; a client with header 2 against a
+  store at 3 is `400 schema_required`, one with header 3 is served, an M12 client at 3 against a
+  server that says `max_schema: 2` stops with `the local store has schema 3; the server supports up
+  to 2; update the server` before any transfer (the cursor and the base unchanged), and `Info` of
+  an M12 server says `max_schema: 3`.
+* **The pure part** (WP-172a; `noted-core/tests/repository.rs`): `check_address` on the table of
+  §4.2 rule 2 (every form accepted, with the kind it gives; every refusal with its sentence: a leading `-`,
+  a user name or password in `http(s)` and `git://`, `file`, `ext::`, `git://`, `ftp`, a bare path,
+  a control character, a `\`, a space, an empty host, a host that starts with `-`, a port out of
+  range, a `[::1]` form, an over-long value); `check_ref` (the accepted alphabet, every refusal of
+  `git check-ref-format --branch` plus ours) with the **cross-check against real `git`** (the one
+  pure test that runs a process: every accepted ref passes `git check-ref-format --branch`, every
+  ref of the experiment list that git refuses is refused by ours); `check_pin` (40 and 64 lower-case
+  hex only); `RepoInput::parse` (first `#`); `clone_address` (`OWNER/REPO` is `https://github.com/OWNER/REPO.git`);
+  `shell_quote` (a value with `'`, a space, `$(…)`, a newline, a leading `-`: the quoted text read
+  back by `sh -c 'printf %s ARG'`, a test that runs `sh`); `clone_command` and `git_command`
+  character for character; `clone_dir_name`; `clone_dirs` on a temporary directory; the eleven
+  constants have the values of §5.1.
+* **Format and merge** (WP-172b; `item_format.rs`, `noted-core/tests/merge.rs`, `noted-sync/tests/sync.rs`):
+  the third block of `item_format.rs` becomes four: the block after "The table has `git` where a link
+  has `url`:" parses, `validate()` is `[]`, `to_bytes()` is identical, `resource.git` is set with no
+  `url`, `Resource::kind` is `Repository`, `item.needs_schema_3()`; `needs_schema_3` is false for a
+  link, a file and an item whose title or body says `git` or a github URL; two of `url`, `file`,
+  `git`, or `git_ref` or `git_pin` with no `git`, or `archive` on a repository, are problems of
+  `validate` and nothing else of a repository is; a stored address that fails its check is read,
+  shown, **written back byte for byte** and is not a problem of `validate`; the classifier finds a
+  quoted key `"git"` and an inline table, and does not raise on `github` in a title; `merge3` of
+  two sides that edit different keys of one repository (title and branch) gives both, of two that
+  edit the triple differently gives one value as a whole and the conflict record for the other, of
+  one that removes the resource and one that edits it gives the rule of resources; a whole-file
+  edit that gives a resource two kinds is unmergeable and keeps both copies; a sync round that
+  carries a repository pushes the item and no blob (`has_blob` calls: none for it) and pulls it
+  into a second store, byte for byte; a store at schema 2 plus a repository is `Inconsistent`
+  until `doctor --fix`.
+* **The three ops** (WP-173; `noted-core/tests/repositories.rs`, new): `add_repository` writes
+  exactly the item (`items/ID.md`) and, on a schema 2 store, `noted.toml` with `schema = 3` **in the same batch**
+  (the paths written are checked), no event, no pin; a stale `expect` writes nothing; a bad address
+  or branch is `Invalid` with the key and the sentence and writes nothing; two equal repositories are
+  two resources; `edit_repository` changes address, branch, title and note, **drops the pin when
+  the address or the branch changes** and keeps it when only the title or note does, writes nothing
+  for an unchanged patch (`Ok(None)`), refuses a link (`Invalid`), edits the title of an item whose
+  stored address fails its check and leaves the three keys; `pin_repository` sets, clears and
+  leaves unchanged, refuses an address or branch that is not the stored one (`the reference
+  changed`), a pin that fails `check_pin`, a link, an unknown id; `set_archive` and `edit_resource`
+  refuse a repository; `remove_resource` and `set_resource_note` work; the one op that writes a
+  pin is `pin_repository` (a `grep` test of `crates/*/src` for `git_pin` writes outside `ops`/`item`).
+* **`noted-git`** (WP-174a with `FakeGit`; WP-174b with `RealGit`; WP-175 the actions;
+  `noted-git/tests/{calls,env,clean,actions,real_git,boundary}.rs`): *With `FakeGit`:* the argument
+  vectors of C0 to C10 **as lists**, in order, with `--` and the `HARDEN` list; the environment
+  (§5.8 rule 2) and that `GIT_DIR`, `GIT_SSH`, `GIT_EXEC_PATH` of the caller are **not** passed; the
+  mode, the timeout of each call; `GitArg::value` refuses a leading `-`; `clean_line` on ESC, OSC,
+  8-bit CSI, bidi controls, `\r` progress and an over-long line; `choose_mode`; every failure sentence
+  of §6.9 of the design doc; the order of the actions and **the one `pin_repository` call with
+  `Expect::Hash(t.hash)`**, a stale write (`GitFailure::Stale`, the clone kept); **the R1 tests**: a
+  `FakeGit` that panics when called is driven through `Store::open`, a sync round against a test
+  server, `noted doctor`, `noted show`, every page of the server and the TUI's `Tick`, `Reloaded`,
+  view changes, item opening and pastes; none calls it. *With `RealGit::for_tests`* (no network:
+  the address is `https://example.org/team/repo.git`, rewritten to a local bare repository by
+  `url.….insteadOf` in a temporary `HOME`, and `file` is allowed for that runner only): a clone at the tip
+  and at an older pin; `update` with a new commit in the source (the pin moves, HEAD moves); an
+  annotated tag; a branch and a tag of one name (the branch wins); a missing ref (the pin stays); a
+  hostile template and a repository whose own config sets `core.sshCommand` and `core.fsmonitor` to
+  a script that writes a marker file (**no marker is written**); a hostile `.gitmodules` (nothing
+  runs, no submodule directory); a source whose `remote:` lines hold control characters (the text
+  returned has none); a killed clone and a timeout of one second against a `uploadpack` that sleeps
+  (`.new-ITEMID-RID` removed and **no `git` child left**, checked by the process group); a cancel; a
+  clone past a size limit of a few KiB; a dirty tree (`update` pins and does not move); a detached HEAD
+  on no ref (does not move); an `origin` that is not the address (`Elsewhere`); two processes on one
+  clone (the lock); **without `for_tests`, the same clone fails with `transport 'file' not allowed`**.
+  `boundary.rs` reads the manifests (`noted-git` is a dependency of `noted` and `noted-tui` only), the
+  sources of `noted` and `noted-tui` (neither names `for_tests`), `cmd/serve.rs` (names no git item), and
+  asserts `RealGit::new()` allows exactly `http:https:ssh`.
+* **The CLI** (WP-176; `noted/tests/repo_commands.rs`, new): `noted repo` through the binary with
+  a **fake `git`**: a shell script that the test writes first on `PATH`, which appends its argument
+  list to a file and answers like the cases of §6.9 (a fixture; no network): `add`, `edit` (the pin
+  dropped, said), `clone`, `update`, `update --to`, `status`, `path`, their exit codes and texts; `add`
+  and `edit` and `status` without a clone and `path` run **no git** (the file stays empty); the
+  schema notice for 2 to 3 prints once, on standard error, and not for the second repository; `show`
+  and `show --json`; `unlink` (the sentence about the clone); `archive` skips; `link` refuses a
+  repository address; `doctor` lists a stored bad address with its key, a directory of
+  `.noted/repos` that no resource names and a `.new-*`; the help of `ADDRESS` says "do not put a
+  password or a token in the address".
+* **The browser** (WP-178; `noted-server/tests/repositories.rs`, new, `tower::oneshot`): the Add
+  pop-over posts to `POST /items/{id}/repositories` with the item's hash and creates the card
+  (`data-repo`, title, address, branch, `data-pin`, `code[data-clone="noted"]` with the text of
+  `clone_command`, the "Without noted" `<details>` with `code[data-clone="git"]` with the text of
+  `git_command`, the sentence `Clones are made on a device with noted; this page cannot see them.`,
+  no Open, no Archive, no download); the Edit pop-over posts to `…/repositories/{rid}`; Delete is
+  the existing route and its confirmation says that a clone stays; a 409 and a 422 draw the item
+  page with the pop-over open, the typed text and `data-unsaved`; a bad address is refused with the
+  sentence of the check and writes nothing; `#main` and a filled different `branch` is 422; an edit
+  of the address drops the pin; the card of a stored bad address is text with "this address fails
+  its check" and **no `data-clone` and no `data-copy`**; **no route writes a pin** (a post with a
+  `git_pin` field changes nothing); the server's tests drive `noted-server` with a `FakeGit` that
+  panics: not reachable, because the crate does not link it (`boundary.rs`); no other page lists a
+  repository; `data-copy` is a script gesture (without the script the button is absent), `ui.js`
+  passes `node --check`.
+* **The TUI** (WP-177a, WP-177b; `noted-tui/tests/{item,resources,architecture}.rs`): the panel's
+  rows with and without a pin and a clone directory (`Snapshot.clone_dirs`), the empty line, `g`,
+  `r`, `e`, `d`, `p`, `y` with the hash as drawn, `x` and `o` not offered, a refusal keeps the
+  prompt and the typed text, a stale hash reloads and says `changed meanwhile`; `OpRequest::AddRepository`
+  and `EditRepository` are performed by `perform`; `c`, `u` (after its question), `s` produce
+  `Effect::Git`; a second press while a job runs says `git is busy`; `Esc` produces `CancelGit`; the
+  `GitWorker` with a `FakeGit` answers `GitProgress` (at most ten a second) and `GitDone`; **no
+  `Effect::Git` for `Tick`, `Reloaded`, a view change, an item open, a sync result or a paste**;
+  snapshots `item__repository_*` at 160×45 and 120×40 with colour, `NO_COLOR` and `ui.ascii`; 80×24
+  and 40×12 only that every row and key is reachable.
+* **The browser suite** (WP-180; `noted-server/tests/browser.mjs`, `#[ignore]`, Chromium): the
+  `repo.*` cells: add through the pop-over, the card, Copy puts each of the two commands on the
+  clipboard and the toast says so, edit drops the pin (the text on the card), delete, a stale
+  save keeps the typed text, and no network request leaves the origin; at 1280 and 1920 px, light
+  and dark.
+* **What changes in the present tests (M12).** A search of `crates/*/tests` and `crates/*/src` at `bcb8cb4`
+  for `schema = 3`, `max_schema`, `supports schemas`, `NeedsSchema`, `Inconsistent`, `(2, 2)` and
+  `SCHEMA`; WP-171 repeats it before it reports and names any further hit. Each is changed by WP-171,
+  in the wave in which it first fails, with the invariant that holds after it:
+  * `noted-core/tests/schema.rs:105-108` and `item_format.rs:130-142`: they wrote `schema = 3` and
+    expected `supports schemas 1 and 2`. 3 is valid now: they write 4 and expect `supports schemas 1
+    to 3`. Invariant: a schema above the maximum is refused whole, with a plain sentence, and nothing
+    is read or written.
+  * `noted-sync/tests/transport.rs:238` and `noted-sync/tests/schema.rs:188`: a server that answers
+    `schema: 3` is no longer unsupported; they answer 4 (and the fake server of `schema.rs` states a
+    `max_schema` of its own, so the case it shows is named). Invariant: a server whose store is above what
+    the client supports is refused before any transfer.
+  * `noted-sync/src/engine.rs:1435` `info_accepts_only_supported_actual_store_schemas`: `[1, 2]`
+    accepted and `[0, 3]` refused with `supported: 2` become `[1, 2, 3]` and `[0, 4]` with `3`.
+  * `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`: `(info.schema,
+    info.max_schema)` of `(2, 2)` and `(1, 2)` become `(2, 3)` and `(1, 3)`. Invariant: `Info` states the
+    store's schema and the highest this build supports.
+  * Every test that destructures `NeedsSchema { path }` or `Inconsistent { path, server }` gains `..`
+    (`noted-core/src/ops.rs:1687`, `noted-core/tests/schema.rs:255,624`, `noted-sync/tests/sync.rs:988,1743`,
+    `files.rs:455,525`, `schema.rs:231`, `engine/checkpoint.rs:830,834,922,926,1082,1115`): the refused path is
+    still the one asserted; the message of a level-2 doc is the same bytes, so `v12_commands.rs:315`,
+    `noted-server/tests/files.rs:215` and `sync_api.rs:191` do not change.
+  * Unchanged, on purpose: the fixtures and every test that writes `schema = 2` (2 is valid); the
+    v1.1 compatibility cases (`NOTED_V11`); `noted-core/src/ops.rs:1644`, which compares with the constant;
+    every snapshot outside `item__*` resource panels; the three blocks of `item_format.rs`
+    and the two of `config.rs`.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 12. Open questions for the owner
