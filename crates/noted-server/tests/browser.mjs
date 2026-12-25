@@ -1060,6 +1060,27 @@ async function focusEditor(t, i = 0, {insert = true} = {}) {
   } else await t.click(textareaOf(i));
 }
 const pageValue = (t, i = 0) => t.js(`${textareaOf(i)}.value`);
+// §10.2 "Parent tree": "A row is highlighted over its whole width, from the left edge of the list to the right", on every
+// page that draws the tree and at every width (from 900 px: below it the compact rules are not this milestone's). The
+// expression gives the list's inner box and the rows a user sees in the list `list` (a branch's summary, a leaf's label,
+// the item's own row): a row inside a closed fold is not shown and not measured. `own` is the item's own row (no radio),
+// `second` a row with a second line ("in PARENT", or "and N below it" on the own row).
+const treeRows = list => `(() => { const tl = ${list}; if (!tl) return null; const lr = tl.getBoundingClientRect();
+  const inner = {left: lr.left + tl.clientLeft, right: lr.left + tl.clientLeft + tl.clientWidth};
+  const rows = [...tl.querySelectorAll('summary, li > .ptree-row')].filter(el => el.checkVisibility()).map(el => { const r = el.getBoundingClientRect();
+    return {title: el.querySelector('[title]')?.title ?? el.textContent.trim().slice(0, 30), left: r.left, right: r.right,
+      own: !el.querySelector('input[type=radio]'), second: !!el.querySelector('.ptree-in')?.checkVisibility()}; });
+  return {inner, rows}; })()`;
+// Each row of `m` (from `treeRows`) spans the list's inner box, left and right within 1 px; `where` names the tree.
+function rowsFillTheList(bad, m, where) {
+  bad.ok(!!m && m.rows.length > 0, `the list of "${where}" shows no row`);
+  for (const row of m?.rows ?? []) {
+    bad.ok(Math.abs(row.left - m.inner.left) <= 1 && Math.abs(row.right - m.inner.right) <= 1,
+      `the row "${row.title}" of "${where}" is not as wide as the list: ${Math.round(row.left)}..${Math.round(row.right)} in ${Math.round(m.inner.left)}..${Math.round(m.inner.right)}`);
+  }
+  const rows = m?.rows ?? [];
+  console.log(`NOTE rows ${where}: ${rows.length} rows measured, the item's own row ${rows.some(r => r.own) ? 'among them' : 'not drawn'}, ${rows.filter(r => r.second && !r.own).length} with "in PARENT"`);
+}
 
 const cspKinds = new Map();
 function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math.max(n, t.violations.length)); }
@@ -1246,11 +1267,8 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       const parts = [['Find', panel.querySelector('[data-tree-search]')], ...lines, ['the list', list],
         ['Wider view', panel.querySelector('a[href$="/move"]')], ['Move', moveButton], ['Cancel', cancelLink]]
         .filter(([, el]) => shown(el)).map(([what, el]) => ({what, ...rect(el)}));
-      // The rows of the list (a branch's summary, a leaf's label), each highlighted over its whole width.
-      const inner = {left: lr.left + list.clientLeft, right: lr.left + list.clientLeft + list.clientWidth};
-      const rows = [...list.querySelectorAll('summary, li > .ptree-row')].filter(shown).map(el => {
-        const r = el.getBoundingClientRect(); return {title: el.querySelector('[title]')?.title ?? el.textContent.trim().slice(0, 30), left: r.left, right: r.right};
-      });
+      // The rows of the list (a branch's summary, a leaf's label, the item's own row), each highlighted over its whole width.
+      const {inner, rows} = ${treeRows('list')};
       const pcs = getComputedStyle(panel);
       const content = {left: box.left + px(pcs.borderLeftWidth) + px(pcs.paddingLeft), right: box.right - px(pcs.borderRightWidth) - px(pcs.paddingRight)};
       return {listMax: parseFloat(lcs.maxHeight), listOverflow: lcs.overflowY, listHeight: lr.height - frame,
@@ -1374,18 +1392,14 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
             // The page itself does not scroll. (`main` may: parents.js brings the opened form into view with
             // `scrollIntoView({block: 'nearest'})`; the contract does not forbid that below 1280 px, so the NOTE prints it.)
             bad.eq(scroll.open.docY, scroll.closed.docY, `opening "${p.name}" scrolls the page (document.scrollingElement.scrollTop)`);
-            // "A row is highlighted over its whole width, from the left edge of the list to the right": each row shown
-            // spans the list's inner box. (The contract says nothing of the Find field's or the list's width in the
-            // panel; that is printed as a NOTE, not asserted.)
-            for (const row of p.tree.rows) {
-              bad.ok(Math.abs(row.left - p.tree.inner.left) <= 1 && Math.abs(row.right - p.tree.inner.right) <= 1,
-                `the row "${row.title}" of "${p.name}" is not as wide as the list: ${Math.round(row.left)}..${Math.round(row.right)} in ${Math.round(p.tree.inner.left)}..${Math.round(p.tree.inner.right)}`);
-            }
-            bad.ok(p.tree.rows.length > 0, `the list of "${p.name}" shows no row`);
+            // (The contract says nothing of the Find field's or the list's width in the panel; that is printed as a
+            // NOTE, not asserted.)
             const widthOf = what => parts.find(x => x.what === what);
             const [findBox, listBox] = [widthOf('Find'), widthOf('the list')];
             console.log(`NOTE sidebar ${width}x${t.height} ${variant(touch)}: panel content ${Math.round(p.tree.content.left)}..${Math.round(p.tree.content.right)}, Find ${findBox ? `${Math.round(findBox.x)}..${Math.round(findBox.right)}` : 'hidden'}, list ${listBox ? `${Math.round(listBox.x)}..${Math.round(listBox.right)}` : 'none'}, panel ${Math.round(p.height)}px high, list ${Math.round(p.tree.listHeight)}px of max ${Math.round(listMax)}px, main scrolled by ${Math.round(scroll.open.mainY - scroll.closed.mainY)}px on opening`);
           }
+          // At every width from 900 px, in the flow and as the overlay: each row shown spans the list's inner box.
+          rowsFillTheList(bad, p.tree, p.name);
         } else if (want) {
           bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
           bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
@@ -5711,8 +5725,10 @@ for (const [width, touch] of vimVariants) {
       await openPop(t, p);
       const bad = collect();
       bad.eq(await t.js(`!!${p.pop}.querySelector('a[href$="/move"]')`), false, 'the editor\'s pop-over has no "Wider view"');
+      rowsFillTheList(bad, await t.js(treeRows(p.root)), 'the editor page\'s Parent pop-over at 1280px');
       await typeFind(t, p, 'leaf');
       await t.until(seen(p.row(TD)), 'Find "leaf" shows "Tree leaf D"');
+      rowsFillTheList(bad, await t.js(treeRows(p.root)), 'the editor page\'s Parent pop-over at 1280px with Find "leaf"');
       await tickRow(t, p, TD);
       await t.until(`${flat(valueLine)} === 'Tree leaf D'`, 'the Parent value shows the title of the ticked row')
         .catch(async e => bad.ok(false, `${e.message}: ${j(await t.js(flat(valueLine)))}`));
@@ -5771,8 +5787,10 @@ for (const [width, touch] of vimVariants) {
         bad.ok(before.length > 0, 'the main column has parts to measure');
         await openPop(t, p);
         bad.eq(await mainPlaces(t), before, 'nothing of the main column moves when the pop-over opens');
+        rowsFillTheList(bad, await t.js(treeRows(p.root)), `the item page's Parent pop-over at ${width}px`);
         await typeFind(t, p, 'leaf');
         await t.until(seen(p.row(TD)), 'Find "leaf" shows "Tree leaf D"');
+        rowsFillTheList(bad, await t.js(treeRows(p.root)), `the item page's Parent pop-over at ${width}px with Find "leaf"`);
         await tickRow(t, p, TD);
         for (const [what, part] of [['Move', p.move], ['Cancel', p.cancel]]) {
           const r = await t.rect(part);
@@ -5782,6 +5800,38 @@ for (const [width, touch] of vimVariants) {
         bad.done();
       });
     }
+
+    // §10.2 "A row is highlighted over its whole width, from the left edge of the list to the right", on the pages that
+    // no other cell measures: the wider view `GET /items/{id}/move` at 900, 1280 and 1920 px (the whole tree as drawn,
+    // then with the Find text "leaf", which opens the branches around "Tree leaf D"), and the new-item page's Parent
+    // pop-over at 1280 px (below 1280 px it sits behind the details toggle). Neither posts anything.
+    for (const width of [900, 1280, 1920]) {
+      await check(`parent.tree.wide.rows-fill-the-list.${width}px`, async () => {
+        const t = await m11Tab(`tree wide ${width}`, {width, height: width === 1920 ? 1080 : 844});
+        const list = `document.querySelector('main [data-tree]')`;
+        const bad = collect();
+        await t.go(`/items/${T3}/move`);
+        rowsFillTheList(bad, await t.js(treeRows(list)), `the wider view at ${width}px`);
+        await t.go(`/items/${T3}/move?q=leaf`);
+        bad.ok(await shown(t, `${list}.querySelector('li[data-tree-item="${TD}"]')`), 'the wider view with Find "leaf" shows "Tree leaf D"');
+        rowsFillTheList(bad, await t.js(treeRows(list)), `the wider view at ${width}px with Find "leaf"`);
+        bad.done();
+      });
+    }
+    await check('parent.tree.new-item.rows-fill-the-list.1280px', async () => {
+      const t = await m11Tab('tree new item');
+      const p = editorTree;
+      await t.go('/items/new?kind=todo');
+      assert.ok(await t.js(`!!${p.pop}`), 'the new-item page has a pop-over with the tree');
+      await openPop(t, p);
+      const bad = collect();
+      rowsFillTheList(bad, await t.js(treeRows(p.root)), 'the new-item page\'s Parent pop-over at 1280px');
+      await typeFind(t, p, 'leaf');
+      await t.until(seen(p.row(TD)), 'Find "leaf" shows "Tree leaf D"');
+      rowsFillTheList(bad, await t.js(treeRows(p.root)), 'the new-item page\'s Parent pop-over at 1280px with Find "leaf"');
+      bad.eq(posts(t, /^\/items/).length, 0, 'nothing is posted');
+      bad.done();
+    });
 
     // ---------------------------------------------------------------- stages.page: GET and POST /items/{id}/workflow, …/preview
     const stagePage = id => `/items/${id}/workflow`;
