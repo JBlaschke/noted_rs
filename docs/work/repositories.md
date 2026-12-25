@@ -357,8 +357,19 @@ The schema machinery is written for two levels. Read:
   constants and `Info.max_schema` (`proto.rs:34`); the sites that say `> MIN_SCHEMA` and
   `local_schema < SCHEMA` for the blob collection and the push (`:1195-1230`, `:171-187`, `:214`,
   `:235`, `:245`, `:794`, `:831`, `:1117-1161`, `conflicts.rs:238`) become "needs more than the
-  store declares" and `SyncError::Inconsistent` names the level (`needs schema N`), no longer
-  the typed 2.
+  store declares". **Two variants gain fields** (the only declaration change of WP-171):
+  `StoreError::NeedsSchema { path, needs, states }` (`store/mod.rs:105`, raised at `:908`,
+  `conflicts.rs:244`) and `SyncError::Inconsistent { path, needs, server }` (`engine.rs:106`,
+  raised at `:329,:357,:779,:811,:1206,:1276`, `clone.rs:33`). Their messages are built from the
+  fields and are **the same bytes as today for a level 2 doc** (`PATH needs schema 2 and noted.toml
+  states 1`; `PATH needs schema 2; run noted doctor --fix on the local store`), so no test of text
+  changes. The destructuring patterns that name `{ path }` or `{ path, server }` gain `..`, a
+  mechanical change whose invariant is the same (the refused path): `noted-core/src/ops.rs:1687`,
+  `noted-core/tests/schema.rs:255,624`, `noted-sync/tests/sync.rs:988,1743`,
+  `noted-sync/tests/files.rs:455,525-526`, `noted-sync/tests/schema.rs:231`,
+  `noted-sync/src/engine/checkpoint.rs:830,834,922,926,1082,1115`. `doctor.rs:165` writes its own
+  text from the level of the doc (`PATH needs schema 3 and noted.toml says 2`; the level-2 text is
+  unchanged, and `v12_commands.rs:315` stays true).
 * `noted-server/src/api.rs:25-59` `require_schema` compares the store's schema with the header
   and already works for 3; a server of M12 answers `max_schema: 3`.
 * `crates/noted/src/main.rs:66-71` `schema_notice` (the notice of §6 "Schema notice", Q10): it
@@ -1324,7 +1335,8 @@ stores today): (1) every `noted serve` and every device that syncs with it runs 
 then the first repository is added. If the order is broken the failures are plain and lose
 nothing: an M12 client at schema 3 against an older server says `the local store has schema 3;
 the server supports up to 2; update the server` and sends nothing; an older client against a
-schema 3 server says `the server uses schema 3; this version of noted supports up to 2`; an older
+schema 3 server says `the server answered 400: this store has schema 3; update noted to sync it` (§3.4);
+an older
 build that opens the store says `the store has schema 3; this version of noted supports schemas 1
 and 2`. **What nothing fences:** an older *process that is already running* on a store when an M12 build
 raises it has read the schema at its start. It reads an item with a repository as unreadable

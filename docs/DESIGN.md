@@ -2052,12 +2052,17 @@ pub enum StoreError {                     // not Clone
     NotAStore(PathBuf),
     Schema { found: u32 },                             // noted.toml has a schema this binary does not know
     // v1.2 (§4.7 "Install rules"); both are refused before anything changes:
-    NeedsSchema { path: DocPath },                     // PATH needs schema 2 and noted.toml states 1
+    NeedsSchema { path: DocPath, needs: u32, states: u32 },   // PATH needs schema `needs` and noted.toml states less
+                                                       // M12 (D50): `needs` and `states` are new; the message
+                                                       // `PATH needs schema 2 and noted.toml states 1` is the
+                                                       // same bytes for a level 2 doc, so no test of text changes
     SchemaDown { from: u32, to: u32 },                 // a noted.toml that would lower the schema
     Io(std::io::Error),                                // #[from]
 }
 pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32;   // v1.2: 2 when the doc parses and needs
-                                                               // schema 2 (§4.7), else 1; never fails;
+                                                               // schema 2 (§4.7), else 1; M12 (D50): the
+                                                               // level, 1, 2 or 3 (3: an item with a
+                                                               // repository); never fails;
                                                                // the byte classifier: for noted.toml and
                                                                // a workflow also a v1.2 key or table
                                                                // present in the parsed TOML, empty too
@@ -2143,7 +2148,8 @@ Rules:
   not part of it (they no longer come from `validate`). Then `write`, `apply_batch` and
   `install_pull` apply the two install rules of §4.7 under the writer lock, against the
   `noted.toml` that the batch writes or else the one on disk, and refuse with `NeedsSchema` or
-  `SchemaDown` before changing any doc. Reconcile records whatever is on disk, as before.
+  `SchemaDown` before changing any doc. **Changed (M12):** a doc is refused when its *level*
+  (`required_schema`) is above the schema the `noted.toml` states, whatever the two numbers. Reconcile records whatever is on disk, as before.
   `parse_config` accepts every schema in `MIN_SCHEMA ..= SCHEMA`.
 * `changes_since(n, limit)` returns, per path, only the newest change with `seq > n`, ordered by
   `seq`, at most `limit` and at most `limits::MAX_CHANGE_PAGE`.
@@ -2642,8 +2648,9 @@ raise are added there once, for every op that goes through it.
   file. The op's result holds for the store at the head it planned at and for those docs; a
   hand edit elsewhere during the op is a later change, which the next op or `doctor` reads.
 * **Schema.** Every op builds its batch and then calls the private helper `ops::schema::raise`,
-  which asks `store::required_schema` of every doc the batch writes. When one needs schema 2
-  and `noted.toml` states 1, the helper sets `schema = 2` in the `noted.toml` of the batch: a
+  which asks `store::required_schema` of every doc the batch writes. When one needs more than
+  `noted.toml` states (**M12:** the highest level of any doc of the batch, 2 or 3, above the
+  store's; never down), the helper sets `schema` to that level in the `noted.toml` of the batch: a
   batch names each path once (`apply_batch` refuses a repeated path), so when the op already
   writes `noted.toml` (the label, column and board ops) the helper changes those bytes; when
   the batch holds it as a `Check` (`move_card`) the helper makes that check a write with the
@@ -2654,8 +2661,8 @@ raise are added there once, for every op that goes through it.
   `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
   Vec ops return every change). `raise_schema` is the same check over every doc of the store
   (`Store::inconsistent_docs`, `noted.toml` included), in the phases above with no `config`
-  (nothing was shown, so every mismatch is planned again): when one needs schema 2 and
-  `noted.toml` states 1, it writes `noted.toml` with `schema = 2` and nothing else,
+  (nothing was shown, so every mismatch is planned again): when one needs more than `noted.toml`
+  states, it writes `noted.toml` with `schema` set to the highest level any doc needs and nothing else,
   hash-checked against the bytes it read; otherwise it writes nothing and returns `None`.
 * **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
   the todo it read and the one it will write, and maps a refusal to `Waiting`, `Invalid` (key
@@ -3236,8 +3243,10 @@ pub enum SyncError {                      // not Clone
     Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema";
                                           // v1.2 adds "server schema": the local store's schema is
                                           // above the server's `max_schema` (§4.7, §7.2 step 1)
-    Inconsistent { path: DocPath, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
-                                          // that states 1; server false: the local store (checked
+    Inconsistent { path: DocPath, needs: u32, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
+                                          // that states 1; M12 (D50): `needs` is the level, 2 or 3, and the
+                                          // message `PATH needs schema N; run noted doctor --fix …` says it;
+                                          // server false: the local store (checked
                                           // before any transfer, and again after a retry that the
                                           // server's noted.toml allows), true: the server's own
                                           // noted.toml does not allow a doc it served (pulled or
@@ -3319,6 +3328,12 @@ Rules:
   the token; the caller does that with `save_token`.
 * Tests that need a server use `noted_server::start` with port 0 and live under
   `crates/noted-sync/tests/` (§3).
+* **Changed (M12, D50):** `HttpRemote` sends `proto::SCHEMA_HEADER: 3`, the constant
+  `config::SCHEMA` (`remote.rs:156`). The checks below that say "while the local `noted.toml`
+  states 1" run **while it states less than `SCHEMA`** and compare levels; `check_info` accepts
+  `Info.schema` in `MIN_SCHEMA ..= SCHEMA`; `check_capacity` compares the local schema with
+  `Info.max_schema`. **Sync never runs `git` and never reads or writes a clone** (§4.7, D51): a
+  repository is a plain item. The blob collection reads only `archive` and `file`.
 * **Changed (v1.2, §4.7):** `HttpRemote` sends `proto::SCHEMA_HEADER: 2` on every request.
   The private `check_info` becomes `check_info(info, local: Option<(ItemId, u32)>)`: the local
   store's id and schema for `sync` (read from the same snapshot as a dry run's), `None` for
