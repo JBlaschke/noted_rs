@@ -5863,6 +5863,7 @@ for (const [width, touch] of vimVariants) {
         const bad = collect();
         bad.ok(await shown(t, q('[data-dag]')), 'the graph is drawn');
         bad.eq(await named(t), onboarding, 'a card for each stage');
+        await t.shot(`m11-stage-page-${width}-${scheme}-top`);
         await t.click(rowButton(cardAt(0), 'remove'));
         await t.until(`${qa('input[name=drop]')}.length === 1`, 'the box drop').catch(e => bad.ok(false, e.message));
         await t.reveal(saveStages);
