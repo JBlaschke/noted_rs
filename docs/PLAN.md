@@ -3316,7 +3316,8 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   `a clone on a device stays there`; `archive` skips it; `link` refuses an SSH address with `use
   noted repo add`; `doctor` lists a stored value that fails its check with its key, and a
   directory of `.noted/repos` that no resource names and each `.new-*`, and runs **no `git`**.
-  The help of `ADDRESS` says "do not put a password or a token in the address".
+  The help of `ADDRESS` says "do not put a password or a token in the address"; `add` and `edit`
+  of an `http://` address print `noted: note: ` and `repository::HTTP_NOTICE` on standard error.
 * Accept: the case "The CLI" of §11, each line by a test, through the binary and a **fake `git`**
   (a shell script that the test writes first on `PATH`, which appends its argument list to a
   file; no network): every subcommand's argument list, exit code and text; `add`, `edit`,
@@ -3490,6 +3491,7 @@ default so that no package waits):
 | Q47 | Does removing a repository resource remove the clone? | no (as for files, Q23) | yes: a synced delete from another device would remove work on this one; refused by R1 and R2 |
 | Q48 | An Open button for the repository's web page? | none | `git_web` again, or derived for `OWNER/REPO` and GitHub addresses: about 3 h in WP-172b and WP-178 |
 | Q49 | Do the user's own `filter.*` programs run on a remote repository's content during `clone` and `update`? | yes, as in their own `git clone`; `noted` does not read `.gitattributes`; `GIT_LFS_SKIP_SMUDGE=1` | no: per-name `-c filter.NAME.…=` read from the clone (a guess of 5 h in WP-174b and WP-175), or `GIT_CONFIG_GLOBAL=/dev/null` (the user's proxy and credential helper are lost) |
+| Q50 | Is an `http://` address refused, as `git://` is? | no: accepted with one line of notice (`HTTP_NOTICE`) where a front end writes it | yes, refused with `use https://` (about half an hour in WP-172a); an intranet mirror without TLS cannot be added |
 | Q51 | May WP-174a change `store/watch.rs` so that the store's watcher does not watch `.noted/`? | yes: root without recursion, `items/`, `workflows/`, `blobs/` with it; about 1 h in WP-174a | no: a clone costs an inotify watch per directory on Linux, and Q44's default becomes the user-data directory (about 2 h in WP-175 and WP-176) |
 
 WP-170 has written the bullet "M12" of `AGENTS.md` (after "M11"): what is unfrozen and lifted,

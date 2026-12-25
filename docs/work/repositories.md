@@ -628,6 +628,24 @@ and any path (`/x`, `./x`, `../x`, `~/x`, `C:\x`: "a path is not the same on ano
 `MAX_GIT_ADDRESS_BYTES`. The "refused" sentences are the first thing a person who typed a path
 sees, so they say what to type instead.
 
+**`http://` stays accepted, with a notice (R170-8; Q50).** The reason given for refusing `git://`
+(not encrypted) is true of `http://` too, and the review asked for the same refusal or a stated
+reason. *Why it stays (my reading, for the owner to overrule):* an intranet mirror, a lab server
+and a local test server are often plain `http://` and `file://` is refused, so a refusal would leave
+such a repository with no way in; `git://` has no such common use. *What it costs, said plainly:* over plain HTTP a credential helper
+that has an entry for that host sends the password in the clear; a first `clone` with no pin **pins
+whatever a man in the middle served**; and sync spreads that pin to the owner's other devices, which
+then clone and run `git` against what that pin says (still only `git`'s hardened calls, §6.3, but
+the content is the attacker's). *What is done about it:* `check_address` stays `Ok(AddressKind::Http)`
+and every front end **that writes an address** prints one line (`repository::HTTP_NOTICE`, a
+constant of `repository.rs`): `noted repo add` and `edit` on standard error as `noted: note: …`
+after the result line; the TUI's `g` and `r` append it to the message that says what was written;
+the browser's Add and Edit pop-overs carry a shorter hint under the address field, always (the page
+cannot know what will be typed without a script: "an http address is not encrypted: use https if the host has it"), and the card of a repository whose address is
+`http` shows it as one more line of text (no new hook: a test finds it by its text). The sentence
+is: `this address uses http, which is not encrypted: what is fetched can be read and changed on the way, and the pin made from it is synced; use https if the host has it`. **Q50** is whether to refuse `http://` like `git://`
+(default: keep it, with the notice).
+
 **`OWNER/REPO`: one mechanism, GitHub over HTTPS; `gh` is never run (D49, Q43).** The two ways
 that were asked about: (1) `gh repo clone OWNER/REPO` when `gh` is on `$PATH`, else GitHub
 over HTTPS; (2) always GitHub over HTTPS. **I choose (2).** *Why:* (a) the same reference gives
@@ -1151,6 +1169,7 @@ impl RepoInput { pub fn parse(text: &str) -> Result<RepoInput, RepoError>; }   /
 pub fn check_address(address: &str) -> Result<AddressKind, RepoError>;
 pub fn check_ref(git_ref: &str) -> Result<(), RepoError>;
 pub fn check_pin(pin: &str) -> Result<(), RepoError>;
+pub const HTTP_NOTICE: &str;   // R170-8: the one line of §6.2, printed by every front end that writes an `http` address
 pub struct Repository<'a> { pub address: &'a str, pub git_ref: Option<&'a str>, pub pin: Option<&'a str> }
 impl Repository<'_> {
     pub fn kind(&self) -> Result<AddressKind, RepoError>;
@@ -1242,7 +1261,7 @@ out when the item has exactly one repository (with two the error names both:
 
 | Command | Does | Runs git |
 |---|---|---|
-| `noted repo add ITEM ADDRESS[#BRANCH] [--title T] [--note N]` | `ops::add_repository`; `ADDRESS` is checked (§6.2) and its sentence is the error. Prints `added repository r4m7qa to item 01J…`. When the store was below 3 before and is 3 after, the existing **schema notice** (`DESIGN.md` §6; `main.rs:66-71`, which today fires for 1 to 2) also prints once on standard error: `noted: the store is now schema 3; versions of noted before this one can no longer open it` | **no** |
+| `noted repo add ITEM ADDRESS[#BRANCH] [--title T] [--note N]` | `ops::add_repository`; `ADDRESS` is checked (§6.2) and its sentence is the error. Prints `added repository r4m7qa to item 01J…`, and for an `http://` address one more line on standard error, `noted: note: ` and `HTTP_NOTICE` (§6.2; `edit` too). When the store was below 3 before and is 3 after, the existing **schema notice** (`DESIGN.md` §6; `main.rs:66-71`, which today fires for 1 to 2) also prints once on standard error: `noted: the store is now schema 3; versions of noted before this one can no longer open it` | **no** |
 | `noted repo edit ITEM [RID] [--address A] [--branch B \| --no-branch] [--title T] [--note N]` | `ops::edit_repository`; an address or branch change prints `the pin was dropped; noted repo update pins again` | no |
 | `noted repo clone ITEM [RID] [--depth N] [--max-size SIZE] [--batch \| --interactive]` | §7.2 | yes |
 | `noted repo update ITEM [RID] [--to COMMIT] [--batch \| --interactive]` | §7.3 | yes |
@@ -1318,7 +1337,7 @@ only while its `offers` is true; each request carries the item's hash as drawn:
 
 | Key | Does | Request |
 |---|---|---|
-| `g` | add a repository: prompts for the address (`#BRANCH` allowed; the label says "no password or token in the address"), then the title (empty: none) | `OpRequest::AddRepository` (`ops::add_repository`) |
+| `g` | add a repository: prompts for the address (`#BRANCH` allowed; the label says "no password or token in the address"), then the title (empty: none); for an `http://` address the message that says it was added ends with `HTTP_NOTICE` (§6.2; `r` too) | `OpRequest::AddRepository` (`ops::add_repository`) |
 | `r` | edit the selected repository: the address (with `#BRANCH`, prefilled), then the title | `OpRequest::EditRepository` (`ops::edit_repository`) |
 | `c` | clone, or bring an existing clone to the pin (§7.2) | `Effect::Git(GitRequest::Clone)` |
 | `u` | update: fetch and pin the tip (§7.3); asks first: `fetch REF and pin its tip? (y)`, because it writes the pin | `Effect::Git(GitRequest::Update)` |
@@ -1383,7 +1402,9 @@ at which commit, or whether it is clean: those are facts of a device, never writ
 ### 11.2 The card, the forms, and the routes
 
 The Resources section gets "Add repository" (a pop-over from `pages::layout::pop`, with its own
-form carrying the item's `hash`) beside "Add link" and "Attach file". A repository's card
+form carrying the item's `hash`; **the hint under the address field says
+"an http address is not encrypted: use https if the host has it" (always: the page cannot know what will be typed), and a card whose address is `http`
+shows `HTTP_NOTICE`**, §6.2) beside "Add link" and "Attach file". A repository's card
 (`data-repo`, the resource id as value):
 
 * the label `Repository`, the title (else the host and path of the address), Edit and Delete
@@ -1438,7 +1459,9 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
 1. **Pure tests** (`noted-core`, no process): the address table of §6.2 (every accepted form and
    each refusal with its sentence, including the three ssh-host forms of E3, `file://`, `ext::`, a
    path, `git://`, a credential, a leading `-`, control characters, over-long values); `check_ref`
-   (also a name of exactly 40 and of 64 hex digits, refused) and `check_pin`; `RepoInput::parse` (first `#`); `clone_address` (the GitHub form);
+   (also a name of exactly 40 and of 64 hex digits, refused) and `check_pin`; `http://` is
+   `Ok(AddressKind::Http)` and `HTTP_NOTICE` is one line with no full stop at the end and none of the
+   characters that `clean_line` removes; `RepoInput::parse` (first `#`); `clone_address` (the GitHub form);
    `shell_quote` (a value with `'`, a space, `$(…)`, a newline, a leading `-`: the quoted text
    read back by `sh -c 'printf %s ARG'`, **a test that runs `sh`**, which every CI has);
    `clone_dir_name`; the three merge rules; the format round trip and the byte order; the
@@ -1662,4 +1685,5 @@ Most important first. None repeats an answer already given (Q30, Q31, and the fo
 | Q47 | Does deleting a repository resource delete the clone? | **No**, as for files (Q23; §7.7) | Yes: a synced delete from another device would remove work on this one; refused by R1 and R2 unless the owner insists |
 | Q48 | An Open button for the repository's web page? | **None** in M12: the address is shown as text | `git_web` again, or derived for `OWNER/REPO` and `https://github.com/…`: about 3 hours in WP-172b and WP-178, one more key to merge |
 | Q49 | Do the user's own `filter.*` programs run on a remote repository's content during `clone` and `update`? | **Yes**, as in their own `git clone`; `noted` does not read `.gitattributes` and `GIT_LFS_SKIP_SMUDGE=1` keeps git-lfs from downloading (§6.5) | No: either read the `.gitattributes` of the fresh clone and pass `-c filter.NAME.{smudge,clean,process}=` per name (a two-step clone with `--no-checkout`, a parser of `.gitattributes` in `noted-git`; not designed, a guess of 5 hours in WP-174b and WP-175), or drop `HOME`'s configuration with `GIT_CONFIG_GLOBAL=/dev/null` (1 hour, and the user's proxy, credential helper, `insteadOf` and git-lfs configuration are lost: a clone behind a proxy or a private repository then fails) |
+| Q50 | Is an `http://` address refused, as `git://` is? | **No**: it is accepted with one line of notice at every place that writes it (§6.2); an intranet mirror or a lab server is `http://` | Yes, refused with `use https://` (one row of the table of §6.2, one sentence, the tests of the three front ends: about half an hour in WP-172a); an intranet mirror without TLS cannot be added; no credential helper can send a password in the clear to an address that `noted` stored, and no pin comes from a man in the middle over plain HTTP |
 | Q51 | May WP-174a change `noted-core/src/store/watch.rs` so that the store's watcher does not watch `.noted/` (§5.1a)? | **Yes**: the root without recursion, `items/`, `workflows/` and `blobs/` with it, nothing under `.noted/`; about 1 hour in WP-174a; no Linux cost for a clone | No: the file stays closed, a clone costs a watch per directory on Linux (read in notify's source, not measured), a full `max_user_watches` turns live refresh into polling, and Q44's default should become the user-data directory (about 2 hours in WP-175 and WP-176) |
