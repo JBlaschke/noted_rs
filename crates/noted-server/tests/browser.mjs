@@ -1220,7 +1220,8 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
   })()`;
   // v1.3 (§10.2 item page, §10.3 "Tokens" and "Pop-over"): the side column is `--side` wide (300 px, 340 from 1280, 360
   // from 1920) and its values are edited in the side rows' pop-overs (State, Labels, Due, Parent), one open at a time.
-  // From 900 px a panel is 260 to 360 px wide, inside the window and at most 60 % of its height; in the compact layout
+  // From 900 px a panel is 260 to 360 px wide, inside the window and at most 60 % of its height (M11: except the Parent
+  // pop-over's Move panel, which follows §10.2 "Parent tree"; see the cell); in the compact layout
   // it stays in the flow, inside the side column. Its fields stay inside it, one per row, and Esc closes it and gives
   // the focus back to its summary. (v1.2's Move, Add label and Delete controls of the side column are gone.)
   const sidePops = qa('main aside[data-side] details[data-pop]');
@@ -1229,7 +1230,12 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
     const fields = [...panel.querySelectorAll('input, select, textarea')].filter(el => el.checkVisibility() && !['hidden', 'checkbox', 'radio'].includes(el.type))
       .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
     const name = [...pop.querySelector(':scope > summary').childNodes].filter(n => !n.hasAttribute?.('aria-hidden')).map(n => n.textContent).join('').trim();
-    return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields};
+    const list = panel.querySelector('[data-tree]');
+    const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return {x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width}; };
+    const tree = list && {listMax: parseFloat(getComputedStyle(list).maxHeight), rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      vh: innerHeight, shadow: getComputedStyle(panel).boxShadow,
+      move: rect(panel.querySelector('button[name=action][value=to]')), cancel: rect(panel.querySelector('a[data-cancel]'))};
+    return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields, tree};
   })()`;
   async function eachSidePop(t, measure) {
     const count = await t.js(`${sidePops}.length`);
@@ -1260,7 +1266,30 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       const names = [];
       const count = await eachSidePop(t, async (p) => {
         names.push(p.name);
-        if (want) {
+        bad.ok(/parent/i.test(p.name) === !!p.tree, `the tree (data-tree) is in the Parent pop-over and only there; "${p.name}" ${p.tree ? 'has' : 'lacks'} one`);
+        if (want && p.tree) {
+          // M11 (§10.2 "Parent tree", §10.3 "Pop-over", Q36): the Move panel is the one exception. Below 1280 px it is in
+          // the flow of the side column; from 1280 px an overlay "of up to min(30rem, 40vw) that lies over the main column at
+          // the right edge of the side column, with the shadow and border of the M10 overlays". Its list scrolls inside it
+          // (max-height min(20rem, 40vh), min(22rem, 40vh) from 1280 px), "so that [Move] and [Cancel] stay in view".
+          const {rem, vh, listMax, move, cancel} = p.tree;
+          bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
+          const wantList = Math.min((width >= 1280 ? 22 : 20) * rem, 0.4 * vh);
+          bad.ok(Math.abs(listMax - wantList) <= 1, `the tree's list of "${p.name}" has a max-height of ${listMax}px, expected ${Math.round(wantList)}px at ${width}px`);
+          if (width >= 1280) {
+            const cap = Math.min(30 * rem, 0.4 * width);
+            bad.ok(p.width <= cap + 1, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, more than min(30rem, 40vw) = ${Math.round(cap)}px`);
+            bad.ok(Math.abs(p.right - m.right) <= 1, `the panel of "${p.name}" ends at ${Math.round(p.right)}px, not at the side column's right edge ${Math.round(m.right)}px`);
+            bad.ok(p.left < m.left - 1, `the panel of "${p.name}" does not lie over the main column (${Math.round(p.left)}..${Math.round(p.right)}, column ${Math.round(m.left)}..${Math.round(m.right)})`);
+            bad.ok(p.tree.shadow && p.tree.shadow !== 'none', `the overlay of "${p.name}" has no shadow`);
+            for (const [what, r] of [['Move', move], ['Cancel', cancel]]) {
+              bad.ok(r && r.w > 0 && r.y >= 0 && r.bottom <= vh + 1 && r.x >= -1 && r.right <= width + 1, `${what} of "${p.name}" is not in view while the panel is open: ${j(r)}`);
+            }
+          } else {
+            bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `below 1280px the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
+            bad.ok(p.height <= vh + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than the window (${vh}px): Move and Cancel cannot stay in view`);
+          }
+        } else if (want) {
           bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
           bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
           bad.ok(p.height <= 0.6 * t.height + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than 60 % of ${t.height}px`);
