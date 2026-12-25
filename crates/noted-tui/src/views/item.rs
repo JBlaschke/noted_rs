@@ -1287,7 +1287,8 @@ fn graph_layout(state: &State) -> Option<(noted_core::graph::Layout, usize)> {
     };
     let stage = todo.stages.iter().position(|s| &s.id == id)?;
     let links = noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
-    let layout = noted_core::graph::layout(&todo.stages, links.parent.is_some(), links.child_count)?;
+    let layout =
+        noted_core::graph::layout(&todo.stages, links.parent.is_some(), links.child_count)?;
     layout.position(stage)?;
     Some((layout, stage))
 }

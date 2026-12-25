@@ -309,3 +309,63 @@ pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'st
         theme.dim(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noted_core::workflow::StageDef;
+
+    fn workflow(stages: &[(&str, &[&str])]) -> Workflow {
+        Workflow {
+            name: "test".into(),
+            description: None,
+            stages: stages
+                .iter()
+                .map(|(id, needs)| StageDef {
+                    id: Some((*id).into()),
+                    name: (*id).to_uppercase(),
+                    needs: needs.iter().map(|n| (*n).into()).collect(),
+                    description: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_diamond_is_walked_along_layers_and_across_them() {
+        let wf = workflow(&[("a", &[]), ("b", &["a"]), ("c", &["a"]), ("d", &["b", "c"])]);
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(0, Action::Expand), Some(1));
+        assert_eq!(step(1, Action::Down), Some(2));
+        assert_eq!(step(2, Action::Up), Some(1));
+        assert_eq!(step(1, Action::Up), None);
+        assert_eq!(step(2, Action::Down), None);
+        assert_eq!(step(1, Action::Expand), Some(3));
+        assert_eq!(step(3, Action::Collapse), Some(1));
+        assert_eq!(step(0, Action::Collapse), None);
+        assert_eq!(step(3, Action::Expand), None);
+        assert_eq!(step(2, Action::First), Some(0));
+        assert_eq!(step(0, Action::First), None);
+        assert_eq!(step(0, Action::Last), Some(3));
+        assert_eq!(step(3, Action::Last), None);
+        assert_eq!(step(0, Action::Rename), None);
+    }
+
+    #[test]
+    fn a_workflow_without_edges_follows_the_list() {
+        let wf = workflow(&[("a", &[]), ("b", &[]), ("c", &[])]);
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(0, Action::Down), Some(1));
+        assert_eq!(step(0, Action::Up), None);
+        assert_eq!(step(2, Action::Down), None);
+        assert_eq!(step(1, Action::First), Some(0));
+        assert_eq!(step(1, Action::Last), Some(2));
+        assert_eq!(step(1, Action::Expand), None);
+    }
+
+    #[test]
+    fn a_stage_that_is_not_in_the_layout_goes_nowhere() {
+        let wf = workflow(&[("a", &[]), ("b", &["a"])]);
+        assert_eq!(graph_step(&wf, 9, Action::Down), None);
+    }
+}

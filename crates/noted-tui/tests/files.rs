@@ -1341,7 +1341,12 @@ fn item_files_frames() {
         "\t\t\tjf~/Downloads/Budget 2028.pdf",
         &mut out,
     );
-    frames("title prompt", files, "\t\t\tjf~/Downloads/a.pdf\n", &mut out);
+    frames(
+        "title prompt",
+        files,
+        "\t\t\tjf~/Downloads/a.pdf\n",
+        &mut out,
+    );
     frames("save prompt", files, "\t\t\tjs", &mut out);
     frames("remove prompt", files, "\t\t\tjd", &mut out);
     frames("pdf message", files, "\t\t\tjo", &mut out);
