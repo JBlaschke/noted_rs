@@ -651,7 +651,7 @@ as lists):
 | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` (rc 0 and the id; rc 1: absent, Y1) | no |
 | C3 | fetch tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if its text says `couldn't find remote ref`: the same with `+refs/tags/REF:…`; with no `REF`: `+HEAD:refs/noted/tip`. Then C2 with `refs/noted/tip` | **yes** |
 | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin PIN` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
-| C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules -- COMMIT` | no |
+| C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT` (the flag makes git **refuse** to overwrite an ignored file or directory that the target tracks; without it git overwrote: §7.3a, rows 1 and 2) | no |
 | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
 | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` (rc 1: none) | no |
 | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname)` (empty: HEAD is on no ref) | no |
@@ -819,7 +819,7 @@ step of `clone` and `update`. **Nothing draws it, refreshes it or stores it**: a
 that showed it would have to run `git` on every draw (R1). Its steps: the final component of `D`
 is a real directory (`symlink_metadata`) with a `.git` directory, else `no clone` (absent) or
 `broken`; C6 (the origin) against `clone_address()`; C5 (commit, branch or detached, tracked
-changes, as one answer, X2); with a pin, C2 on it, then C8 both ways and C9 for the counts; with
+changes, as one answer, X2; **any text on C5's stderr, with an empty answer and exit code 0, is read as `tracked changes`** and git's line is added to the sentence: §7.3a, row 10); with a pin, C2 on it, then C8 both ways and C9 for the counts; with
 a detached HEAD C7; C10.
 
 | State | Seen when | `noted repo status` says |
@@ -858,7 +858,10 @@ its sentence and nothing later runs:
    C3 (the tip), and C3b if still absent, then a state again. `behind`, `ahead`, `elsewhere in
    history`: **move HEAD to the pin (C4) only if it loses nothing**: no tracked changes, and
    HEAD is on a branch, or detached with C7 naming a ref. Otherwise stop with
-   `the clone has tracked changes (or commits on no branch); nothing was moved`.
+   `the clone has tracked changes (or commits on no branch); nothing was moved`. **A C4 that
+   git itself refuses** (exit code 1 or 128: an ignored or untracked file in the way, §7.3a) is
+   the same answer with git's first line, cleaned (§6.7): `nothing was moved: git said …`. The
+   clone is as it was; `clone` writes nothing then (R5).
 5. The pin is **never written by an existing clone's `clone`** (R5).
 
 ### 7.3 `update` (D51; `noted repo update`, the TUI's `u`)
@@ -875,8 +878,11 @@ its sentence and nothing later runs:
    item changed while git was running; nothing was written; run it again` (the objects fetched
    stay; the second run is fast).
 4. **Move HEAD to `TIP` (C4) only if it loses nothing** (the rule of §7.2.4). Otherwise
-   `pinned 4f0b6a5; the clone was not moved (tracked changes)`: the pin is a statement about
-   the repository, the clone is the user's, and the two may differ; `status` says so.
+   `pinned 4f0b6a5; the clone was not moved (tracked changes)`, or, when git refused C4,
+   `pinned 4f0b6a5; the clone was not moved (git said: …)`: the pin is a statement about
+   the repository, the clone is the user's, and the two may differ; `status` says so. The pin of
+   step 3 **stays written** in both cases: a refused move is not a reason to forget that the
+   reference moved.
 5. `update --to COMMIT` pins a commit of the user's choice: `COMMIT` is 40 or 64 hex digits (a
    name could move, so none is accepted), must be in the clone (C2; C3 and C3b to fetch it) and
    goes through steps 3 and 4. Without a clone it is refused.
@@ -888,6 +894,54 @@ to say "the pin is newer, my copy is behind". *Why not move anyway:* `switch` ca
 non-conflicting edit along (E7) and refuses a conflicting one; neither is a decision `noted`
 should make for someone's work. *Rejected:* `git stash`, `reset --hard`, `clean`, `checkout -f`
 (R4).
+
+### 7.3a What a move can touch that `status` does not show
+
+C5 is `--untracked-files=no`, so it says nothing about an untracked or an ignored file, and
+`--ignore-submodules=all` hides a submodule's work. A move (C4) can be blocked or hurt by any of
+them. **C5 is not the protection; git's own checks inside C4 are.** C5 only decides whether to
+try. I ran C4 on a lab clone (`target/wp170/fix1`: git 2.54.0 Apple Git-157; the environment of
+§6.3; a bare `src.git` with a commit X that tracks the path and a commit Y that does not; the clone
+at Y, moved to X) against everything below that a person can have in a clone and C5 does not list:
+
+| # | The clone has | C5 says | C4 as first written | C4 with `--no-overwrite-ignore` |
+|---|---|---|---|---|
+| 1 | an **ignored** file `secret.env` that X tracks | nothing | **overwrote it** (exit code 0, the contents were replaced) | refused: `The following untracked working tree files would be overwritten by checkout: secret.env`; the file kept |
+| 2 | an **ignored directory** `build/` (with `out.o`) where X has a file `build` | nothing | **replaced the directory by the file** (exit code 0, `out.o` gone) | refused: `Updating the following directories would lose untracked files in them: build`; `out.o` kept |
+| 3 | an untracked file `u.txt` that X tracks | nothing | refused, kept | the same |
+| 4 | an untracked directory `d/` where X has a file `d` | nothing | refused, kept | the same |
+| 5 | an untracked symlink `lnk` to a directory outside the clone, where X tracks `lnk/f` | nothing | not tried | refused (`lnk` would be overwritten); the link and the file behind it kept |
+| 6 | on a case-insensitive volume (this one) an untracked `readme` where X tracks `README` | nothing | not tried | refused; `readme` kept |
+| 7 | an untracked nested repository `nested/` (own `.git`, a commit, an edit) where X tracks `nested/x` | nothing | not tried | **moved**: `x` was written into `nested/` beside the user's files; nothing was replaced and the nested repository is intact |
+| 8 | untracked and ignored files in a directory that X empties of tracked files | nothing | not tried | moved; the directory stays with their files |
+| 9 | a tracked file made unreadable (`chmod 000`) that X changes | ` .M` (modified) | refused (`Your local changes … would be overwritten`) | the same |
+| 10 | an unreadable directory `sub/` that holds a tracked file that X changes | **nothing on standard output; `sub/s.txt: Permission denied` on standard error; exit code 0** (the clone looks clean) | refused, `sub/s.txt` kept | the same |
+| 11 | `assume-unchanged` or `skip-worktree` on a tracked file with an edit, which X changes | nothing | refused, the edit kept | the same |
+| 12 | a submodule that the user populated with their own `git submodule update --init`, with a commit and edits of their own, which X removes or turns into a plain directory | nothing (`--ignore-submodules=all`) | not tried | moved; git warned `unable to rmdir 'lib': Directory not empty`; the submodule's files, its `.git` and `.git/modules` kept (a tracked file of X's plain `lib/` was written beside theirs) |
+| 13 | the same submodule with an edit of `lib/l.txt` where X tracks a plain `lib/l.txt` | nothing | not tried | refused (`untracked working tree files would be overwritten: lib/l.txt`); the edit kept |
+
+**So C4 carries `--no-overwrite-ignore`** (`git switch` has had it since 2.23, below the 2.30 that
+C0 requires; the default is to overwrite). Rows 1 and 2 are the only ones in which git by default
+destroyed something; the flag closes both, and the other rows are refused or only add a file.
+**What `noted` does with an answer:** a C4 that git refuses is `nothing was moved` with git's first
+line (§7.2.4, §7.3.4), never retried with another flag; C5's standard error with any text (row 10)
+is `tracked changes`, because a state that could not be read is not a state that loses nothing.
+
+**The other calls, once more.** Which call of §6.4 can write to the working tree or the index?
+C1 writes only into `N`, a directory that `noted` made. C4 is the one above. The rest I ran on a
+lab clone that had an edited tracked file, an untracked file, an ignored file and a tracked file whose
+timestamp was changed (so that git would like to refresh the index), and hashed every file of
+the tree, `.git/index` and its timestamp before and after each call: **C2, C5, C6, C7, C8, C9, C10
+and both fetches (C3, C3b) changed nothing** in the tree or the index (`f8.sh`). The same `status` run
+**without** `GIT_OPTIONAL_LOCKS=0` rewrote `.git/index`: that variable (§6.3) is what makes C5 a read,
+so it is not optional. A fetch writes objects, `refs/noted/tip` and `FETCH_HEAD`, inside `.git`.
+*Not tried:* a clone whose own config defines a filter or a `diff` driver (C5 may run the user's
+own `clean` filter on a file whose timestamp changed: §6.5, the row on filters).
+
+*Not tried, and so not claimed:* sparse checkout, `core.autocrlf`, `core.symlinks=false`, a
+file that another process writes during C4 (the window is one `git` call, and the checks inside C4
+are the only guard), a `git` other than 2.54.0. The table lists what I thought of, not what can
+exist. A real-`git` case of §12 shows rows 1 and 2.
 
 ### 7.4 When the origin is not the address
 
@@ -918,7 +972,7 @@ behind a pin that another device wrote sees exactly that, only when asked:
 It runs only the calls of §6.4. None of them writes a branch, a tag, the configuration, a
 hook, a stash or the working tree **except** `clone` (which makes a new clone), `fetch`
 (objects, and `refs/noted/tip`) and `switch` (HEAD and the working tree, only under the rule of
-§7.2.4). It never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`,
+§7.2.4, and **never over an ignored or untracked file**: `--no-overwrite-ignore`, §7.3a). It never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`,
 `gc`, `prune`, `config` (a write), `remote`, `submodule` or `lfs`, never edits a file in a clone,
 never deletes anything in it, and never removes `D` (only `N`, which it made, §5.3).
 

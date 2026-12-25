@@ -3241,8 +3241,10 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   waiting), checks free space, clones into `.new-ITEMID-RID`, brings it to the pin (`switch
   --detach`) when there is one, renames it into `ITEMID-RID`, **removes its own `.new-…` on a
   failure, a cancel and a timeout** (the one deletion of R4), and for an existing clone brings it
-  to the pin only when nothing is lost (no tracked changes; HEAD on a branch or a ref); a clone
-  with no pin pins the HEAD it made; `update_repository` fetches the tip of the reference into
+  to the pin only when nothing is lost (no tracked changes; HEAD on a branch or a ref; **C4 carries
+  `--no-overwrite-ignore`**, so git refuses to overwrite an ignored or untracked file and the answer
+  is `nothing was moved` with git's line; text on C5's standard error is read as tracked changes:
+  `repositories.md` §7.3a); a clone with no pin pins the HEAD it made; `update_repository` fetches the tip of the reference into
   `refs/noted/tip`, pins it when it differs and moves HEAD under the same rule (`update --to`
   pins a named commit that the clone has or fetches); an `origin` that is not the address is
   `Elsewhere` and nothing moves; **the one write** is `ops::pin_repository` with `Expect::Hash(t.hash)`,
@@ -3257,8 +3259,12 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   `RealGit::for_tests`** a clone at the tip and at an older pin, `update` with a new commit in the
   source (the pin moves, HEAD moves), an annotated tag, a branch and a tag of one name (the
   branch wins), a missing ref (the pin stays), a killed clone (`.new-ITEMID-RID` removed), a
-  dirty tree (`update` pins and does not move), a detached HEAD on no ref (does not move), an
-  `origin` that is not the address, two processes on one clone; and that no source of
+  dirty tree (`update` pins and does not move), a detached HEAD on no ref (does not move), **an
+  ignored file and an ignored directory that the target commit tracks (still there after `update` and
+  `clone`; `nothing was moved`; the pin written by `update`; the lab of `repositories.md` §7.3a rows
+  1 and 2 as a test), an untracked file in the way, an unreadable directory (C5 prints
+  `Permission denied` and exits 0: not moved)**, an `origin` that is not the address, two processes
+  on one clone; and that no source of
   `crates/*/src` outside `noted-git` starts `git`. The three gates.
 * Tests that change: none.
 * Look at it: nothing to draw; the report quotes the `git` commands that the real-`git` cases
