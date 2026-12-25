@@ -9630,8 +9630,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * The rest: no change.
 
 **Changed (M11):** the tests of M11 (PLAN.md, M11; `docs/work/ui-rework-2.md` §6.5). The rules
-above hold. No fixture file changes (a test makes a repository with `ops::add_repository` on a
-copy of `store-v12` or `store-basic`, a todo's stages with the fixture's todos), every case runs
+above hold. No fixture file changes (a todo's stages are tested with the fixture's todos; the repository
+cases of the M11 plan were never built and are the tests of M12, below), every case runs
 without a network, a terminal or a browser except the Chromium suite (`#[ignore]`) and
 `node --check`, a case is accepted only by its owner and a later package may extend it, never
 weaken it. Each case below names the package and the file it goes in.
@@ -9706,85 +9706,7 @@ weaken it. Each case below names the package and the file it goes in.
   `workflow=-` for a note is 422; the TUI's chooser lists the entry last and sends
   `own_stages: true` in `OpRequest::Create`; the Board's and the Items page's Workflow filters
   list no entry for it and a filter on a slug does not match it.
-* **Repositories, core** (WP-157a the format, WP-157b the checks and the ops;
-  `noted-core/tests/repository.rs` new (WP-157b), and the third block of `item_format.rs` becomes
-  four (WP-157a)). *Format and sync (WP-157a):* the fourth block of §4.2 parses to the item that
-  `Item::to_bytes` writes back byte for byte; `Resource::kind`; an item with two of `url`, `file`
-  and `git` is a problem of `validate`, one with none is `FormatError::Field`; a `git_ref`,
-  `git_path` or `git_web` with no `git`, and an `archive` or `archived_at` on a repository, are
-  problems of `validate` too, and `validate` reports no other problem of a repository (exactly
-  three kinds, none for an address); the key order of the writer; an unknown key survives;
-  `needs_schema_2` and `required_schema` (the pre-filter finds `git` and the authoritative check
-  agrees, also for a quoted key `"git"` and for an inline table; an item whose front matter only
-  has `git` in a github URL or a title is parsed and not raised, and one whose body mentions a git
-  host is not even parsed) on a schema 1 copy of
-  `store-basic`; `merge3` of two sides that edit different keys of one repository gives both, of
-  two sides that edit the same key conflicts as for `url`, and a side that changes a link into a
-  repository and one that edits its `url` is unmergeable (both copies kept); a sync round between
-  two stores carries the item (the existing test harness, no blob); **the stuck round**
-  (§4.7 "Git resources" (c)): a remote that answers the PUT of the item with 422 `invalid`, as a
-  build before M11 does, ends the round at that item in both directions, with nothing parked and
-  nothing lost (the `Probe` of `noted-sync/tests/sync.rs`); **an item whose stored `git` fails a
-  check** (a hand-edited `--upload-pack=…`, a `file://` address, a `git_ref` of `-x`, a `git_web`
-  of `javascript:…`) **is read, `Item::validate` reports nothing for it, and `Store::write` and a
-  sync round carry it byte for byte**, while a stored `url` that is not an `http(s)` URL is still
-  a problem of `validate` that refuses the write (the contrast of §4.2 rule 4); the v1.1 case of
-  `noted-sync/tests/schema.rs` (`#[ignore]`, `NOTED_V11`) gains a repository, in the two steps of
-  §4.7 "Git resources" (b).
-  *Checks and ops (WP-157b):* `check_address` accepts the forms of D49 and refuses `file://`,
-  `ext::`, `git+ssh://` and `ssh+git://` (the sentence names the typed scheme and says `ssh://`),
-  a leading `-`, whitespace, control characters, each of `\ < > " ` { } | ^ # ?`, a
-  user with a password, a token in the user part of an `https` address, an empty host, a host that
-  starts with `-`, **a scp-like address with a one-letter host (`C:x`, `c:path`)**, brackets that
-  do not close or hold something other than hexadecimal digits, `:` and `.` (`[::1:path`,
-  `[]:path`, `[zz]:path`), a string of `MAX_GIT_ADDRESS_BYTES + 1` bytes, and accepts
-  `git@host:path`, **`[::1]:path`, `git@[::1]:path`, `ssh://[::1]/path` and
-  `https://[::1]:8443/path`, and `ssh://c/path` (a one-letter host is refused only in the
-  scp-like form), and `https://host/0123456789abcdef/repo.git`, which holds a token that no check
-  can see (D49: the test documents the limit)**; `check_ref` and
-  `check_folder` accept and refuse what §4.2 rule 2 lists (including `..`, `@{`, a trailing
-  `.lock`, a leading `/`); `clone_command` is, character for character, ``git clone -- 'https://host/a/repo.git' 'repo'``
-  without a ref, ``git clone -- 'https://host/a/repo.git' 'repo' && git -C 'repo' checkout 'main' --``
-  with the ref `main`, ``git clone -- 'git@host:group/repo' 'repo' && git -C 'repo' checkout 'v1.2' --``
-  for the scp-like form, and ``git clone -- 'https://host/a/repo/.git'`` for the address whose DIR
-  is `None` and no ref; **it is `None` for that address with a ref, although both checks pass**
-  (the front ends then say "no clone command: …", §5.4); it quotes every value always, so an
-  address with a `'` (`'https://host/it'\''s'`), a `$` or a `;` and also a DIR `~jo`
-  (`https://host/~jo`) and a ref `=x`, which a bare word would let zsh expand, come out as
-  `'~jo'` and `'=x'`; and is **`None` for a stored address `--upload-pack=touch x`,
-  for a stored address `-x`, for a stored `file://` address and for a stored ref `-x`** (the
-  item is read, so these values reach it), and never returns an argument that is read as an
-  option; `open_url` for a stored web address, an `https` address, an `ssh` address and a
-  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` is `repo` for
-  `https://host/a/repo.git`, `git@host:group/repo`, `https://host/a/repo.git/`,
-  `https://host/a/repo/` and `git@host:repo.git`, is `~jo` for `https://host/~jo`, and is `None`
-  for `https://host/a/repo/.git`, `https://host/a/..`, `https://host/a/.`, an address with no
-  path (`https://host`) and a stored address that fails its check; `add_repository` raises `noted.toml` in
-  the same batch (the batch's paths are exactly the item, its log is not touched because no
-  event is written, and `noted.toml`), refuses what the checks refuse with the key of each part,
-  and writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
-  refuses a `url` for a repository, a `repository` for a link or a file; `set_archive` refuses a
-  repository; **an item whose stored `git` fails its check** (as above) **has its title edited
-  through `ops::update_item`, its resource's title through `edit_resource` with `repository:
-  None` and its resource's note through `set_resource_note`, each succeeding and writing the
-  address, reference, folder and web address back byte for byte; an `edit_resource` that sets a
-  bad part is refused with its key**, so a failing stored part is a diagnostic of the second
-  class and refuses nothing (the listing by `noted doctor` is WP-159's, below).
-* **Repositories, browser** (WP-158; `noted-server/tests/repositories.rs`, new): the pop-over of
-  "Add repository" posts to `POST /items/{id}/repositories` with the item's hash and creates the
-  card (`data-repo`, title, host, parts, `code[data-clone]` with the text of `clone_command`
-  (a stored bad address: the address as text, "this address fails its check", no `data-clone`
-  and no `data-copy`; an address with a ref and no folder, `https://host/a/repo/.git`: the line
-  "no clone command: the address names no folder to check out in", no `data-clone`, no `data-copy`),
-  Open only with an `open_url`, no Archive, no download); a 409 and a 422 draw the item page
-  with the pop-over open, the typed text and `data-unsaved`; the same for Edit
-  (`POST …/resources/{rid}` with the four fields) and Delete; a bad address is refused with the
-  op's sentence; the card of a stored bad address is drawn as text with "this address fails
-  its check" and no Open; the Address field has its hint; no other page lists it (the Items peek shows no resources); `data-copy` is a
-  script gesture: without the script the button is not in the markup, `ui.js` passes
-  `node --check`, and the Chromium cell checks that Copy puts the command on the clipboard and
-  says so in the toast.
-* **TUI** (WP-155, WP-159, WP-160; `noted-tui/tests/items.rs`, `item.rs`, `architecture.rs`):
+* **TUI** (WP-155, WP-160; `noted-tui/tests/items.rs`, `item.rs`, `architecture.rs`):
   *outline* (WP-155): the rows of the move prompt for `store-v12` as `render_to_string` at
   160×45 and 120×40 (indent, "(now)", "Top level", the item and its subtree absent, "in PARENT"
   at depth seven, an id for a shared title); typing filters by the row as drawn, the matching
@@ -9793,15 +9715,8 @@ weaken it. Each case below names the package and the file it goes in.
   drawn and `Placement::Last`, except that Enter on the current parent's row ("(now)", or "Top
   level" for a root item) sends no request, writes nothing and says "already under TITLE" or
   "already at the top level" as information; with `ui.ascii` and `NO_COLOR` no cell has a colour that the
-  theme does not give; 80×24 still shows every row narrower. *Repositories* (WP-159): the
-  panel's rows, the empty line, `g` (its address prompt carries the hint of D49), `r`, `e`, `d` and `o` with the hash as drawn, `x` and `s` not
-  offered on a repository, a refusal keeps the prompt and the typed text, a stale hash reloads
-  and says "changed meanwhile", `o` with no `open_url` says so; the Items preview's `links()` lists
-  a repository that has an `open_url()` and none that has not; `OpRequest::AddRepository` is
-  performed by `perform`; the CLI `noted repo` (its `--help` carries the hint of D49), `show`, `show --json`, `unlink` and `archive` in
-  `noted/tests/repo_commands.rs` (new), and `noted doctor`, which lists each stored part that
-  fails its check (an address `--upload-pack=…`, a `file://` address, a ref `-x`, a web address
-  `javascript:…`) with its key and the sentence of the check (§4.2 rule 4). *Stage graph* (WP-160): `Tab` moves the focus between the
+  theme does not give; 80×24 still shows every row narrower.
+  *Stage graph* (WP-160): `Tab` moves the focus between the
   list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the
   tests of `graph_step` move with it to `widgets/graph.rs` and keep their assertions), a list
   key acts on the focused node, no graph focus where no graph is drawn (the rule of §9 "Items");
@@ -9809,7 +9724,7 @@ weaken it. Each case below names the package and the file it goes in.
   new): each is one `edit_stages` call, a stale hash and the last stage are exit 1 with the
   op's message and nothing written.
 * **What changes in the present tests (M11).** Only the tests that read the parent control
-  (and the kind counts of resources) change; each is changed by the package named, in the wave
+  change; each is changed by the package named, in the wave
   in which it would first fail, with the invariant that holds after it. The list comes from a
   search of `crates/*/tests` and `crates/*/src` at `83e90c0` for `data-pick=parent`,
   `[data-pick='parent']`, `select[name=parent]`, `input[name=parent]`, `"— "`, `parent_picker`,
@@ -9827,11 +9742,10 @@ weaken it. Each case below names the package and the file it goes in.
     (`ops.rs:59`), one a pattern (`noted-tui/src/views/item.rs:124`, `NewItem { place, .. }`, which
     compiles as it is) and 57 literals; read one by one, 54 of those have a `..` and exactly these
     three do not. WP-153 repeats the grep before it reports and names any further hit.
-  * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s
-    (§4.2 only gains the fourth block that WP-157a compares); `ui_parts.rs`, whose picker cases
+  * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s;
+    `ui_parts.rs`, whose picker cases
     use the string `"parent"` only as the name of a generic picker (the component stays for
-    labels and filters); every test of `noted-sync` except those that gain a repository
-    (WP-157a: the round trip, the stuck round and the v1.1 case) and the one test literal; the
+    labels and filters); every test of `noted-sync` except the one test literal; the
     event tests; every TUI snapshot outside `items__*` and `item__*`; `board.rs`'s `m` cases (the
     Board's `m` moves a card to a column and `tests/item.rs`'s `m` is the archive preview's scroll;
     neither is the parent prompt).
@@ -9860,17 +9774,6 @@ weaken it. Each case below names the package and the file it goes in.
     still does nothing), with `Msg::Paste` and typed keys; `items.rs`'s `m` case (839) only
     checks that the key is offered and does not change; the `items__*` snapshots that show the
     move prompt are re-rendered (cell for cell outside the prompt).
-  * WP-157a, wave 4: the four test literals that build a `Resource`
-    (`noted-sync/tests/sync.rs` 3341, `noted-core/tests/schema.rs` 462, and the tests of
-    `noted-core/src/item.rs` and `noted-core/src/ops/labels.rs`) gain `git: None, git_ref: None, git_path: None, git_web:
-    None`; the bodies that build one (`add_resource`, `attach_file`, the reader, `merge_resource`)
-    set the fields: the same item bytes as before, the same assertions. `item_format.rs` gains a
-    fourth comparison and changes no assertion.
-  * WP-158 and WP-159, wave 6: the cases that count the kinds of resources read `kind()` and
-    three kinds (`item_page.rs` and `noted-tui/tests/item.rs` resource cases; `show` of
-    `noted/tests/files_commands.rs`): a link, a file and a repository are told apart and listed as
-    before for the two old kinds; the "Resources" panel's snapshots with a repository are new, the
-    ones without one are unchanged.
   * WP-161, wave 7: `browser.mjs` `chooseParent` (2339 to 2352) and `parentPop`, which read
     `[data-pick=parent]`, read the tree: open the pop-over, optionally Find, tick the row by its
     `data-tree-item`, press Move; the cells keep proving that a parent is chosen from the item

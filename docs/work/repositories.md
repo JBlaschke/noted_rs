@@ -380,9 +380,12 @@ The schema machinery is written for two levels. Read:
   command that first raises; it is the only notice any command prints for 3).
 * The README's upgrade text (WP-179), and **the present tests that name 2 as the maximum**, found by
   `grep` (WP-171 runs the grep again and the whole suite, and reports every test it changes
-  with the old and the new invariant): `noted-core/tests/schema.rs:108` and
-  `tests/item_format.rs:142` (the sentence `supports schemas 1 and 2`, to the one built from the
-  constants); `noted-core/src/ops.rs:1644` already compares with the constant;
+  with the old and the new invariant): `noted-core/tests/schema.rs:105-108` and
+  `tests/item_format.rs:130-142` (they write `schema = 3` and expect the refusal `supports schemas
+  1 and 2`: 3 is valid now, so they write 4, and the sentence is the one built from the
+  constants, `supports schemas 1 to 3`; the invariant, a schema above the maximum is refused whole with a plain
+  sentence, is the same); `noted-sync/tests/transport.rs:238` (a fake server that answers `schema: 3` must
+  be `Unsupported`: it answers 4); `noted-core/src/ops.rs:1644` already compares with the constant;
   `noted-sync/src/engine.rs:1435` `info_accepts_only_supported_actual_store_schemas` (`[1, 2]`
   accepted, `[0, 3]` refused with `supported: 2`: it becomes `[1, 2, 3]`, `[0, 4]` and `3`);
   `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`
