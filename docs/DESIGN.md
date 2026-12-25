@@ -950,7 +950,8 @@ commit; it is an invented value.) The rules:
    whitespace, a control character or a quote, `HOST/OWNER/REPO`, an IPv6 literal. `check_ref`
    accepts 1 to `MAX_GIT_REF_BYTES` bytes of `[A-Za-z0-9._/+-]`, not starting with `-`, `.`,
    `/` or `refs/`, not ending with `/`, `.` or `.lock`, without `..`, `//`, `/.` or `.lock/`, not
-   `@` and not `HEAD` (stricter than git on purpose; what it accepts git accepts). `check_pin`
+   `@`, not `HEAD` and not a name of exactly 40 or 64 hexadecimal digits, which is a commit and a
+   pin, not a reference (stricter than git on purpose; what it accepts git accepts). `check_pin`
    accepts the hexadecimal digits above. The checks are pure functions of `noted-core`
    (`repository.rs`, §5.2).
 3. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
@@ -4758,9 +4759,9 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
    | C0 | version | `--version` (below 2.30: refused with a sentence) | no |
    | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | yes |
    | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` | no |
-   | C3 | fetch the tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if the branch is missing `+refs/tags/REF:…`; with no reference `+HEAD:refs/noted/tip` | yes |
-   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +PIN:refs/noted/pin` | yes |
-   | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT` | no |
+   | C3 | fetch the tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +refs/heads/REF:refs/noted/tip`; if the branch is missing `+refs/tags/REF:…`; with no reference `+HEAD:refs/noted/tip` | yes |
+   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +PIN:refs/noted/pin` | yes |
+   | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT^{commit}` | no |
    | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
    | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` | no |
    | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` | no |
@@ -4793,7 +4794,10 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
    the same rule. C4 carries `--no-overwrite-ignore` (without it git overwrote an ignored file or
    directory that the target tracks), so a C4 that git refuses is `nothing was moved` with git's
    first line and the pin of `update` stays written; any text on C5's standard error is read as
-   tracked changes (`repositories.md` §7.3a). C7 counts only branches, tags, remote-tracking refs and
+   tracked changes (`repositories.md` §7.3a). C4 names `COMMIT^{commit}`, so that a branch of the
+   clone named like the pin does not take over (git read the branch first and moved to its commit
+   with exit code 0), and C3 and C3b carry `--refmap=`, so that a fetch does not also move
+   `refs/remotes/origin/*` (`repositories.md` §6.2a and §6.4). C7 counts only branches, tags, remote-tracking refs and
    `noted`'s own `refs/noted/tip` and `refs/noted/pin` (not `refs/stash` or `refs/bisect/*`, which
    do not keep work; `repositories.md` §6.4), so C3b writes `refs/noted/pin`.
 10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write;
@@ -9826,7 +9830,7 @@ a later package may extend it, never weaken it.
   a user name or password in `http(s)` and `git://`, `file`, `ext::`, `git://`, `ftp`, a bare path,
   a control character, a `\`, a space, an empty host, a host that starts with `-`, a port out of
   range, a `[::1]` form, an over-long value); `check_ref` (the accepted alphabet, every refusal of
-  `git check-ref-format --branch` plus ours) with the **cross-check against real `git`** (the one
+  `git check-ref-format --branch` plus ours, among them a name of exactly 40 and of 64 hex digits) with the **cross-check against real `git`** (the one
   pure test that runs a process: every accepted ref passes `git check-ref-format --branch`, every
   ref of the experiment list that git refuses is refused by ours); `check_pin` (40 and 64 lower-case
   hex only); `RepoInput::parse` (first `#`); `clone_address` (`OWNER/REPO` is `https://github.com/OWNER/REPO.git`);
@@ -9903,7 +9907,10 @@ a later package may extend it, never weaken it.
   are still there after `update` and after `clone` of an existing clone, the answer is `nothing was
   moved` with git's line, and the pin of `update` is written** (`repositories.md` §7.3a, rows 1 and 2),
   an untracked file in the way gives the same answer, and a clone whose `sub/` is unreadable (C5 prints
-  `Permission denied` and exits 0) is not moved; an `origin` that is not the address (`Elsewhere`); two processes on one
+  `Permission denied` and exits 0) is not moved; **a branch of the clone named like the 40-digit pin
+  (`git branch PIN HEAD~1`): `update --to PIN` and `clone` land on the pin, not on that commit; and
+  `for-each-ref refs/remotes` lists the same ids before and after `update` while `refs/noted/tip`
+  moved**; an `origin` that is not the address (`Elsewhere`); two processes on one
   clone (the lock); **without `for_tests`, the same clone fails with `transport 'file' not allowed`**.
   `boundary.rs` reads the manifests (`noted-git` is a dependency of `noted` and `noted-tui` only), the
   sources of `noted` and `noted-tui` (neither names `for_tests`), `cmd/serve.rs` (names no git item), and

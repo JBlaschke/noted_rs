@@ -3098,7 +3098,8 @@ WP-153 merged
   `http(s)` and `git://`, `file`, `ext::`, `git+ssh://`, a bare path, a control character, `\`,
   a space, an empty host, a host that starts with `-`, a port out of range, brackets that do not
   close, an over-long value); the **cross-check with real `git`** (`git check-ref-format
-  --branch` on every accepted ref and every ref of the experiment list that git refuses);
+  --branch` on every accepted ref and every ref of the experiment list that git refuses; a name
+  of exactly 40 and of 64 hex digits is refused by ours);
   `shell_quote` read back by `sh -c 'printf %s ARG'`; `clone_command` and `git_command`
   character for character; the eleven constants have the values of §5.1; the three gates.
 * Tests that change: none.
@@ -3286,8 +3287,9 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   `clone`; `nothing was moved`; the pin written by `update`; the lab of `repositories.md` §7.3a rows
   1 and 2 as a test), an untracked file in the way, an unreadable directory (C5 prints
   `Permission denied` and exits 0: not moved)**, an `origin` that is not the address, two processes
-  on one clone; and that no source of
-  `crates/*/src` outside `noted-git` starts `git`. The three gates.
+  on one clone, **a branch of the clone named like the 40-digit pin (`update --to PIN` and `clone`
+  land on the pin), `for-each-ref refs/remotes` unchanged by `update` while `refs/noted/tip`
+  moves**; and that no source of `crates/*/src` outside `noted-git` starts `git`. The three gates.
 * Tests that change: none.
 * Look at it: nothing to draw; the report quotes the `git` commands that the real-`git` cases
   ran against a local repository and what they printed.

@@ -697,9 +697,9 @@ as lists):
 | C0 | version | `--version` (once per action; the first line is parsed `git version X.Y…`; `X.Y` below 2.30 is `git 2.17 is too old; noted needs 2.30 or newer`: the options used appeared by 2.29, `maintenance.auto`; only 2.54 was tried) | no |
 | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | **yes** |
 | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` (rc 0 and the id; rc 1: absent, Y1) | no |
-| C3 | fetch tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if its text says `couldn't find remote ref`: the same with `+refs/tags/REF:…`; with no `REF`: `+HEAD:refs/noted/tip`. Then C2 with `refs/noted/tip` | **yes** |
-| C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +PIN:refs/noted/pin` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
-| C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT` (the flag makes git **refuse** to overwrite an ignored file or directory that the target tracks; without it git overwrote: §7.3a, rows 1 and 2) | no |
+| C3 | fetch tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +refs/heads/REF:refs/noted/tip`; if its text says `couldn't find remote ref`: the same with `+refs/tags/REF:…`; with no `REF`: `+HEAD:refs/noted/tip`. Then C2 with `refs/noted/tip` | **yes** |
+| C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +PIN:refs/noted/pin` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
+| C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT^{commit}` (the flag makes git **refuse** to overwrite an ignored file or directory that the target tracks; without it git overwrote: §7.3a, rows 1 and 2; `^{commit}` makes git read `COMMIT` as an object name, so a branch of the clone named like it does not take over: §6.2a) | no |
 | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
 | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` (rc 1: none) | no |
 | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` (the four patterns are constants; empty: no ref that a person or `noted` keeps holds HEAD) | no |
@@ -718,7 +718,14 @@ unchanged). A name that is both a branch and a tag is where git disagrees with i
 the tag only when there is no such branch. The fetch does **not** update `refs/remotes/origin/*`
 or any branch or tag of the clone: after `noted repo update` a `git branch -r` in the clone is as
 it was (a user who works in the clone runs their own `git fetch`; one more fetch of ours would be
-a second network call for a result nobody asked for). *Rejected:* `git pull` and `git fetch`
+a second network call for a result nobody asked for). **That holds because C3 and C3b carry
+`--refmap=`** (R170-10): the first version of this table had no such option, and git then also ran
+the clone's configured refspec `+refs/heads/*:refs/remotes/origin/*` on the way. Lab `f7.sh` (git
+2.54.0): before, `refs/remotes/origin/main` and `origin/HEAD` at `5db029b`; after C3 as first
+written, both at `3ada7cb` (moved) with `refs/noted/tip` at `3ada7cb`; after C3 with `--refmap=`
+both still `5db029b` and `refs/noted/tip` at `3ada7cb`; C3b left them alone either way
+in the lab, and carries `--refmap=` so that the two calls are written alike. The real-`git` case of §12 and `DESIGN.md` §11 checks
+`for-each-ref refs/remotes` before and after `update`. *Rejected:* `git pull` and `git fetch`
 with `--tags --force` (it moves the user's local tags: E12), `--prune` (deletes refs), a
 `git remote set-head` (a ref write and a call).
 
@@ -758,6 +765,7 @@ branches and tags** (no `--single-branch`: the point is the whole repository on 
 | a prompt that would take the terminal | batch mode (§6.3) and stdin `/dev/null`; in the TUI always batch | E15; **ssh's `/dev/tty` prompt under `BatchMode` not tried** |
 | a program that reads `/dev/tty` anyway | the child is in its own process group, so reading the terminal stops it (SIGTTIN) and the timeout ends it: `TERM`, then `CONT` (a stopped process does not act on `TERM` until continued), then `KILL`. **Not tried** | E17 (group kill) |
 | `#BRANCH` that is an option, a refspec or a revision expression | `check_ref`: ASCII `[A-Za-z0-9._/+-]`, the rules of `git check-ref-format` and more (§6.2a below); passed as `--branch=REF` or inside `+refs/heads/REF:refs/noted/tip` | E1, E10, E11 |
+| a local branch or tag of the clone that is named like the pin (a person made `refs/heads/<40 hex>`) | C4 passes `COMMIT^{commit}`, so git reads an object name and never a ref (§6.2a); `check_ref` refuses a name of exactly 40 or 64 hex digits | lab `f7.sh`: with the branch present, `switch --detach -- X` went to the branch's commit with an ambiguity warning, `-- X^{commit}` to the pin |
 | clone into or next to another repository; a vanished `.git` | `--git-dir`/`--work-tree`, `GIT_CEILING_DIRECTORIES`, the final component must be a real directory containing a `.git` directory (`symlink_metadata`) | E13, Y4 |
 | two processes on one clone | the advisory lock of §5.3 | — |
 | a path from an id that is not an id | the name is `ITEMID-RID` after both parse as ids, no other character | `id.rs:89` |
@@ -771,12 +779,26 @@ branches and tags** (no `--single-branch`: the point is the whole repository on 
 
 **§6.2a the reference.** `check_ref(s)`: 1 to `MAX_GIT_REF_BYTES` bytes of `[A-Za-z0-9._/+-]`;
 not starting with `-`, `.`, `/` or `refs/`; not ending with `/`, `.` or `.lock`; no `..`, no `//`, no
-`/.` and no `.lock/` inside; not `@`, not `HEAD`. It is **stricter than git** on purpose (E11:
+`/.` and no `.lock/` inside; not `@`, not `HEAD`, **and not a name of exactly 40 or 64 hexadecimal digits**, of either case (the sentence is `a
+commit id is a pin, not a reference; write a branch or tag name`). It is **stricter than git** on purpose (E11:
 git's own `check-ref-format --branch` accepts `@` and non-ASCII, and refuses `-x`, `a b`, `a:b`,
-`a..b`, `a~1`, `a^`, `a?b`, `a*b`, `a[b`, `a\b`, `.lock`); a test checks the other direction:
+`a..b`, `a~1`, `a^`, `a?b`, `a*b`, `a[b`, `a\b`, `.lock`; and it accepts a branch named like 40 hex digits, `check-ref-format --branch
+<40 hex>` says yes, which ours does not); a test checks the other direction:
 **what ours accepts, `git check-ref-format --branch` accepts** (§12). It is a *short* name, a
 branch or a tag (`refs/…` is refused: "write the branch or tag name, not the full ref"). The
 pin is 40 or 64 lower-case hex digits.
+
+*Why a hex name is refused (R170-7).* A reference of 40 digits is ambiguous with a pin: `switch`
+reads its argument as a branch name before an object name, so after `git branch <PIN> <OTHER>` (a
+person's own doing in the clone, or `clone --branch=<40 hex>` against a remote that has such a
+branch) `switch --detach -- PIN` **moved to the branch's commit, with exit code 0 and only a
+warning** (`warning: refname '…' is ambiguous`; lab `f7.sh`; the reviewer's `e10.sh` and
+`e11.sh`). Two defences, either would do: `check_ref` does not accept such
+a name for a *reference* that `noted` stores, and C4 names `COMMIT^{commit}` (the same lab: the pin
+again, the warning still printed on stderr, which `noted` shows only through `clean_line`). A tag
+and a remote-tracking ref named like the pin did not take over in the lab (`switch` took the
+object). C2 (`rev-parse --verify --quiet --end-of-options COMMIT^{commit}`) reads the object
+already. *Not tried:* a 64-digit name in a SHA-256 repository (no such repository was made).
 
 ### 6.6 How much is cloned
 
@@ -1381,7 +1403,7 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
 1. **Pure tests** (`noted-core`, no process): the address table of §6.2 (every accepted form and
    each refusal with its sentence, including the three ssh-host forms of E3, `file://`, `ext::`, a
    path, `git://`, a credential, a leading `-`, control characters, over-long values); `check_ref`
-   and `check_pin`; `RepoInput::parse` (first `#`); `clone_address` (the GitHub form);
+   (also a name of exactly 40 and of 64 hex digits, refused) and `check_pin`; `RepoInput::parse` (first `#`); `clone_address` (the GitHub form);
    `shell_quote` (a value with `'`, a space, `$(…)`, a newline, a leading `-`: the quoted text
    read back by `sh -c 'printf %s ARG'`, **a test that runs `sh`**, which every CI has);
    `clone_dir_name`; the three merge rules; the format round trip and the byte order; the
@@ -1430,7 +1452,11 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    unreadable directory (C5 prints `Permission denied` and exits 0: not moved)**, `origin` that is
    not the address (`elsewhere`), and two processes on one clone (the lock). **These tests need `git` 2.30 or newer on `PATH`**: CI has it, and a test fails with
    the sentence `these tests need git 2.30 or newer on PATH` where it is missing (an `#[ignore]`
-   would hide the one layer that shows the hardening works).
+   would hide the one layer that shows the hardening works). Two more cases of this layer: **a
+   branch of the clone named like the 40-digit pin** (made with `git branch PIN HEAD~1`; `update
+   --to PIN` and `clone` still land on the pin, not on the branch's commit: C4's `^{commit}`), and
+   **`for-each-ref refs/remotes` is the same before and after `update`** while `refs/noted/tip`
+   moved (`--refmap=`).
 4. **Command and page tests**: `noted repo` through the binary with a **fake `git`**: a shell
    script that the test writes first on `PATH`, which appends its argument list and a few
    variables to a file and answers like the cases of §6.9 (the script is a test fixture and runs
