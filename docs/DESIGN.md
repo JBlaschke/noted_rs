@@ -8195,7 +8195,7 @@ form post without JavaScript.
   | `data-tree-chosen` | the "Chosen" path that the script rewrites (its text, and its `title`: the last four segments of the path, each title whole, with "…" in front when ancestors are left out); with the value `title` (R154, the editor's Parent value) the title of the ticked row only as its text, and the same path as its `title` | `parents.js` |
   | `data-tree-parent` | a row (`li`) below the top of the tree; the id of the row above it as value (R154-1: the markup stops nesting at 32 levels, so the elements around a row are not its ancestors) | `parents.js` |
   | `data-origin` | the line "Started from …" (or "These stages belong to this todo.") of the stage page | tests |
-  | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`, `dag.js` line 363 to 368) and reads nothing of it | tests |
+  | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`) and reads nothing of its content. Its presence is read once, when `dag.js` starts, to tell the stage page from the Workflows page: on the stage page the only stage left cannot be removed (D6), and a preview that answers 422 and so draws no list does not change that | `dag.js` (presence, at start), tests |
 
   **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters). The three
   hooks `data-repo`, `data-clone` and `data-copy` that this table listed were never used by any
