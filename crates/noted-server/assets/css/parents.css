@@ -117,8 +117,9 @@
   [data-side] .pop-panel:has(.ptree) .ptree-list { flex: 0 1 auto; min-height: 6rem; }
   /* A leaf row is a `label` with a radio, and base.css (`label:has(input:is([type=checkbox], [type=radio]))`)
      makes that `inline-flex`, which is more specific than `.ptree-row` and so shrinks the row to its content:
-     the hover and the selected background would stop at the text. The row fills the list, as a branch's does. */
-  [data-side] .ptree-list li > label.ptree-row { display: flex; }
+     the hover and the selected background would stop at the text. The row fills the list, as a branch's does,
+     wherever a tree is drawn: the side column, the overlay panel, the editors' pop-over and the wider view. */
+  .ptree-list li > label.ptree-row { display: flex; }
   /* The wider view is two columns: the tree on the left, the panel on the right, which stays in view
      while the tree scrolls. */
   .ptree-form { max-width: none; }
@@ -137,7 +138,6 @@
   [data-side] .pop-panel:has(.ptree) .ptree-form { flex: 0 1 auto; flex-direction: row; flex-wrap: wrap;
     align-items: start; min-height: auto; }
   [data-side] .pop-panel:has(.ptree) .ptree-list { min-height: auto; }
-  [data-side] .ptree-list li > label.ptree-row { display: inline-flex; }
   /* The item page's open Move panel is wider than the side column and lies over the main column: it is
      fixed to the page, under the pencil that opened it and at the right edge of the column, so that
      nothing of the main column moves (the column's own `overflow: auto` would cut anything in the
