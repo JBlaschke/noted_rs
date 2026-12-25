@@ -926,6 +926,7 @@ const failedNames = [];
 const KNOWN_RED = [
   [/^flow\.advance\.(live-update-on-the-todo-list|reconnect-after-the-tab-was-hidden)$|^item\.apply\.focus-follows-the-advance-button\./, 'B142-2: with a script the Items list never refreshes live (its filter form is a draft, so core.js says "changed elsewhere")'],
   [/^stages\.page\.the-only-stage-cannot-be-removed$/, 'B161-1: dag.js:96 renumbers the cards and sets `disabled` only for up and down, so the only stage\'s ✕ (disabled by stage_edit.rs) is turned on again'],
+  [/^sidebar\.900px\.(light|dark)\.touch\.side-row-pop-overs$/, 'B161-2: below 1280 px the Parent pop-over is higher than 60 % of the window under a coarse pointer (parents.css:19 bounds only the list; Find, the lines and the 44 px buttons come on top)'],
 ];
 const knownRedOf = name => KNOWN_RED.find(([pattern]) => pattern.test(name.replace(/ #[0-9]+$/, '')))?.[1] ?? null;
 const knownRed = [];
@@ -1286,8 +1287,10 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
               bad.ok(r && r.w > 0 && r.y >= 0 && r.bottom <= vh + 1 && r.x >= -1 && r.right <= width + 1, `${what} of "${p.name}" is not in view while the panel is open: ${j(r)}`);
             }
           } else {
+            // Below 1280 px the exception does not hold: the panel is a §10.3 pop-over panel, in the side column.
             bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `below 1280px the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
-            bad.ok(p.height <= vh + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than the window (${vh}px): Move and Cancel cannot stay in view`);
+            bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
+            bad.ok(p.height <= 0.6 * t.height + 1, `the panel of "${p.name}" is ${Math.round(p.height)}px high, more than 60 % of ${t.height}px`);
           }
         } else if (want) {
           bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
