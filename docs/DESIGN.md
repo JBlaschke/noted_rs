@@ -426,7 +426,7 @@ to D53 and the parts of §4, §5, §6, §9, §10, §11 and §12 marked "M12" or 
 (a new member of the workspace, `crates/noted-git/`; the only code that starts `git`), with one
 dependency line each in `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` and its
 package line in `Cargo.lock`; **no external crate is added** (`rustix` and `thiserror` are in
-`[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and the
+`[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and
 the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
 `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
 three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
@@ -1386,6 +1386,13 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   `config::SCHEMA` is the schema of `noted.toml` alone: a blob description keeps
   `"schema":1` (§4.6) and the files under `.noted/` keep theirs, so the archiver writes 1 and
   `BlobMeta::parse` accepts 1 where v1.1 used `config::SCHEMA` for both; no byte changes.
+  **Changed (M12, D50):** `config::SCHEMA` becomes 3 and `MIN_SCHEMA` stays 1: an M12 binary
+  reads stores of schema 1, 2 and 3, and `Info::max_schema` of an M12 server is 3. The message
+  of `StoreError::Schema` is built from the two constants (`the store has schema 4; this version
+  of noted supports schemas 1 to 3`), so that a later schema is one constant and one line of the
+  classifier. Everything below that says "schema 2" as the highest is true of a store at 2; the
+  bullet "Schema 3 and repositories" at the end of this section says what level 3 changes in
+  each rule.
 * **Schema 2 content.** A doc *needs schema 2* (`store::required_schema`, §5.3) when it is
   `noted.toml` with a label definition or board columns, an item with a stage whose `needs`
   is not empty or a stage or resource note with a line break, or a workflow with a stage `id`
@@ -1413,6 +1420,8 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   the 10,000 items of `noted-core/tests/index_benchmark.rs` that is one read of each file and
   almost no parse, less than the one `Index::build` measured there; it runs only while
   `noted.toml` states 1 (a schema 2 store is consistent by definition, `SCHEMA` being 2).
+  **Changed (M12):** it runs while `noted.toml` states less than `SCHEMA` (1 or 2), and compares
+  levels (the bullet "Schema 3 and repositories").
 * **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without
   `--fix`, rendering a page and syncing never change a file to raise the schema or to add the
   new keys. A file changes only when an op changes it, and then it is written in the schema 2
@@ -1574,54 +1583,62 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   server for good: deleting under `blobs/` by hand frees nothing for long (an eager sync fetches
   the blob again) and can stop a push (rule 3 of §4.2), so there is no way to reclaim it until a
   clean-up command exists (Q23).
-* **Git resources (M11, D48; written by WP-150, the only line of §4.7 that M11 touches).** The
-  keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3 (Q31), with
-  an order of upgrade that (c) states, and the rules of `file` carry the rest: (a) an op that writes a repository into a schema 1 store
-  raises `noted.toml` in the same batch (`ops::schema::raise`), and a pulled or installed item
-  with one under a schema 1 `noted.toml` is refused (above); `store-v12` and `store-basic`
-  contain none and do not change, and a test makes its store with `ops::add_repository` (§11).
-  (b) **A v1.1 binary** refuses a store that holds one at open, for the reason given for `file`
-  above, and prints the same sentence; a v1.1 process that was started before the store was
-  raised (the upgrade rule, Q10) meets a table with `git` and no `url`, and v1.1's
-  `read_resource` requires `url`, so `Item::parse` fails for the **whole item**: unreadable,
-  never shown without the resource, never rewritten, a pull refuses it and a v1.1 server answers
-  a PUT of it 422 with the parse error. This is read from the v1.1 source (`8816edc`); the case
-  of `noted-sync/tests/schema.rs` that runs v1.1 (`NOTED_V11`, `#[ignore]`) is extended by
-  WP-157a and its report says what the binary printed, or that it could not be run. (c) **A build
-  before M11** (an M10 build, or any earlier v1.2 or v1.3 build, whether released or a preview)
-  that has not learnt `git` reads the same item as unreadable, the first class of damage, and
-  **sync stops at that item in both directions, in every round, until that build is
-  upgraded.** A server of such a build answers a client's PUT of the item 422 with the parse
-  error, and `noted-sync` turns a 422 into the error of the whole round (`push` in
-  `engine.rs`): the later items are not pushed, nor is any events document (they are sent after
-  all items, so the item's own log stays behind), and the next round makes the same PUT and
-  stops at the same place. A client of such a build refuses the item in its pull (`validate`
-  in `pull_path`), and the pull runs before the push, so such a client sends nothing either,
-  and its cursor does not move past the item. Nothing is lost: the item and its log stay where
-  they were written and travel with the first round that gets through. A round gets through
-  when the server (and every client) is upgraded to an M11 build, or when the repository is
-  removed again on the device that added it (`noted unlink`), because the item is then a plain
-  item again. **The rule is an order of upgrade, for people, as Q10's is, and nothing fences
-  it: every `noted serve` and every device that syncs with it runs an M11 build before the
-  first repository is added to the store.** D44 argued "no such build is out" for `file`; that
-  is not the argument here, because the owner runs preview builds and a `noted serve` of an
-  earlier one over schema 2 stores today. There is still no schema 3 (Q31): a schema 3 would
-  make a server of such a build refuse at the start of the round with a plain sentence
-  (`check_capacity`, "server schema") instead of at the item with a parse error, and it would
-  stop the old builds at open; the stop would last as long, and it costs the package that D44
-  rejected. The README states the rule
-  (WP-162) and the orchestrator's message that hands over the first preview which can add a
-  repository (preview 2; preview 1 has no repository code, PLAN M11 "Order") repeats it. (d) **Merge** (§7.3) matches
-  resources by `id`; each of the four keys is a scalar like `url`, and `same_resource` compares
-  them (WP-157a). A whole-file edit can change a resource's kind, so the two sides need not
-  agree on it; a merge whose result has two of `url`, `file` and `git`, or none, is
-  unmergeable (both copies are kept), never a silent choice. (e) **Sync** sends nothing but the
-  item: a repository has no blob, and the blob collection of a push (`noted-sync`, §5.5) reads
-  only `archive` and `file`. (f) `ops::set_archive` and `noted archive` refuse and skip a
-  repository as they do a file, and `noted doctor` lists a stored address, reference, folder or web address that fails its check
-  as a diagnostic of the second class, not a problem of `Item::validate` (never a refusal;
-  §4.2 rule 4).
+* **Schema 3 and repositories (M12, D50; written by WP-170; no package edits this bullet).** The
+  owner's answer to Q31 is that a new schema is fine when a present store is raised in place and
+  loses nothing. **(a) Levels.** A doc has a *level*, 1, 2 or 3: `store::required_schema` returns
+  it. Level 3 is exactly an item with a repository resource (`Item::needs_schema_3`: one of the
+  keys `git`, `git_ref`, `git_pin`, §4.2); nothing else is level 3, and no other rule of level 2
+  changes. A doc *needs schema N* when its level is N or more. Every rule above that raises,
+  checks or refuses by "schema 2" is a rule by level: an op that writes a doc raises
+  `noted.toml` in the same batch to the highest level of any doc of the batch, when that is
+  above the store's (`ops::schema::raise`; never down); `Store::inconsistent_docs` runs while
+  `noted.toml` states less than `SCHEMA` and compares levels; `noted doctor` says `PATH needs
+  schema 3 and noted.toml says 2` and `doctor --fix` raises to the highest level any doc needs;
+  `StoreError::NeedsSchema` and `SyncError::Inconsistent` name the level; the install rules
+  refuse a doc whose level is above the `noted.toml` they check against (an item with a
+  repository under `schema = 1` or `2` is refused where it is installed, a clone included).
+  **(b) Migration is one number.** A store that never gets a repository stays at 1 or 2, and
+  every build, old or new, keeps working on it: opening, reading, syncing, rendering a page and
+  `doctor` without `--fix` raise nothing. The first repository (`noted repo add`, the TUI's or
+  the browser's Add) writes the item and `noted.toml` with `schema = 3` **in one batch**; every
+  other byte of every file stays and nothing is converted or lost. A new store is still schema 1
+  (`Store::init` and `StoreConfig::new` keep the v1.1 bytes). There is **no downgrade command**:
+  a store with no repository left can be lowered by hand (`schema = 2` in `noted.toml`), which
+  `doctor` accepts as consistent and the design does not promise. The CLI's schema notice
+  (§6) prints `noted: the store is now schema 3; versions of noted before this one can no
+  longer open it` once for the command that raised it. **(c) What a build before M12 does**
+  (read from the code of `main` at `bcb8cb4`, and where the older build is v1.1 from `8816edc`,
+  from that source; the run of the compatibility case, `NOTED_V12`, `#[ignore]`, WP-173,
+  says what the binary printed, or that it could not be run):
 
+  | Situation | What happens |
+  |---|---|
+  | An older build **opens** a store at 3 | `Store::open` parses `noted.toml` first; `parse_config` gives `StoreError::Schema { found: 3 }`, printed `the store has schema 3; this version of noted supports schemas 1 and 2` (`store/mod.rs:142`; a v1.1 build says `supports schema 1`). Nothing is read or written; every command refuses, `noted serve` too. |
+  | An older **client** syncs with an M12 server whose store is 3 | every `/api/v1` request carries `Noted-Schema` (`remote.rs:156`), and the server's `require_schema` (`api.rs:25-59`; `/info` is under it, `app.rs:467,548`) answers a value below the store's with `400 schema_required` before anything else: the client prints `the server answered 400: this store has schema 3; update noted to sync it` and has transferred nothing, so its cursor and base do not move. (A client of v1.1 sends no header, counts as 1, and gets the same answer.) |
+  | An **M12 client** whose store is 3 syncs with an **older server** | `check_capacity` against `Info.max_schema` (an older server's is 2; one that sends none counts as 1): `the local store has schema 3; the server supports up to 2; update the server`, before any transfer. |
+  | An M12 client at schema 2 with an older server at 2 | syncs as today; it stops syncing exactly when a repository is first added on its side. |
+  | An older process that **was already running** when an M12 build raised the store | **nothing fences it** (as for Q10): it checked the schema at its start. It reads an item with a repository as unreadable (`read_resource` requires `url` unless `file` is present: `missing resources[0].url`, `item.rs:743`; the item is the first class of damage, never shown without the resource, never rewritten, a pull refuses it, and a server answers a PUT of it 422), and it can still write other schema 2 files that are valid for it. It cannot write a repository, and nothing is lost. |
+
+  **(d) The rule is an order, for people, and nothing fences it:** every `noted serve` and every
+  device that syncs with it runs an M12 build, and every older `noted` process on the store is
+  stopped, before the first repository is added. The README states it as "Upgrading to schema 3"
+  (WP-179) and the message that hands the owner the first preview that can add a repository
+  repeats it; `docs/work/repositories.md` §13 has the three sentences. If the order is broken the
+  failures are plain refusals that lose nothing. **(e) Why schema 3 and not schema 2 content with
+  an order** (the M11 plan, which was not built): an older build would **open** such a store and
+  meet one item it cannot read, and `noted-sync` turns the server's 422 for that item into the
+  error of the whole round (`push` in `engine.rs`), so every later item waits, in every round,
+  with three builds in three half states, until the repository is removed; a schema refuses
+  once, before anything is read or written. **(f) Merge** (§7.3) matches resources by `id` and
+  merges the triple `(git, git_ref, git_pin)` as one value; a whole-file edit can change a
+  resource's kind, and a merge whose result has two of `url`, `file` and `git`, or none, is
+  unmergeable (both copies are kept), never a silent choice. **(g) Sync** sends nothing but the
+  item: a repository has no blob (the blob collection reads only `archive` and `file`), and
+  **the clone is never synced and sync never runs `git`**. **(h)** `ops::set_archive` and
+  `noted archive` refuse and skip a repository as they do a file; `noted doctor` lists a stored
+  address, reference or pin that fails its check as a diagnostic of the second class (§4.2 rule
+  3). **(i) Fixtures:** `store-basic`, `store-damaged` and `store-v12` do not change and hold no
+  repository; a test makes one with `ops::add_repository` on a copy.
 ---------------------------------------------------------------------------------------------------
 
 ## 5. Interfaces

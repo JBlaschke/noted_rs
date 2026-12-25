@@ -361,7 +361,25 @@ The schema machinery is written for two levels. Read:
   the typed 2.
 * `noted-server/src/api.rs:25-59` `require_schema` compares the store's schema with the header
   and already works for 3; a server of M12 answers `max_schema: 3`.
-* The README's upgrade text (WP-179) and every test that asserts `schema == 2` as "the maximum".
+* `crates/noted/src/main.rs:66-71` `schema_notice` (the notice of §6 "Schema notice", Q10): it
+  prints `noted: the store is now schema 2; noted 1.1 can no longer open it` when the schema was
+  1 and is now 2 (two tests assert that line: `tests/v12_commands.rs:10`, `main.rs:328`, and stay
+  true). It gains a second line for the rise to 3, from 1 or from 2: `noted: the store is now
+  schema 3; versions of noted before this one can no longer open it` (WP-176 writes it with the
+  command that first raises; it is the only notice any command prints for 3).
+* The README's upgrade text (WP-179), and **the present tests that name 2 as the maximum**, found by
+  `grep` (WP-171 runs the grep again and the whole suite, and reports every test it changes
+  with the old and the new invariant): `noted-core/tests/schema.rs:108` and
+  `tests/item_format.rs:142` (the sentence `supports schemas 1 and 2`, to the one built from the
+  constants); `noted-core/src/ops.rs:1644` already compares with the constant;
+  `noted-sync/src/engine.rs:1435` `info_accepts_only_supported_actual_store_schemas` (`[1, 2]`
+  accepted, `[0, 3]` refused with `supported: 2`: it becomes `[1, 2, 3]`, `[0, 4]` and `3`);
+  `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`
+  (`(info.schema, info.max_schema)` `(2, 2)`, `(1, 2)`: the second number is 3 now);
+  `noted-sync/tests/schema.rs:188` (a fake server that states `"max_schema": 2`: it is a server
+  that is older than the client now, and the test says which case it shows) and `:501,:643`
+  (the v1.1 case, `NOTED_V11`, unchanged). Tests that raise a store by
+  `replace("schema = 1", "schema = 2")` stay true: 2 is a valid schema.
 
 WP-171 ends with no level-3 content in the code (the classifier knows no key yet): nothing
 changes for a present store, and the tests raise a store to 3 by editing its `noted.toml` and
@@ -378,7 +396,7 @@ quote one I read it at the line named.
 |---|---|
 | **Open**, store at 3 | `Store::open` parses `noted.toml` first: `parse_config` (`store/mod.rs:794-803`) gives `StoreError::Schema { found: 3 }`, printed `the store has schema 3; this version of noted supports schemas 1 and 2` (`store/mod.rs:142`). Nothing is read or written. Every command refuses, `noted serve` too. |
 | **Open**, store at 1 or 2 | unchanged; an M12 build writes nothing new until a repository is added. |
-| **Older client**, `noted sync` against an M12 server whose store is 3 | `check_info` (`engine.rs:290-314`): `info.schema` 3 is outside `MIN_SCHEMA..=SCHEMA`: `SyncError::Unsupported { what: "schema" }`, printed `the server uses schema 3; this version of noted supports up to 2`. Before any transfer; the cursor and base do not move. |
+| **Older client**, `noted sync` against an M12 server whose store is 3 | every `/api/v1` request carries `Noted-Schema` (`remote.rs:156`: the client's own `SCHEMA`, 2) and `require_schema` (`api.rs:25-59`; `/info` is under it, `app.rs:467,548`) answers a value below the store's schema with `400 schema_required` before anything else; the client prints `the server answered 400: this store has schema 3; update noted to sync it` (`RemoteError::Rejected`, `remote.rs:61`). Nothing is transferred; the cursor and the base do not move. A v1.1 client sends no header, counts as 1, and gets the same answer. (`check_info`'s own sentence `the server uses schema 3; …` is reached only by a client whose header already says 3, so by no build before this one.) |
 | **M12 client** whose local store is 3, against an **older server** | `check_capacity(3, info.max_schema)` (`engine.rs`): printed `the local store has schema 3; the server supports up to 2; update the server`. Before any transfer. (A server too old to send `max_schema` counts as 1.) |
 | **M12 client**, local store at 2, older server whose store is 2 | syncs, as today. It stops syncing exactly when a repository is first added on the client's side. |
 | **An older process that is already running** on a store that an M12 build then raises (an older `noted serve`, an old TUI left open) | **nothing fences it**; the rule is an order, for people, as Q10's is: stop every older process on the store before the first repository is added. If it is not stopped, the older process reads `noted.toml` with `schema = 3` and the item with `git` and no `url` as damage (§4.7 (c) says what an unreadable item does), and it can overwrite files that it did read with bytes it can write. Say so in the README. |
@@ -1034,7 +1052,7 @@ out when the item has exactly one repository (with two the error names both:
 
 | Command | Does | Runs git |
 |---|---|---|
-| `noted repo add ITEM ADDRESS[#BRANCH] [--title T] [--note N]` | `ops::add_repository`; `ADDRESS` is checked (§6.2) and its sentence is the error. Prints `added repository r4m7qa to item 01J…`, and, when the store was below 3 before and is 3 after, the second line `the store is now schema 3: versions of noted before this one will refuse it (README, "Upgrading to schema 3")` | **no** |
+| `noted repo add ITEM ADDRESS[#BRANCH] [--title T] [--note N]` | `ops::add_repository`; `ADDRESS` is checked (§6.2) and its sentence is the error. Prints `added repository r4m7qa to item 01J…`. When the store was below 3 before and is 3 after, the existing **schema notice** (`DESIGN.md` §6; `main.rs:66-71`, which today fires for 1 to 2) also prints once on standard error: `noted: the store is now schema 3; versions of noted before this one can no longer open it` | **no** |
 | `noted repo edit ITEM [RID] [--address A] [--branch B \| --no-branch] [--title T] [--note N]` | `ops::edit_repository`; an address or branch change prints `the pin was dropped; noted repo update pins again` | no |
 | `noted repo clone ITEM [RID] [--depth N] [--max-size SIZE] [--batch \| --interactive]` | §7.2 | yes |
 | `noted repo update ITEM [RID] [--to COMMIT] [--batch \| --interactive]` | §7.3 | yes |
