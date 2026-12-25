@@ -16,8 +16,8 @@ use crate::limits::{ARCHIVE_MAX_BYTES, AUTO_SYNC_INTERVAL};
 use crate::path::DocPath;
 use crate::workflow::{SIMPLE, decode, field_error, unknown_keys, utf8_text};
 
-/// The store schema this code reads and writes.
-pub const SCHEMA: u32 = 2;
+/// The highest store schema this code reads and writes.
+pub const SCHEMA: u32 = 3;
 /// Oldest schema this binary reads.
 pub const MIN_SCHEMA: u32 = 1;
 /// The name of the device-state directory inside a store.
@@ -291,7 +291,7 @@ impl StoreConfig {
             return Err(field_error(
                 "schema",
                 &format!(
-                    "schema {} is not supported, this noted reads schemas {MIN_SCHEMA} and {SCHEMA}",
+                    "schema {} is not supported, this noted reads schemas {MIN_SCHEMA} to {SCHEMA}",
                     raw.schema
                 ),
             ));
@@ -945,9 +945,10 @@ mod tests {
     #[test]
     fn store_config_rejects_other_schemas_and_bad_workflow_slugs() {
         let schema = error_text(StoreConfig::parse(
-            b"schema = 3\nid = \"01M6DMBEVAF3CDF7Y8388PS6GG\"\nname = \"n\"\n",
+            b"schema = 4\nid = \"01M6DMBEVAF3CDF7Y8388PS6GG\"\nname = \"n\"\n",
         ));
         assert!(schema.contains("schema"), "{schema}");
+        assert!(schema.contains("reads schemas 1 to 3"), "{schema}");
         let slug = error_text(StoreConfig::parse(
             b"schema = 1\nid = \"01M6DMBEVAF3CDF7Y8388PS6GG\"\nname = \"n\"\n\
               [todo]\ndefault_workflow = \"New User\"\n",

@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{SCHEMA, StoreConfig};
+use crate::config::{MIN_SCHEMA, StoreConfig};
 use crate::store::{parse_config, required_schema};
 
 fn marker(store: &Store) -> Result<(Vec<u8>, Hash), StoreError> {
@@ -14,9 +14,10 @@ pub fn load_config(store: &Store) -> Result<(StoreConfig, Hash), OpError> {
     Ok((parse_config(&bytes)?, hash))
 }
 
-// Change only the value, retaining comments, BOM, and empty user-written tables.
-fn raised(bytes: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
-    if parse_config(bytes)?.schema == SCHEMA {
+// Change only the value, retaining comments, BOM, and empty user-written tables. A marker that
+// already states `target` or more is left alone: the schema never goes down.
+fn raised(bytes: &[u8], target: u32) -> Result<Option<Vec<u8>>, StoreError> {
+    if parse_config(bytes)?.schema >= target {
         return Ok(None);
     }
     #[derive(serde::Deserialize)]
@@ -34,7 +35,7 @@ fn raised(bytes: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
     let mut out = bytes.to_vec();
     out.splice(
         offset + span.start..offset + span.end,
-        SCHEMA.to_string().bytes(),
+        target.to_string().bytes(),
     );
     Ok(Some(out))
 }
@@ -73,11 +74,15 @@ fn plan_raise(
     docs: &mut Vec<BatchDoc>,
     observed: Option<&[u8]>,
 ) -> Result<(), StoreError> {
-    let needs_raise = docs.iter().any(|doc| match &doc.action {
-        BatchAction::Write(bytes) => required_schema(&doc.path, bytes) == SCHEMA,
-        _ => false,
-    });
-    if !needs_raise {
+    let level = docs
+        .iter()
+        .map(|doc| match &doc.action {
+            BatchAction::Write(bytes) => required_schema(&doc.path, bytes),
+            _ => MIN_SCHEMA,
+        })
+        .max()
+        .unwrap_or(MIN_SCHEMA);
+    if level <= MIN_SCHEMA {
         return Ok(());
     }
     let path = DocPath::config();
@@ -89,7 +94,7 @@ fn plan_raise(
             }
             BatchAction::Delete => return Ok(()), // store validator refuses marker deletion
         };
-        if let Some(bytes) = raised(bytes)? {
+        if let Some(bytes) = raised(bytes, level)? {
             doc.action = BatchAction::Write(bytes);
         }
     } else {
@@ -101,7 +106,7 @@ fn plan_raise(
                 (loaded.0.as_slice(), loaded.1)
             }
         };
-        if let Some(bytes) = raised(bytes)? {
+        if let Some(bytes) = raised(bytes, level)? {
             docs.push(BatchDoc {
                 path,
                 expected: Some(hash),
@@ -112,21 +117,26 @@ fn plan_raise(
     Ok(())
 }
 
-/// Raises a store whose documents require a newer schema.
+/// Raises a store whose documents require a newer schema, to the highest level any doc needs.
 pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpError> {
     let path = DocPath::config();
     'plan: for _ in 0..crate::limits::MAX_PLAN_ATTEMPTS {
         let head = store.plan_head()?;
         let (bytes, hash) = marker(store)?;
-        let inconsistent = store.inconsistent_docs()?;
+        let inconsistent = store.inconsistent_levels()?;
+        let level = inconsistent
+            .iter()
+            .map(|(_, _, needs)| *needs)
+            .max()
+            .unwrap_or(MIN_SCHEMA);
         let mut config = dependency(path.clone(), hash);
         if !inconsistent.is_empty()
-            && let Some(bytes) = raised(&bytes)?
+            && let Some(bytes) = raised(&bytes, level)?
         {
             config.action = BatchAction::Write(bytes);
         }
         let mut docs = vec![config];
-        for (p, h) in inconsistent {
+        for (p, h, _) in inconsistent {
             if p != path {
                 docs.push(dependency(p, h));
             } else if h != hash {
@@ -200,7 +210,7 @@ mod tests {
         let change = raise_schema(&store, "doctor").unwrap().unwrap();
         assert_eq!(change.path, path);
         config.board.columns.pop();
-        config.schema = SCHEMA;
+        config.schema = 2;
         let mut expected = before.docs;
         expected.insert(path, Hash::of(&config.to_bytes()));
         assert_eq!(store.preview_snapshot().unwrap().docs, expected);
@@ -404,7 +414,7 @@ mod tests {
         let store = Store::init(dir.path(), "test").unwrap();
         let path = DocPath::config();
         let (mut config, hash) = load_config(&store).unwrap();
-        config.schema = SCHEMA;
+        config.schema = 2;
         store
             .write(&path, &config.to_bytes(), Expect::Hash(hash), "setup")
             .unwrap();
