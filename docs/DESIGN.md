@@ -6616,8 +6616,9 @@ says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The
   **Changed (v1.2):** the editor also edits stage texts, resource notes and workflow stage
   descriptions, and `#` edits labels in Item and Board as the key table says.
 
-**M11: the move outline, the stage graph as a focus and repositories (D46 to D49;
-`ui-rework-2.md` §2.6, §3.2 and §4.2 have the pictures).** The routing of "Keys (v1.2)" is
+**M11: the move outline and the stage graph as a focus (D46, D47;
+`ui-rework-2.md` §2.6 and §3.2 have the pictures; the repository bullet of M11 was never built and is
+replaced by "Resources (M12)" below).** The routing of "Keys (v1.2)" is
 unchanged; the keys below are added to `keymap::BINDINGS` by the package named, and the table
 "Keys (v1.3)" is not edited.
 
@@ -6654,37 +6655,66 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   new keys is false in compact mode, which keeps v1.2's list. `ops::replace_stages` has no TUI request: each edit here is one
   complete, valid gesture, so there is no draft to save (Q40 lets the owner drop this part
   without changing anything else).
-* **Repositories (D48; WP-159).** In the Resources panel a repository is a row and two lines:
-  the kind word `repo`, the title (else `directory()`, else the
-  host), the host, the parts (`main  docs/`), the address, and the clone command
-  (`Repository::clone_command()`), which the terminal can select; when that is `None` the
-  second line is the sentence of the failed check ("this address fails its check: …") or, when
-  no check failed and a reference has no folder to be checked out in (§5.4), "no clone command:
-  the address names no folder to check out in", and there is no command. The panel's empty line reads
-  `No resources. a adds a link, g a repository, f attaches a file.` The keys, with the panel
-  focused (the routing of this section's "Resources (v1.3)" applies), and each request carries
-  the item's hash as drawn:
-
-  | Key | Does | Request |
-  |---|---|---|
-  | `g` | add a repository: prompts for the address (the prompt's label says "no password or token in the address"), the title (empty: none), the branch, tag or commit (empty: none) and the folder (empty: none); no prompt for the web address (it is set in the browser or in the file, and a repository added here has none) | `OpRequest::AddRepository` |
-  | `r` | edit the selected resource; for a repository the address, then the title, the ref and the folder, each prefilled; the stored web address is sent back unchanged | `OpRequest::EditResource` (with `ResourcePatch::repository`) |
-  | `e`, `d` | edit the note; remove (asks first: "remove repository TITLE?"), as for any resource | `OpRequest::SetResourceNote`, `OpRequest::RemoveResource` |
-  | `o` | the stored web address, else the address when it is `http(s)`, in the system browser (`Effect::OpenUrl`); with none the status line says "no web address; the address is in the panel" | `Effect::OpenUrl` |
-
-  `x` (archive) and `s` (save a copy) are not offered on a repository: `offers` is false. A
-  refused address, ref, folder or web address is the status line's sentence and the prompt
-  stays open with what was typed; a stale hash reloads the item and says "changed meanwhile".
-  The TUI runs no `git` and puts nothing on the clipboard (Q41). In the Items view's preview
-  `links()` (`views/items.rs` line 1061) lists a repository that has an `open_url()` as a row
-  (the title, else the address; `Effect::OpenUrl(open_url)`); one with none is only in the Item
-  view's panel, because the list is a list of things to open.
+* **Repositories** are "Resources (M12)", below this list.
 * **Parity (M11).** The table of `ui-rework-1.md` §10 gets one new gap and closes it in the
   same milestone: **G7**, the command line could not add, rename, remove or move a todo's own
   stages (`noted todo` has `ls`, `set`, `tick`, `cancel`, `reopen`, `needs` and `note`); WP-153
   adds `noted todo stage` (§6). Every other action of M11 is in the browser, the TUI and the
   CLI as `ui-rework-2.md` §6.4 lists (the exemptions are those of D43: dragging, live graphs and
   previews, live filtering and the copy button). G1 to G6 of Q29 stay open.
+
+**Resources (M12): repositories in the TUI (D48, D52, D53; `docs/work/repositories.md` §10; WP-177a
+the panel, the two ops and the copy keys, WP-177b the git worker and its keys).** The routing of
+"Keys (v1.2)" is unchanged; the keys below are added to `keymap::BINDINGS` by the package named,
+which checks them against the existing ones, and the table "Keys (v1.3)" is not edited. In the
+Resources panel a repository is a row of three lines, drawn with `widgets::panel::Panel` and the
+theme (no new colour, no reversed cell; `ui.ascii` and `NO_COLOR` as for every row):
+
+```
+╭ Resources 2 ─────────────────────────────────────────────────────────────╮
+│  link   Design notes                                       example.org   │
+│  repo   noted source                                       example.org   │
+│         git@example.org:team/noted_rs.git  main                          │
+│         pin 4f0b6a5 · clone on this device · s checks it                 │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+The kind word is `repo`; the title is the title, else the host. The third line is **built
+without git** (R1): the pin from the item, and `clone on this device` or `no clone on this device ·
+c clones it` from `Snapshot.clone_dirs`. After an `s`, `c` or `u` of this session the line shows
+the state sentence of `CloneState` instead, with `(checked just now)` until the next reload of the
+item. A stored value that fails its check is drawn as text with `this address fails its check: …`
+and no action except `r`, `e` and `d` is offered. The panel's empty line reads `No resources. a
+adds a link, g a repository, f attaches a file.` With the panel focused, each key is an entry of
+the command section only while its `offers` is true, and each request carries the item's hash as
+drawn:
+
+| Key | Does | Request or effect |
+|---|---|---|
+| `g` | add a repository: prompts for the address (`#BRANCH` allowed; the label says "no password or token in the address"), then the title (empty: none) | `OpRequest::AddRepository` |
+| `r` | edit the selected repository: the address (with `#BRANCH`, prefilled), then the title | `OpRequest::EditRepository` |
+| `c` | clone, or bring an existing clone to the pin (`clone_repository`) | `Effect::Git(GitRequest::Clone)` |
+| `u` | update: asks first (`fetch REF and pin its tip? (y)`, because it writes the pin), then `update_repository` | `Effect::Git(GitRequest::Update)` |
+| `s` | the state of the clone (`inspect`; local only) | `Effect::Git(GitRequest::Status)` |
+| `p` | copy the path of the clone (OSC 52) | `Effect::Copy` |
+| `y` | copy the command `noted repo clone ITEM RID`, the way to do the same clone where git may ask for a password | `Effect::Copy` |
+| `e`, `d` | edit the note; remove (asks first: `remove repository TITLE? A clone on a device stays there.`), as for any resource | `OpRequest::SetResourceNote`, `OpRequest::RemoveResource` |
+
+`x` (archive) and `o` (open) are not offered on a repository, and `s` means "save a copy" on a
+file and "state" on a repository (the panel's `offers` tells them apart, as for `x`). A refused
+address or branch is the status line's sentence and the prompt stays open with what was typed; a
+stale hash reloads the item and says `changed meanwhile`. **Git while the TUI runs.** There is
+one git job at a time (a second press says `git is busy (Esc stops it)`), on the `GitWorker` of
+§5.6; the status line shows the cleaned progress (`cloning example.org:team/noted_rs.git:
+Receiving objects 41%`); `Esc` with the panel focused cancels it (a prompt, an editor or a pop-up
+gets `Esc` first), and the command section has `Stop git` while a job runs, so it can be stopped
+from another view; a stopped clone removes its `.new-` directory and says `stopped; nothing was
+kept`. `GitDone` shows the report in the status line and asks for `Effect::Reload` when the pin was
+written. **Git never asks for a password here:** the child is in batch mode (stdin `/dev/null`,
+no prompt, `BatchMode`), so nothing is written to or read from the TUI's terminal; the failure
+sentence ends in the command, and `y` copies it (Q46 offers suspending the TUI instead). In the
+Items view's preview `links()` lists no repository (it lists things to open, and M12 has no web
+address).
 
 ---------------------------------------------------------------------------------------------------
 
