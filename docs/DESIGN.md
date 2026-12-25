@@ -3590,7 +3590,8 @@ date field empty); absent, `due` is read as before.
 | `pages::stage_edit` | `form` | `GET /items/{id}/workflow` | M11 (D47). `Path<String>`. The stage page of a todo (404 for a note: `NotATodo`) |
 | | `save` | `POST /items/{id}/workflow` | M11. `Path<String>`, `CsrfForm<StageEditForm>`: the item's `hash`, repeated `was`, the parallel fields of the workflow editor (`stage_key`, `stage_name`, `need` as `KEY:KEY2`, the flag `needs_present`, `action`, `add_stage`, `remove_need`; none of `description`), the box `drop`; `ops::replace_stages`; redirect to `/items/{id}`; 409 and 422 draw the page again with the typed draft, the current status of every kept stage and `data-unsaved`; a save that drops a stage with history and no `drop` is 422 |
 | | `preview` | `POST /items/{id}/workflow/preview` | M11. The fields of `save`, `hash` and `was` included and not checked; 200 `text/html; charset=utf-8`: the graph fragment and the list "What saving does" (`dag::svg` with the statuses); writes nothing |
-| `pages::repositories` | `add_repository` | `POST /items/{id}/repositories` | M11 (D48). `Path<String>`, `CsrfForm<RepositoryForm>` (`hash`, `git`, `git_ref`, `git_path`, `git_web`, `title`); `ops::add_repository`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the Add repository pop-over open, the typed text and `data-unsaved`. A repository is edited and deleted by `edit_resource` and `delete_resource` above, whose forms take the four `git` fields for a repository |
+| `pages::repositories` | `add_repository` | `POST /items/{id}/repositories` | **Changed (M12, D48, D53).** `Path<String>`, `CsrfForm<RepositoryForm>` (`hash`, `address`, `branch`, `title`, `note`; a `#BRANCH` in `address` is allowed and a different filled `branch` with it is 422 `two branches given`); `ops::add_repository`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the Add repository pop-over open, the typed text and `data-unsaved`. The M11 row (fields `git_path`, `git_web`) was never built |
+| | `edit_repository` | `POST /items/{id}/repositories/{rid}` | M12. `Path<(String, String)>`, `CsrfForm<RepositoryForm>` (the same fields); `ops::edit_repository` (the pin is dropped when the address or the branch changes; the pop-over says so); redirect and 409/422 as `add_repository`, the Edit pop-over open. **No route writes a pin** (R6), and none runs `git` or contacts an address: `noted-server` does not depend on `noted-git` (§3, D53). A repository is deleted by `delete_resource` above (`ops::remove_resource` works for every kind; the confirmation says that a clone on a device stays) |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
 | | `advance` | `POST /items/{id}/advance` | WP-81 adds the versioned action; initially a CSRF-checked 501 |
 | | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
@@ -4443,20 +4444,43 @@ system would not ask before it ran a `.terminal`, `.command` or `.webloc` file, 
 `.desktop` file (Q25). `update` and `offers` decide from the description's type, so a type that
 is not on the list never reaches the worker.
 
-**Repositories and the move outline in the TUI (M11, D46, D48; WP-159 declares the request,
-WP-155 and WP-160 declare nothing).**
+**The move outline in the TUI (M11, D46; WP-155 and WP-160 declare nothing) and repositories
+(M12, D48, D52, D53; WP-177a declares the two requests and the snapshot field, WP-177b the git
+job).** The M11 `OpRequest::AddRepository` over `ResourcePatch::repository` and `Effect::OpenUrl`
+for a repository were never built and are replaced.
 
 ```rust
 pub enum OpRequest { ..,
-    AddRepository { id: ItemId, new: NewRepository, expect: Expect },   // ops::add_repository; Msg::OpDone
-}                                         // EditResource (above) takes `ResourcePatch::repository`
+    AddRepository  { id: ItemId, new: NewRepository, expect: Expect },                        // ops::add_repository; Msg::OpDone
+    EditRepository { id: ItemId, resource: String, patch: RepositoryPatch, expect: Expect },  // ops::edit_repository
+}                                         // note and delete: SetResourceNote and RemoveResource (v1.1), unchanged
+pub struct Snapshot { .., pub clone_dirs: BTreeSet<String> }   // M12: `repository::clone_dirs`, a readdir made with the snapshot
+pub enum GitRequest {                     // gitjob.rs; the types are those of noted-git (§5.8)
+    Clone(Target, CloneOptions), Update(Target, UpdateOptions), Status(Target),
+}
+pub enum Effect { ..,
+    Git(Box<GitRequest>),                 // update assigns the id; answered with Msg::GitProgress and Msg::GitDone
+    CancelGit(u64),                       // sets the job's Cancel
+}
+pub enum Msg { ..,
+    GitProgress(u64, String),             // a cleaned line (`clean_line`), at most ten a second
+    GitDone(u64, Result<GitReport, GitFailure>),
+}
 ```
 
-`AddRepository` is performed by `perform` on the worker like `AddResource`: nothing is read
-from the file system, the network or the environment, and `update` only builds the request
-from the typed texts and the item's hash as drawn. The move prompt, `OpRequest::Move` and
-the stage requests are the ones that exist; their declarations do not change (§9 "M11").
-`Effect::OpenUrl` opens a repository's `open_url()` exactly as it opens a link's address.
+`AddRepository` and `EditRepository` are performed by `perform` on the store worker like
+`AddResource`: nothing is read from the file system, the network or the environment, and `update`
+only builds the request from the typed texts and the item's hash as drawn. **A git request is
+not a store job:** `noted-tui/src/gitjob.rs` holds `GitWorker`, a second thread that takes one
+`GitRequest` at a time (a clone of twenty minutes must not stop every save behind it on the one
+thread of `Worker::spawn`), built by `lib.rs` with `Arc<dyn GitRunner>` (`RealGit`; tests pass
+`FakeGit`; `TuiOptions` does not change). `update` never produces `Effect::Git` for `Msg::Tick`,
+`Msg::Reloaded`, a view change, the opening of an item, a sync result or a paste: only the keys of
+§9 "Resources (M12)" do (R1, tested with a `FakeGit` that panics when called). The `Target` is built
+by `update` from the item as drawn (its address, reference, pin and `hash`); the worker never reads
+an item again. A stale pin write comes back as `GitFailure::Stale`; the view reloads the item and
+says so. The move prompt, `OpRequest::Move` and the stage requests are the ones that exist.
+The TUI does not open a repository's address in a browser (M12 has no web address, Q48).
 
 
 ---------------------------------------------------------------------------------------------------
@@ -4657,6 +4681,110 @@ the same `pre.syn-code` (server) or panel (TUI). Nothing waits for highlighting.
 
 Every `--tok-*` colour, `--ok` and `--bad` have a contrast of at least 4.5:1 against `--card` and
 `--bg` in both themes; a test computes it from `base.css` and `syntax.css`.
+
+
+### 5.8 `noted-git` (M12, D52, D53)
+
+The one crate that starts `git`. It depends on `noted-core`, `rustix` (features `process`, `fs`;
+already in `[workspace.dependencies]`) and `thiserror`, and on no git library. **`noted`
+(the CLI) and `noted-tui` list it; `noted-core`, `noted-sync`, `noted-archive`, `noted-server`
+and `noted-highlight` do not**, so no page of `noted serve` and no sync round can call it; a test
+reads the manifests and `cmd/serve.rs` (`noted-git/tests/boundary.rs`). The full text of every
+rule, the experiments behind it and the threat table are `docs/work/repositories.md` §5 to §8.
+
+```rust
+pub trait GitRunner: Send + Sync {
+    fn run(&self, call: &GitCall, cancel: &Cancel, line: &mut dyn FnMut(&str)) -> Result<GitOutput, GitError>;
+}
+pub struct RealGit;                       // RealGit::new(): GIT_ALLOW_PROTOCOL = `http:https:ssh`, exactly;
+                                          // RealGit::for_tests(TestSetup): adds `file`, for tests only
+pub struct FakeGit { /* a queue of answers, a log of the calls */ }   // not behind a feature: other crates' tests use it
+pub enum Mode { Batch, Interactive }      // Copy; choose_mode(flag, stdin_is_tty, stderr_is_tty) -> Mode, pure
+pub enum CallKind { Version, Clone, HasCommit, FetchTip, FetchCommit, Switch, State, Origin, Orphan, Ancestor, Count, Shallow }
+pub struct GitArg(/* OsString */);        // GitArg::flag(&'static str); GitArg::value(&str) refuses a leading '-'
+pub struct GitCall { pub kind: CallKind, pub args: Vec<GitArg>, pub dir: PathBuf,
+                     pub env: Vec<(OsString, OsString)>, pub mode: Mode, pub timeout: Duration }
+pub struct GitOutput { pub code: Option<i32>, pub stdout: Vec<u8>, pub stderr_tail: Vec<String> }
+pub struct Cancel(/* Arc<AtomicBool> */); // new(), cancel(), is_cancelled()
+pub fn clean_line(raw: &str) -> String;   // pure: CSI, OSC, every control, bidi controls, 300 characters (§6.7 of the design doc)
+
+pub struct Target { pub item: ItemId, pub rid: String, pub address: String,
+                    pub git_ref: Option<String>, pub pin: Option<String>, pub hash: Hash }
+pub struct CloneOptions { pub depth: Option<u32>, pub max_bytes: Option<u64>, pub mode: Mode }
+pub struct UpdateOptions { pub to: Option<String>, pub mode: Mode }
+pub enum CloneState { NoClone, Broken, Elsewhere { origin: String }, NoPin, AtPin { branch: Option<String>, tracked_changes: bool },
+                      Behind(u64), Ahead(u64), Diverged, PinMissing }   // Display writes the sentence; flags: shallow, head on no ref
+pub enum CloneOutcome { Cloned { commit: String, pinned: bool }, Moved { commit: String }, AlreadyAtPin, NotMoved(String), PinMissing }
+pub enum UpdateOutcome { Pinned { commit: String, moved: bool }, AlreadyTip, PinnedNotMoved { commit: String, why: String } }
+pub enum GitReport { Cloned(CloneOutcome), Updated(UpdateOutcome), State(CloneState) }
+pub enum GitFailure { BadValue(String), Busy, Git(String), Stopped, TimedOut(Duration), TooBig(u64),
+                      Stale, NotAllowed(String), Store(OpError) }   // Display: the sentence of §6.9 of the design doc
+pub fn inspect(runner: &dyn GitRunner, store_dir: &Path, t: &Target, cancel: &Cancel) -> Result<CloneState, GitFailure>;
+pub fn clone_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts: CloneOptions,
+    cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<CloneOutcome, GitFailure>;
+pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts: UpdateOptions,
+    cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<UpdateOutcome, GitFailure>;
+```
+
+1. **Arguments.** A call is an argument vector, never a shell string. Every value that comes from a
+   store, a typed text or a directory is a `GitArg::value`, which refuses a leading `-` a second
+   time after the pure checks of §4.2; positionals follow `--`; an option with a value is one
+   argument `--option=VALUE`. A call that cannot be built is `GitFailure::BadValue`, and git is not started.
+2. **Environment.** `GitCall::env` is built from nothing and copies only `PATH`, `HOME`, `USER`,
+   `LOGNAME`, `TMPDIR`, `XDG_CONFIG_HOME`, `SSH_AUTH_SOCK`, the proxy variables, `SSL_CERT_FILE` and
+   `SSL_CERT_DIR`; the caller's `GIT_DIR`, `GIT_SSH`, `GIT_EXEC_PATH`, `GIT_CONFIG_*` and the like
+   never reach git. It sets `GIT_ALLOW_PROTOCOL=http:https:ssh`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
+   `GIT_LFS_SKIP_SMUDGE=1`, `GIT_CEILING_DIRECTORIES`, and, in batch mode, `GIT_TERMINAL_PROMPT=0`,
+   empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never` and a `GIT_SSH_COMMAND` with
+   `BatchMode=yes` (interactive: the same without the three that stop a prompt).
+3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
+   `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
+   -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
+   -c color.ui=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`.
+4. **The calls** (and no other; `D` is `STORE/.noted/repos/ITEMID-RID`, `N` its `.new-` twin, `G(X)`
+   is `--git-dir=X/.git --work-tree=X`; the working directory is `STORE/.noted/repos`):
+
+   | # | Call | Arguments after `git` | Network |
+   |---|---|---|---|
+   | C0 | version | `--version` (below 2.30: refused with a sentence) | no |
+   | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | yes |
+   | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` | no |
+   | C3 | fetch the tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if the branch is missing `+refs/tags/REF:…`; with no reference `+HEAD:refs/noted/tip` | yes |
+   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin PIN` | yes |
+   | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules -- COMMIT` | no |
+   | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
+   | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` | no |
+   | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname)` | no |
+   | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` | no |
+   | C9 | count | `G(X) HARDEN rev-list --count A..B` | no |
+   | C10 | shallow | `G(X) HARDEN rev-parse --is-shallow-repository` | no |
+
+   `noted` never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc`,
+   `prune`, `remote`, `submodule`, `lfs`, or `config` with a write, never edits a file in a clone
+   and never deletes anything in it. It removes only the `N` it made (R4).
+5. **Time.** C1 has `GIT_CLONE_TIMEOUT`, C3 and C3b `GIT_FETCH_TIMEOUT`, every other call
+   `GIT_LOCAL_TIMEOUT` (batch mode only; interactive has none). `Cancel` is polled every
+   `GIT_POLL`. A cancel, a timeout or a clone that grows past `CLONE_MAX_BYTES` sends `TERM` to
+   the child's **process group**, then `CONT`, waits `GIT_STOP_GRACE`, then `KILL`, then waits for the
+   child; `N` is then removed. The supervisor is `noted-git`'s own (about 150 lines, `rustix`).
+6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
+   prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
+7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
+   (`fs4`'s advisory lock, which the kernel drops on exit) keeps two processes off one clone;
+   free space of at least `CLONE_MIN_FREE_BYTES` is checked first.
+8. **One write.** An action runs git **outside every lock of the store** and writes to the store
+   **at most once**: `ops::pin_repository(store, &t.item, &t.rid, PinChange { address, git_ref, pin }, Expect::Hash(t.hash), ACTOR)`,
+   with the `address` and `git_ref` of its `Target`. It reads no item. `clone` writes a pin only
+   for a resource that has none (the HEAD it cloned); `update` and `update --to` are the only
+   actions that move one. **The pin is the only write of this crate to the store.**
+9. **What `clone` and `update` do** is `docs/work/repositories.md` §7.2 and §7.3; what a device
+   shows when the synced pin differs from its clone is §7.5 there. In short: `clone` brings a clone
+   to the pin and moves HEAD only when nothing is lost (no tracked changes; HEAD on a branch, or on
+   a ref); `update` fetches the tip of the reference, pins it when it differs, and moves HEAD under
+   the same rule.
+10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write;
+    `tests/real_git.rs` runs `RealGit::for_tests` against a local repository in a temporary
+    directory, with no network, and needs `git` 2.30 or newer; `network_clone` is `#[ignore]`d.
 
 ---------------------------------------------------------------------------------------------------
 
