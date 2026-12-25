@@ -946,7 +946,14 @@ commit; it is an invented value.) The rules:
    path; (c) scp-like `[USER@]HOST:PATH`, the path of the same characters, **not starting with
    `-`** and without `..`; (d) the GitHub shorthand `OWNER/REPO`, which `noted` expands to
    `https://github.com/OWNER/REPO.git` itself (`gh` is never run: Q43). A host never starts with
-   `-` or a dot. Refused, each with a sentence that says what to type instead: `git://`,
+   `-` or a dot. **Where a grammar above would let a form slip through, the code is stricter, and
+   this is the contract (WP-172a):** an `http`, `https` or `ssh` address has a path (`https://HOST`
+   alone is refused), a port is 1 to 65535, a `%` in the path of those three is followed by two
+   hexadecimal digits, an escape of a control character (`%00` to `%1F`, `%7F`) is refused, a
+   segment that reads `..` once `%2e` is decoded is a `..` segment, `USER:PASSWORD@` in an `ssh://`
+   address is refused with a sentence of its own, a scheme in capital letters (`HTTPS://`) is not
+   one of the forms, and `C:\x` and `C:/x` are paths. Refused, each with a sentence that says what
+   to type instead: `git://`,
    `file://` and any path, `ext::` and every `scheme::`, a value that starts with `-`,
    whitespace, a control character or a quote, `HOST/OWNER/REPO`, an IPv6 literal. `check_ref`
    accepts 1 to `MAX_GIT_REF_BYTES` bytes of `[A-Za-z0-9._/+-]`, not starting with `-`, `.`,
@@ -3183,8 +3190,9 @@ pub fn pin_repository(store: &Store, id: &ItemId, resource: &str, change: PinCha
   still one option of `git clone`); the page, the TUI and the CLI then show the address as text
   with the diagnostic and offer no Copy. Otherwise it is `noted repo clone 'ITEM' 'RID'` with the
   full item id (unambiguous). **`git_command()`** is for a person who has no noted: the GitHub
-  form expanded by `clone_address()`, DIR the last path segment without `.git` (else `repo`), and
-  with `shell_quote` on every value:
+  form expanded by `clone_address()`, DIR the last path segment without `.git` (else `repo`: when
+  that is empty or does not start with a letter, a digit or `_`, so that `.`, `.hidden` and `-x`
+  are never a directory name), and with `shell_quote` on every value:
   `git clone --branch='REF' -- 'ADDRESS' 'DIR' && git -C 'DIR' switch --detach -- 'PIN'`, the
   branch part only with a reference and the `switch` part only with a pin. **Quoting, stated
   once:** every value is written in single quotes, always and not only when it holds a special
