@@ -3489,6 +3489,7 @@ default so that no package waits):
 | Q46 | A password in the TUI: copy the command, or suspend the TUI? | copy (`y`) | about 3 h in WP-177b; a clone becomes a sequence with no progress |
 | Q47 | Does removing a repository resource remove the clone? | no (as for files, Q23) | yes: a synced delete from another device would remove work on this one; refused by R1 and R2 |
 | Q48 | An Open button for the repository's web page? | none | `git_web` again, or derived for `OWNER/REPO` and GitHub addresses: about 3 h in WP-172b and WP-178 |
+| Q49 | Do the user's own `filter.*` programs run on a remote repository's content during `clone` and `update`? | yes, as in their own `git clone`; `noted` does not read `.gitattributes`; `GIT_LFS_SKIP_SMUDGE=1` | no: per-name `-c filter.NAME.…=` read from the clone (a guess of 5 h in WP-174b and WP-175), or `GIT_CONFIG_GLOBAL=/dev/null` (the user's proxy and credential helper are lost) |
 | Q51 | May WP-174a change `store/watch.rs` so that the store's watcher does not watch `.noted/`? | yes: root without recursion, `items/`, `workflows/`, `blobs/` with it; about 1 h in WP-174a | no: a clone costs an inotify watch per directory on Linux, and Q44's default becomes the user-data directory (about 2 h in WP-175 and WP-176) |
 
 WP-170 has written the bullet "M12" of `AGENTS.md` (after "M11"): what is unfrozen and lifted,

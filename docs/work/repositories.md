@@ -164,12 +164,23 @@ status shown is not git's and I say "not captured".
   tried**); how `ssh` reports an unknown host key without a terminal.
 * `gh repo clone` (it calls the GitHub API; it passes git flags after `--`; I read its `--help`
   only). Everything said of `gh` in §6.2 is from that help text and not from a run.
-* `git-lfs`, credential helpers (`osxkeychain`, `gh auth git-credential`), `maintenance.auto`,
-  `gc.auto`, `GIT_LFS_SKIP_SMUDGE` (named from the git and git-lfs documentation, **not tried**;
-  `-c gc.auto=0 -c maintenance.auto=false` I only saw accepted without error: X6).
+* Credential helpers (`osxkeychain`, `gh auth git-credential`), `maintenance.auto`, `gc.auto`
+  (named from the git documentation, **not tried**; `-c gc.auto=0 -c maintenance.auto=false` I only
+  saw accepted without error: X6).
+* **git-lfs and `.lfsconfig` (D-1, fix round 1).** The first version said "not tried". With
+  git-lfs 3.8.1, `GIT_LFS_SKIP_SMUDGE=1` kept **C1** from contacting the `lfs.url` of the
+  repository's `.lfsconfig` (§6.5); **C4 with git-lfs was not tried**, nor a repository whose own
+  config has `lfs.*` keys, nor `git lfs` commands (`noted` never runs them).
+* **The cost of the store's watcher on Linux (D-2).** §5.1a is read from the source of notify 8.2.2
+  (inotify: one watch per directory), **not measured**: the lab is macOS, which has FSEvents and no
+  inotify. The Linux-only test of §12 is written and has not been run.
+* **A one-letter scp host (D-3).** `c:repo` passes the host grammar of §6.2 (a letter is a host).
+  On Windows git reads `c:repo` as a path on drive `c`, which `GIT_ALLOW_PROTOCOL` would refuse as
+  `file`; **not run**. **Windows is not a target of M12** (macOS and Linux only: the supervisor of §6.8 uses process
+  groups and signals, and the lock of §5.3 is `flock`), so nothing here is designed for it.
 * Any git other than 2.54.0, and any Linux git (the lab is macOS).
 * Symlinks and device names inside a hostile repository (git's own `verify_path` and
-  `core.protect*`), Windows.
+  `core.protect*`).
 
 
 ## 3. The stored form (D48)
@@ -646,7 +657,7 @@ owner wants (1), Q43 says what it adds.
 | `GIT_ALLOW_PROTOCOL` | `http:https:ssh` | E2: beats `protocol.allow` of any config; refuses `ext`, `file`, `git`, `ftp` and unknown helpers also after an `insteadOf` (E18). The tests' runner adds `file` (§12) |
 | `LC_ALL` | `C` | the texts that §6.9 recognises are git's English ones |
 | `GIT_OPTIONAL_LOCKS` | `0` | E16: a `status` does not rewrite the index |
-| `GIT_LFS_SKIP_SMUDGE` | `1` | a repository that uses git-lfs gets its pointer files, not a download of unbounded size through another client (git-lfs's documented switch, **not tried**; without git-lfs installed it does nothing) |
+| `GIT_LFS_SKIP_SMUDGE` | `1` | a repository that uses git-lfs gets its pointer files, not a download of unbounded size from a server that its `.lfsconfig` names (git-lfs's documented switch; **tried on C1** with git-lfs 3.8.1, §6.5, C4 not tried; without git-lfs installed it does nothing) |
 | `GIT_CEILING_DIRECTORIES` | the directory that holds `repos/` | belt and braces beside `--git-dir` (E13, Y4) |
 | **batch only:** `GIT_TERMINAL_PROMPT` | `0` | E15 |
 | batch: `GIT_ASKPASS`, `SSH_ASKPASS` | the empty string | E15: `GIT_TERMINAL_PROMPT=0` alone does not stop an askpass program; an empty `GIT_ASKPASS` did, with `SSH_ASKPASS` set |
@@ -773,8 +784,8 @@ branches and tags** (no `--single-branch`: the point is the whole repository on 
 | a half-made clone after a crash, a `KILL`, a full disk | clone into `.new-ITEMID-RID`, rename; remove it on failure | E17, E9, X4 |
 | a repository that is too big | free space before; the size watcher; timeouts (§6.6, §6.8) | E14 |
 | hostile output of git (escape sequences from a remote's message, E3/Y3/Z2) | §6.7 | Y3, Z2 |
-| a repository that uses git-lfs | `GIT_LFS_SKIP_SMUDGE=1` | **not tried** |
-| `.gitattributes` filters and `diff` drivers | none runs unless a config defines them; the clone has no config of the remote's | **not tried** |
+| a repository that uses git-lfs | `GIT_LFS_SKIP_SMUDGE=1` on every call (§6.3). **Tried on C1 with the real git-lfs 3.8.1** (R170-4, lab `f4.sh`; the user's global config defines `filter.lfs.*` as `git lfs install` does; a repository with `*.bin filter=lfs` and an `.lfsconfig` whose `lfs.url` is a closed loopback port): without the variable C1 **went to the url of the repository's `.lfsconfig`** and failed (`Error downloading object … batch response: Post "http://127.0.0.1:9/…"`), so a remote chooses a server that a filter of the user's config then contacts; with the variable C1 exited 0 with no such error and `big.bin` held the pointer text (`version https://git-lfs.github.com/spec/v1`). **C4 with git-lfs was not tried** (my script for it failed before it ran), nor a clone whose own config has `lfs.*` keys | R170-4, D-1 (`f4.sh`, `f4b.sh`) |
+| `.gitattributes` filters and `diff` drivers | **A filter that the user's own configuration defines runs** on the remote's content during C1 and C4, as it does in their own `git clone`: the remote's `.gitattributes` names it and `HOME` and `XDG_CONFIG_HOME` (§6.3, copied on purpose: proxies, credential helpers, `insteadOf`) bring its definition. `noted` does not read `.gitattributes` and does not turn filters off. **Q49 asks whether it should.** A filter or `core.alternateRefsCommand` that someone wrote into **the clone's own config** also runs (on C4 and on C3 with an alternates file): only a local edit of the clone puts it there, so it is the user's own power; `core.hooksPath`, `core.fsmonitor` and `core.sshCommand` of that config did not run on C3, C4 or C5 (HARDEN wins; the first two are overridden by `-c`; `core.sshCommand` is not used on a `file://` call, and on an ssh address `GIT_SSH_COMMAND` should take precedence by git's documentation: **not tried**) | R170-4: `f4.sh` E-filter-1 (user's `filter.mine.smudge` ran 2 times in C1), E-filter-2 (0 times with `-c filter.mine.smudge=`), E-filter-3 (a filter in the clone's own config ran 1 time on a checkout); `f4c.sh` (`alternateRefsCommand` ran 2 times on C3; nothing ran on C4 and C5 from the other three keys); a `diff` driver **not tried** |
 | a hostile tree (`.git` in a path, symlinks that escape, device names) | git's own refusals on checkout (`verify_path`, `core.protectHFS`/`protectNTFS`) plus `transfer.fsckObjects` | **not tried** |
 | a redirect from https to something else | `GIT_ALLOW_PROTOCOL`; git's rule that a redirect stays http(s) | **not tried** |
 
@@ -1650,4 +1661,5 @@ Most important first. None repeats an answer already given (Q30, Q31, and the fo
 | Q46 | When git wants a password in the TUI: copy the command (`y`), or suspend the TUI and give git the terminal? | **Copy** (§10.3) | Suspending: about 3 hours in WP-177b (as `Effect::Edit` does for `$EDITOR`); a clone becomes a sequence the TUI cannot show progress for |
 | Q47 | Does deleting a repository resource delete the clone? | **No**, as for files (Q23; §7.7) | Yes: a synced delete from another device would remove work on this one; refused by R1 and R2 unless the owner insists |
 | Q48 | An Open button for the repository's web page? | **None** in M12: the address is shown as text | `git_web` again, or derived for `OWNER/REPO` and `https://github.com/…`: about 3 hours in WP-172b and WP-178, one more key to merge |
+| Q49 | Do the user's own `filter.*` programs run on a remote repository's content during `clone` and `update`? | **Yes**, as in their own `git clone`; `noted` does not read `.gitattributes` and `GIT_LFS_SKIP_SMUDGE=1` keeps git-lfs from downloading (§6.5) | No: either read the `.gitattributes` of the fresh clone and pass `-c filter.NAME.{smudge,clean,process}=` per name (a two-step clone with `--no-checkout`, a parser of `.gitattributes` in `noted-git`; not designed, a guess of 5 hours in WP-174b and WP-175), or drop `HOME`'s configuration with `GIT_CONFIG_GLOBAL=/dev/null` (1 hour, and the user's proxy, credential helper, `insteadOf` and git-lfs configuration are lost: a clone behind a proxy or a private repository then fails) |
 | Q51 | May WP-174a change `noted-core/src/store/watch.rs` so that the store's watcher does not watch `.noted/` (§5.1a)? | **Yes**: the root without recursion, `items/`, `workflows/` and `blobs/` with it, nothing under `.noted/`; about 1 hour in WP-174a; no Linux cost for a clone | No: the file stays closed, a clone costs a watch per directory on Linux (read in notify's source, not measured), a full `max_user_watches` turns live refresh into polling, and Q44's default should become the user-data directory (about 2 hours in WP-175 and WP-176) |
