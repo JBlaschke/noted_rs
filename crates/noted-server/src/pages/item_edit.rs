@@ -11,7 +11,7 @@ use crate::pages::parent_tree::{ParentTree, Place, chosen_value, parent_tree};
 use crate::render::{RenderCtx, render_markdown};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use noted_core::{
     Expect, Hash, Index, Item, ItemId, Kind, Store,
@@ -49,9 +49,12 @@ pub struct ItemForm {
     /// Create only: `note` or `todo`.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Create only, todos: the workflow slug.
+    /// Create only, todos: the workflow slug, or `-` for a todo with stages of its own.
     #[serde(default)]
     pub workflow: Option<String>,
+    /// Create only: `stages` sends a created todo on to its stage page.
+    #[serde(default)]
+    pub then: Option<String>,
     /// The title.
     #[serde(default)]
     pub title: String,
@@ -137,13 +140,19 @@ impl WorkflowOptions {
             .map_or(default_slug, |(_, w)| w.name.as_str());
         html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "Default (" (default) ")" }
             @for (slug,w) in &self.templates { option value=(slug) selected[slug==value] { (&w.name) } }
-            @if !value.is_empty() && !self.templates.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
+            @if !value.is_empty() && value != OWN_STAGES && !self.templates.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
+            option value=(OWN_STAGES) selected[value == OWN_STAGES] { "None, my own stages" }
         } } }
     }
 }
-/// The name of the workflow a todo runs: its own, else the store's default.
+/// The value of the workflow select's last choice: no slug, so it cannot name a workflow.
+const OWN_STAGES: &str = "-";
+
+/// The name of the workflow a todo started from, or "None" for a todo with stages of its own.
 fn workflow_name(options: &WorkflowOptions, slug: Option<&str>) -> String {
-    let slug = slug.unwrap_or(options.config.todo.default_workflow.as_str());
+    let Some(slug) = slug else {
+        return "None".to_owned();
+    };
     options
         .templates
         .iter()
@@ -283,6 +292,11 @@ fn details(
             (layout::side_row("Kind", html! { (if todo { "Todo" } else { "Note" }) }, None))
             @if let Some(todo) = &item.todo {
                 (layout::side_row("Workflow", html! { (workflow_name(workflows, todo.workflow.as_deref())) }, None))
+                (layout::side_row(
+                    "Stages",
+                    html! { (todo.stages.len()) @if todo.stages.len() == 1 { " stage" } @else { " stages" } },
+                    Some(html! { a href={"/items/" (item.id) "/workflow"} { "Edit stages" } }),
+                ))
             }
         } @else {
             fieldset.editor-kind {
@@ -386,6 +400,7 @@ fn editor(
                 div role="group" aria-label="Editor settings" {}
                 (layout::button_row(vec![
                     html! { button type="submit" { (save) } },
+                    html! { @if current.is_none() && form.kind.as_deref() == Some("todo") { button.secondary type="submit" name="then" value="stages" { "Create and edit stages" } } },
                     html! { a.btn.secondary data-cancel href=(cancel) { "Cancel" } },
                     html! { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" } },
                     html! { @if current.is_none() { button.secondary type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } } },
@@ -512,13 +527,16 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
             _ => return Err(Issue::invalid("invalid kind")),
         },
         place: Placement::Last(parent(form.parent.as_deref().unwrap_or(""))?),
-        workflow: form.workflow.clone().filter(|s| !s.is_empty()),
+        workflow: form
+            .workflow
+            .clone()
+            .filter(|s| !s.is_empty() && s != OWN_STAGES),
         due: if form.due.is_empty() {
             None
         } else {
             Some(parse_due(&form.due)?)
         },
-        ..Default::default()
+        own_stages: form.workflow.as_deref() == Some(OWN_STAGES),
     })
 }
 /// Create an item and redirect to its page.
@@ -550,19 +568,27 @@ pub async fn create(
                 ));
             }
             let issue = match new_item(&form) {
-                Ok(new) => match ops::create_item(s, index, new, &user.actor) {
-                    Ok((id, _)) => {
-                        return Ok(redirect(if form.child {
-                            form.parent
-                                .as_deref()
-                                .and_then(|p| p.parse().ok())
-                                .unwrap_or(id)
-                        } else {
-                            id
-                        }));
+                Ok(new) => {
+                    let todo = new.kind == Kind::Todo;
+                    match ops::create_item(s, index, new, &user.actor) {
+                        Ok((id, _)) if todo && form.then.as_deref() == Some("stages") => {
+                            return Ok(
+                                Redirect::to(&format!("/items/{id}/workflow")).into_response()
+                            );
+                        }
+                        Ok((id, _)) => {
+                            return Ok(redirect(if form.child {
+                                form.parent
+                                    .as_deref()
+                                    .and_then(|p| p.parse().ok())
+                                    .unwrap_or(id)
+                            } else {
+                                id
+                            }));
+                        }
+                        Err(e) => Issue::op(e)?,
                     }
-                    Err(e) => Issue::op(e)?,
-                },
+                }
                 Err(e) => e,
             };
             Ok(page(

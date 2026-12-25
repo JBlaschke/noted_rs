@@ -65,6 +65,7 @@ async fn native_forms_key_history_to_the_version_they_submit() {
         check_page_forms(&b.get(path).await);
     }
     check_page_forms(&b.get(&format!("{item}/move")).await);
+    check_page_forms(&b.get(&format!("{item}/workflow")).await);
     for (path, submitter, keep_stale) in [
         (
             item.to_owned(),
@@ -78,6 +79,11 @@ async fn native_forms_key_history_to_the_version_they_submit() {
         ),
         (format!("{item}/resources/r8c1dn/note"), "button", false),
         (format!("{item}/stages/p7m2xa/text"), "button", false),
+        (
+            format!("{item}/workflow"),
+            "button[type=submit]:last-of-type",
+            false,
+        ),
         (
             "/workflows/new-user-account".into(),
             "button[type=submit]",

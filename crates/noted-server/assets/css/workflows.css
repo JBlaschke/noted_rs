@@ -17,6 +17,31 @@
   .workflow-drawing { flex: 1 1 auto; min-height: 8rem; min-width: 0; overflow: auto; padding-inline-end: var(--s2); }
   .workflow-drawing svg { display: block; overflow: visible; }
   .workflow-drawing svg:not([width]) { min-width: 36rem; height: auto; }
+  /* A picture that dag.js left without a width is drawn at its column. From four layers on, a floor of
+     0.78 of its own width keeps a label at 9 px or more and the box scrolls sideways, never the page.
+     The layer is found by the x of its first node (OFFSET_X + layer * COLUMN of pages/dag.rs); a chain
+     of more than 24 layers is drawn at the floor of 24. */
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(746 "]) { min-width: 49.3rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(994 "]) { min-width: 62.2rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(1242 "]) { min-width: 75.1rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(1490 "]) { min-width: 88.0rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(1738 "]) { min-width: 100.9rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(1986 "]) { min-width: 113.8rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(2234 "]) { min-width: 126.7rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(2482 "]) { min-width: 139.6rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(2730 "]) { min-width: 152.5rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(2978 "]) { min-width: 165.4rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(3226 "]) { min-width: 178.3rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(3474 "]) { min-width: 191.2rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(3722 "]) { min-width: 204.0rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(3970 "]) { min-width: 216.9rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(4218 "]) { min-width: 229.8rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(4466 "]) { min-width: 242.7rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(4714 "]) { min-width: 255.6rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(4962 "]) { min-width: 268.5rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(5210 "]) { min-width: 281.4rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(5458 "]) { min-width: 294.3rem; }
+  .workflow-drawing svg:not([width]):has(> g[transform^="translate(5706 "]) { min-width: 307.2rem; }
   .workflow-cycle { margin: var(--s2) 0 0; color: var(--bad); }
   .workflow-drawing[aria-busy=true] svg { opacity: .45; }
   .workflow-drawing[aria-busy=true] :is([data-dag-edge], .dag-port) { cursor: default; }
@@ -53,6 +78,39 @@
   [data-dag-edge]:focus { outline: none; }
   [data-dag-edge][aria-current=true] { stroke: var(--accent); stroke-width: 3; }
   [data-dag] > line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+
+  /* The stage page of a todo: the same editor, with the stages' statuses and what a save does. */
+  .stage-back { margin: 0; }
+  .stage-who { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); min-width: 0; }
+  .stage-elsewhere, .stage-now, .stage-nameless { margin: 0; padding: var(--s1) var(--s2); color: var(--fg); }
+  .stage-card.stage-added { border-inline-start: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+  .stage-card.stage-changed { border-inline-start: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--card)); }
+  .stage-effects { display: grid; gap: var(--s2); margin-block-start: var(--s3); padding-block-start: var(--s3); border-top: 1px solid var(--line); }
+  .stage-effects h3 { margin: 0; font-size: 1rem; }
+  .stage-effects ul { display: grid; gap: var(--s1); margin: 0; padding-inline-start: 1.25rem; }
+  .stage-drop { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) var(--s3); color: var(--fg); font-size: .95rem;
+    border: 1px solid var(--warn); border-radius: var(--radius); background: color-mix(in srgb, var(--warn) 10%, var(--card)); }
+  .stage-drop input { flex: none; margin-block-start: .2em; }
+  .stage-drop { scroll-margin-block-end: 6rem; }
+
+  /* A long todo: a card is short until its needs are asked for. The needs it has come first and
+     are written out; the other stages are one line each and a scroll of the box away (Tab reaches
+     them all). The Name sits beside its label. */
+  .stage-edit .stage-name { display: flex; align-items: center; gap: var(--s2); }
+  .stage-edit .stage-name input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .stage-edit .stage-needs { max-height: calc(5.3rem - 1px); margin: 0 -3px -3px; padding: 0 3px 3px; overflow-y: auto; align-content: flex-start; }
+  .stage-edit .stage-needs::-webkit-scrollbar { width: 8px; }
+  .stage-edit .stage-needs::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--line); }
+  .stage-edit .stage-needs label { max-width: 100%; overflow: hidden; border-radius: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .stage-edit .stage-needs label:has(input:checked) { order: -1; white-space: normal; }
+  .stage-edit .stage-needs input { scroll-margin-block: 10px; }
+
+  /* Save and Cancel stay in view at the foot of the stages column, over the cards that scroll by.
+     The page scrolls inside main, and a sticky box keeps off the padding of its scroller: the
+     negative offset puts the row on the edge of the window, where no card shows under it. Tab and
+     a scroll to a control stop above the row: main keeps room for its height and a gap. */
+  .stage-edit > .button-row { position: sticky; inset-block-end: calc(-1 * var(--s5)); z-index: 3; margin: 0; padding-block: var(--s3); border-top: 1px solid var(--line); background: var(--bg); }
+  main:has(.stage-edit) { scroll-padding-block-end: calc(var(--control-h) + 2 * var(--s3) + 1px + var(--s2)); }
 }
 
 @media (min-width: 1280px) {
@@ -63,10 +121,13 @@
   /* The stage list is 9 parts of 20 here, a card too narrow for the text and its preview side by
      side (editor.css puts them side by side from 900 px, and the 1920 px block again): they stack. */
   .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  /* The row is as wide as the stages column: 9 of 20 parts of the form, less the gap. */
+  .stage-edit > .button-row { width: calc((100% - var(--s4)) * 9 / 20); }
 }
 
 @media (min-width: 1920px) {
   .workflow-columns { gap: var(--s5); }
   .workflow-fields { max-width: none; grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr); align-items: start; }
   .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stage-edit > .button-row { width: calc((100% - var(--s5)) * 9 / 20); }
 }

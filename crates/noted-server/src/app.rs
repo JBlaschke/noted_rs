@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::ServerConfig;
 use crate::pages::{
     blobs, board, files, item, item_edit, items, labels, login, parent_tree, preview, search,
-    stages, sync, todos, tree, workflows,
+    stage_edit, stages, sync, todos, tree, workflows,
 };
 use crate::{ServeConfig, api, assets, events};
 
@@ -404,6 +404,11 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
             "/items/{id}/move",
             get(parent_tree::move_page).post(item::move_item),
         )
+        .route(
+            "/items/{id}/workflow",
+            get(stage_edit::form).post(stage_edit::save),
+        )
+        .route("/items/{id}/workflow/preview", post(stage_edit::preview))
         .route("/items/{id}/delete", post(item::delete))
         .route(
             "/items/{id}/files",
