@@ -6806,8 +6806,8 @@ allow_private = false
 | `POST /items/{id}/stages` | add, rename, reorder, remove stages |
 | `POST /items/{id}/state` | cancel or reopen |
 | `POST /items/{id}/resources`, `POST /items/{id}/resources/{rid}/archive` | add a link; archive it |
-| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart). M11 (D48): the edit also takes the four `git` fields of a repository |
-| `POST /items/{id}/repositories` | M11 (D48): add a repository (address, ref, folder, web address, title) |
+| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart). |
+| `POST /items/{id}/repositories`, `POST /items/{id}/repositories/{rid}` | M12 (D48, D53): add and edit a repository (address, branch, title, note); the edit drops the pin when the address or the branch changes; no route writes a pin or runs `git` |
 | `GET /items/{id}/move?q=` | M11 (D46): the wider parent browser, a page; `POST /items/{id}/move` is unchanged |
 | `GET /items/{id}/workflow`, `POST /items/{id}/workflow`, `POST /items/{id}/workflow/preview` | M11 (D47): a todo's own stages as a graph editor; one save, one hash; the preview writes nothing |
 | `GET /todos?view=&tag=&workflow=&q=&sort=` | todo list with progress bars |
@@ -7472,8 +7472,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   **Write** and **Read**; the switch stays "Preview", and v1.1's second submit button
   "Preview" is the no-script path, as before.
 
-**Parent tree, the stage page and repositories (M11, D46 to D49; `ui-rework-2.md` §2 to §4 has
-the wireframes).**
+**Parent tree, the stage page (M11, D46, D47; `ui-rework-2.md` §2 and §3 have the wireframes) and
+repositories (M12, D48, D53; `docs/work/repositories.md` §11).**
 
 * **Parent tree (D46).** One function, `parent_tree(&ParentTree) -> Html`
   (`ParentTree { index, name, chosen, exclude, query, place }`, pure given an `Index`; `place` is
@@ -7606,25 +7606,37 @@ the wireframes).**
   stays and gets a last choice "None, my own stages" (value `-`, which is no slug, so it cannot
   clash with one; the server maps it to `own_stages`, D47, Q42); every todo has a stage, D6). The item page's per-stage
   forms (`stages::stage_controls`) stay as they are.
-* **Repositories (D48, D49).** The item page's Resources section gets the third button "Add
-  repository" beside "Add link" and "Attach file": a pop-over with its own form (`POST
-  /items/{id}/repositories`): Address (required, `name=git`; the hint "Do not put a password or a token in the address" stands under it), Title, "Branch, tag or commit"
-  (`git_ref`), "Folder in the repository" (`git_path`) and, under a "More" disclosure, "Web
-  address" (`git_web`). A repository card (`data-repo`) shows: the label "Repository", the title
-  (else `directory()`, else the host), the host, the address, the
-  parts ("branch main · folder docs/"), the clone command in a `code[data-clone]`
-  (`Repository::clone_command()`; selectable without a script), the note, and the buttons
-  Copy (`data-copy`: a script gesture that copies the text of the `data-clone` of the same card
-  and says so in the toast; without the script the button is absent), **Open** (a link to
-  `open_url()`, `rel="noopener noreferrer"`, only when there is one), Edit and Delete (pop-overs
-  with their own forms, Edit with the four fields, as for a link). There is no "Archive" and
-  no download. A card whose stored address or reference fails the check (a hand edit:
-  `clone_command()` is `None`) is drawn with the address as text, the sentence "this address fails
-  its check" with the check's reason, no `code[data-clone]`, no Copy, and Edit and Delete as
-  usual; a card whose `clone_command()` is `None` with both checks passed (a reference and no
-  folder to name, §5.4) shows the address, the parts and the line "no clone command: the address
-  names no folder to check out in", with no `code[data-clone]` and no Copy; a web address that fails its check is text and not an `href` (`open_url()` skips it). The browser lists an item's resources only
-  on the item page (the Items peek shows none), so no other page changes.
+* **Repositories (M12, D48, D53; WP-178; replaces the M11 bullet, which was not built).**
+  **What the server knows:** what is stored, the address, the branch or tag, the pin, the title
+  and the note. **It runs no `git`, contacts no address and cannot see a clone** (`noted-server`
+  does not depend on `noted-git`): whether a clone exists on any device, where, at which commit and
+  whether it is clean are facts of a device that no store holds (R2, R6). The card says it in one
+  sentence, always: `Clones are made on a device with noted; this page cannot see them.`
+  The item page's Resources section gets the third button "Add repository" beside "Add link" and
+  "Attach file": a pop-over from `pages::layout::pop` with its own form (`POST
+  /items/{id}/repositories`) that carries the item's `hash`: Address (required, `name=address`; a
+  `#BRANCH` is allowed; the hint "Do not put a password or a token in the address" stands under
+  it), Branch or tag (`name=branch`, optional), Title and Note. A repository card (`data-repo`)
+  shows: the label "Repository"; the title (else the host and path of the address); the address as
+  text; `branch main` or `default branch`; `pinned 4f0b6a5` (the whole id in a `title` attribute,
+  in `data-pin`) or `not pinned yet`; **the command that makes a clone**, `code[data-clone="noted"]`:
+  `noted repo clone ITEMID RID` (`Repository::clone_command()`, the full item id); under a
+  `<details>` "Without noted", `code[data-clone="git"]`, `Repository::git_command()` (every value
+  in single quotes, `'` written `'\''`, §5.4); a Copy button for each (`data-copy="noted"` or
+  `"git"`, a script gesture that copies the text of the `[data-clone]` of the same `[data-repo]` and
+  says so in the toast, absent without the script: the text is selectable); the note; and Edit and
+  Delete (pop-overs with their own forms: Edit has the fields of Add and says "Changing the
+  address or the branch removes the pin."; Delete's confirmation says "Remove this repository from
+  the item? A clone on a device stays there."). **No Open** (M12 has no web address, Q48), no
+  Archive, no download. A card whose stored address, branch or pin fails its check (a hand edit or a
+  merge: `clone_command()` is `None`) is drawn with the value as text, the sentence "this address
+  fails its check" with the reason, no `code[data-clone]`, no Copy, and Edit and Delete as usual: a
+  command is never built from a value that failed. A 409 or 422 draws the item page again with the
+  pop-over open, the typed text and `data-unsaved`; every action is a form and works without a
+  script. A `#` in the address together with a different filled `branch` is 422 `two branches
+  given`. **No route writes a pin**, and the page renders its Markdown within one
+  `render::page_budget()`. The browser lists an item's resources only on the item page (the Items
+  peek shows none), so no other page changes.
 
 ### 10.3 Layout and mobile rules
 
@@ -8184,15 +8196,26 @@ form post without JavaScript.
   | `data-tree-parent` | a row (`li`) below the top of the tree; the id of the row above it as value (R154-1: the markup stops nesting at 32 levels, so the elements around a row are not its ancestors) | `parents.js` |
   | `data-origin` | the line "Started from …" (or "These stages belong to this todo.") of the stage page | tests |
   | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`, `dag.js` line 363 to 368) and reads nothing of it | tests |
-  | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
-  | `data-clone` | the `code` that holds the clone command | `ui.js` |
-  | `data-copy` | the Copy button; the script copies the text of the `data-clone` in the same `data-repo` | `ui.js` |
 
-  **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters).
+  **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters). The three
+  hooks `data-repo`, `data-clone` and `data-copy` that this table listed were never used by any
+  markup or script; M12 declares them again, with these meanings, below.
   `data-draft`, `data-unsaved`, `data-dag` and the other hooks of the workflow editor are
   those of v1.3 and the stage page uses them as the Workflows page does; `js/dag.js` is not
   changed (it posts the form to its `action` plus `/preview` and replaces the content of the
   region around `[data-dag]`, which is why the effects list is in the fragment).
+* **Hooks of M12 (D48, D53),** declared by WP-170 and frozen with WP-178's first commit, which writes
+  the markup (a package that finds one wrong stops and reports it):
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
+  | `data-clone` | the `code` that holds a command; the value `noted` or `git` | tests, `ui.js` |
+  | `data-copy` | the Copy button; the same value says which command; the script copies the text of the `data-clone` with that value in the same `data-repo` | `ui.js` |
+  | `data-pin` | the element that holds the pin's text; the full id in its `title` | tests |
+
+  `js/ui.js` finds all four by these hooks and names no class; the Copy gesture is a line of
+  `ui.js` (WP-178 owns it). `js/core.js` and `window.noted` do not change.
 * **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
   with its controls open; 900 and 1100 px for the desktop layout's edges; 390 and 320 px only
   to see that every action is still reachable (the compact layout is polished later, with the
