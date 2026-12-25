@@ -253,8 +253,8 @@ hash of the item as the author saw it (D9):
   actor)`: a `None` field is left as it is. **When the address or the reference changes, the pin
   is dropped in the same write** (a pin names a commit of the old reference; R5). An unchanged
   value is no change (no write, as `edit_resource`).
-* `pin_repository(store, item, rid, PinChange, expect, actor)` with `PinChange::Set(commit)`
-  or `PinChange::Clear`: the only way to write `git_pin`. It checks that the resource exists,
+* `pin_repository(store, item, rid, PinChange, expect, actor)` with `PinChange { address,
+  git_ref, pin }`, `pin: Some(commit)` to set and `None` to clear: the only way to write `git_pin`. It checks that the resource exists,
   is a repository, and that the address and the reference **are still the ones the caller names**
   (`PinChange` carries them: `{ address, git_ref, pin }`), so a pin read from a clone of the old
   address cannot be written under a new address. Callers: `noted-git::actions` (after `git`
@@ -855,7 +855,7 @@ its sentence and nothing later runs:
 2. C3: the tip of the reference (branch first, tag second, the default branch when none is
    stored) into `refs/noted/tip`; its commit is `TIP`. A failure leaves the pin and the clone as
    they were (F2).
-3. `pin_repository(PinChange { address, git_ref, pin: Set(TIP) }, Expect::Hash(h))`, where `h` is
+3. `pin_repository(PinChange { address, git_ref, pin: Some(TIP) }, Expect::Hash(h))`, where `h` is
    the hash the **caller** had when it started (§8.3). The call is made **only when `TIP`
    differs from the stored pin**; equal: `the pin is already the tip`. Stale (`OpError::Store(StoreError::Stale)`): `the
    item changed while git was running; nothing was written; run it again` (the objects fetched

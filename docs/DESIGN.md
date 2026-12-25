@@ -1249,7 +1249,7 @@ description = "Not started"
   (key `board.columns`, `labels.NAME.color`, …), like an unknown key: the file is small and
   hand-written, and a merge never makes such a file (§7.3). The counts `MAX_LABELS` (64) and
   `MAX_BOARD_COLUMNS` (16) are checked by `ops` when they write, not when a file is read.
-* `schema` must lie in `MIN_SCHEMA ..= SCHEMA` (1 ..= 2). `StoreConfig::parse` refuses any
+* `schema` must lie in `MIN_SCHEMA ..= SCHEMA` (1 ..= 3; **M12:** 3 is the schema of a store that holds a repository, §4.7). `StoreConfig::parse` refuses any
   other value, and `Store::open` reports it as `StoreError::Schema` (as v1.1 did for anything
   but 1).
 * A schema 1 `noted.toml` that holds these tables (a hand edit) is read as it is; the store is
@@ -1751,8 +1751,13 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 // v1.3 (D44): MAX_FILE_NAME_BYTES (120; usize), MAX_FILE_EXT_BYTES (16; usize) and
 //   FILE_HEAD_BYTES (8 KiB; usize: what `media_type_for` and the magic-byte check read, §4.6)
-// M11 (D49): MAX_GIT_ADDRESS_BYTES (1024; usize), MAX_GIT_REF_BYTES (255; usize) and
-//   MAX_GIT_PATH_BYTES (1024; usize): the bounds of a repository's address, ref and folder (§4.2)
+// M12 (D48 to D52; the M11 plan's three constants were never built): MAX_GIT_ADDRESS_BYTES
+//   (512; usize) and MAX_GIT_REF_BYTES (200; usize), the bounds of a stored address and reference
+//   (§4.2); GIT_CLONE_TIMEOUT (30 min), GIT_FETCH_TIMEOUT (10 min), GIT_LOCAL_TIMEOUT (30 s),
+//   GIT_STOP_GRACE (3 s) and GIT_POLL (100 ms), all `Duration`: the limits of a `git` child
+//   (§5.8); GIT_MAX_OUTPUT_BYTES (256 KiB; usize) kept of one call's output; GIT_MESSAGE_LINES
+//   (12; usize) lines of git's text in an error; CLONE_MAX_BYTES (2 GiB; u64) at which a
+//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one
 ```
 
 ### 5.2 `noted-core`: model
@@ -1771,8 +1776,9 @@ pub struct Item {                         // PartialEq
 pub struct Resource {                     // PartialEq
     pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
     pub file: Option<Hash>,               // v1.3 (D44): a file resource; `url` is then "" (the reader sets it so)
-    pub git: Option<String>,              // M11 (D48): a repository's address; `url` is then "" (the reader sets it so)
-    pub git_ref: Option<String>, pub git_path: Option<String>, pub git_web: Option<String>,   // M11: the parts (§4.2)
+    pub git: Option<String>,              // M12 (D48): a repository's address as typed; `url` is then "" (the reader sets it so)
+    pub git_ref: Option<String>,          // M12: the branch or tag it follows; None: the default branch
+    pub git_pin: Option<String>,          // M12: the commit it is pinned to (40 or 64 lower-case hex); None: not pinned
     pub archive: Option<Hash>,            // stored as "sha256:<64 hex>"
     pub archived_at: Option<jiff::Timestamp>,
     pub extra: toml::Table,               // unknown keys of this [[resources]] table
@@ -1921,10 +1927,14 @@ impl Todo {
     pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
     pub fn is_waiting(&self, stage: &str) -> bool;        // = !graph::waiting_for(..).is_empty()
 }
-impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, a note with a line break (§4.7); v1.3: a file; M11: a repository
-impl Resource {                           // M11 (D48): the one place that tells the kinds apart
-    pub fn kind(&self) -> ResourceKind;                   // file, else repository, else link (§4.2 rule 1)
-    pub fn repository(&self) -> Option<Repository>;       // Some when `git` is set (repository.rs, §5.4)
+impl Item {
+    pub fn needs_schema_2(&self) -> bool;                 // a stage with needs, a note with a line break (§4.7); v1.3: a file
+    pub fn needs_schema_3(&self) -> bool;                 // M12 (D50): a resource with `git`, `git_ref` or `git_pin`
+}
+pub enum ResourceKind { Link, File, Repository }          // M12; Copy
+impl Resource {                           // M12 (D48): the one place that tells the kinds apart
+    pub fn kind(&self) -> ResourceKind;                   // file, else repository (`git` present), else link (§4.2 rule 1)
+    pub fn repository(&self) -> Option<Repository<'_>>;   // Some when `git` is set (repository.rs, §5.4)
 }
 // `Stage::note` keeps its type; it is Markdown and may have several lines (D30).
 // `Item::normalize` also sorts and dedupes every `needs`, removes the final line breaks of
@@ -2983,8 +2993,7 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
 | `attach_file` | the item's hash | the item, `noted.toml` when raised | the blob and description, unreferenced |
 | `remove_resource` | the item's hash | the item | nothing; the blob stays |
 
-**Repositories and a todo's stages (M11; D47 to D49; WP-153 declares `replace_stages`,
-WP-157a `ResourceKind`, WP-157b the rest).** Every op takes the version its author saw and refuses a stale one
+**A todo's stages (M11, D47; WP-153 declares `replace_stages`).** Every op takes the version its author saw and refuses a stale one
 (`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can
 fix is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
 
@@ -2998,36 +3007,49 @@ pub struct StageDraft {                   // Debug, Clone, PartialEq, Eq
 }
 pub fn replace_stages(store: &Store, id: &ItemId, drafts: Vec<StageDraft>, expect: Expect, actor: &str)
     -> Result<Option<Change>, OpError>;   // Ok(None): the result is what is stored, nothing is written
+**Repositories (M12; D48 to D53; WP-172a declares `repository.rs`, WP-172b `ResourceKind` and the
+format, WP-173 the ops).** The M11 declarations of this place (`Repository` with four parts,
+`check_folder`, `check_web`, `RepositoryEdit`, `ResourcePatch::repository`, `open_url`) were never
+built and are replaced. Every op takes the version its author saw and refuses a stale one
+(`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can fix
+is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
 
-// repository.rs (WP-157b; pure, no I/O)
-pub struct Repository {                   // Debug, Clone, PartialEq, Eq; what `Resource::repository()` assembles
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
+```rust
+// repository.rs (WP-172a; pure: no I/O, no process, no environment, except clone_dirs' readdir)
+pub enum AddressKind { Https, Http, Ssh, ScpLike, GitHub }       // Copy
+pub struct RepoInput { pub address: String, pub git_ref: Option<String> }   // Debug, Clone, PartialEq, Eq
+impl RepoInput { pub fn parse(text: &str) -> Result<RepoInput, RepoError>; }  // trims, splits at the FIRST '#', checks both
+pub struct RepoError(/* a lower-case sentence, no full stop */);              // Display, Error
+pub fn check_address(address: &str) -> Result<AddressKind, RepoError>;        // D49, §4.2 rule 2
+pub fn check_ref(git_ref: &str) -> Result<(), RepoError>;                     // §4.2 rule 2
+pub fn check_pin(pin: &str) -> Result<(), RepoError>;                         // 40 or 64 lower-case hex
+pub struct Repository<'a> { pub address: &'a str, pub git_ref: Option<&'a str>, pub pin: Option<&'a str> }
+impl Repository<'_> {                     // each None when a stored part fails its check
+    pub fn kind(&self) -> Result<AddressKind, RepoError>;
+    pub fn clone_address(&self) -> Option<String>;        // what git receives: the address, or https://github.com/OWNER/REPO.git
+    pub fn host(&self) -> Option<&str>;                   // for a title when there is none
+    pub fn clone_command(&self, item: &ItemId, rid: &str) -> Option<String>;  // `noted repo clone 'ITEM' 'RID'`
+    pub fn git_command(&self) -> Option<String>;          // the plain git commands of §10.2, for a person without noted
 }
-pub fn check_address(address: &str) -> Result<(), String>;    // D49; Err is a plain sentence, lower-case, no full stop
-pub fn check_ref(reference: &str) -> Result<(), String>;      // §4.2 rule 2
-pub fn check_folder(path: &str) -> Result<String, String>;    // §4.2 rule 2; Ok is the folder with one trailing `/` dropped
-pub fn check_web(web: &str) -> Result<String, String>;        // §4.2 rule 2; Ok is the address as `item::address_as_pasted` makes it, when that passes `item::is_http_url`
-impl Repository {
-    pub fn clone_command(&self) -> Option<String>;            // §5.4; None when the stored address or reference fails its check, or a reference is stored and directory() is None
-    pub fn directory(&self) -> Option<String>;                // DIR of the command, derived once in §5.4; None when the address fails check_address or names no folder
-    pub fn open_url(&self) -> Option<String>;                 // `web` when it passes `check_web`, else `address` when it passes `check_address` and starts with `http://` or `https://`, else None
-}
+pub fn shell_quote(value: &str) -> String;                // single quotes always, an inner ' written '\''
+pub fn clone_dir_name(item: &ItemId, rid: &str) -> Option<String>;    // `ITEMID-RID`; None unless both parse
+pub fn clone_dirs(store: &Store) -> BTreeSet<String>;     // the names under .noted/repos; a readdir, no process
 
-// item.rs (WP-157a)
-pub enum ResourceKind { Link, File, Repository }              // Copy; `Resource::kind()` (§4.2 rule 1)
-
-// ops.rs (WP-157b)
-pub struct NewRepository {                // Default
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
-    pub title: Option<String>, pub note: Option<String>,
+// ops/repositories.rs (WP-173); `ops.rs` declares it and re-exports the three ops
+pub struct NewRepository { pub input: RepoInput, pub title: Option<String>, pub note: Option<String> }
+pub struct RepositoryPatch {              // Default
+    pub address: Option<String>,          // None: unchanged
+    pub git_ref: Option<Option<String>>,  // None: unchanged; Some(None): the default branch
+    pub title: Option<Option<String>>, pub note: Option<Option<String>>,   // as ResourcePatch::title
 }
-pub struct RepositoryEdit {               // Default; the four parts are replaced together
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
-}
-// ResourcePatch (above) gains one field:
-//     pub repository: Option<RepositoryEdit>,    // None: unchanged; refused (Invalid) for a link or a file
+pub struct PinChange { pub address: String, pub git_ref: Option<String>, pub pin: Option<String> }
+                                          // the reference the pin was found for; pin Some: set, None: clear
 pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Expect, actor: &str)
     -> Result<(String, Change), OpError>;         // the new resource's id, as add_resource
+pub fn edit_repository(store: &Store, id: &ItemId, resource: &str, patch: RepositoryPatch, expect: Expect,
+    actor: &str) -> Result<Option<Change>, OpError>;   // Ok(None): nothing changes, nothing is written
+pub fn pin_repository(store: &Store, id: &ItemId, resource: &str, change: PinChange, expect: Expect,
+    actor: &str) -> Result<Option<Change>, OpError>;
 ```
 
 * **`replace_stages`** (D47) is one item write through the shared write path. In this order:
@@ -3104,68 +3126,57 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
   touch labels (a done todo keeps its column label, D28). **The page asks the author before a stage that has a status
   other than `not_started` or a note goes (the box `drop`, D47); the op does not, as
   `edit_stages` `Remove` does not.** Nothing is saved partly: a refusal anywhere writes nothing.
-* **`add_repository`** is one item write that checks `expect`: it adds a resource with `git`
-  and the parts set, `title` and `note` as given, no `url`, no `file`, and raises `noted.toml`
-  to schema 2 in the same batch when needed (the shared write path, §4.7). White space at
-  both ends of every text is trimmed and a blank part is absent; then `check_address`,
-  `check_ref`, `check_folder` and `check_web` (`address_as_pasted`, then `is_http_url`, as a
-  link's address is stored; `git` is stored as typed) (`Invalid`, keys `resources[n].git`,
-  `.git_ref`, `.git_path`, `.git_web`); a title is one line of at most
-  `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`). A repository
-  that equals one already on the item is added again: the author may want two titles, and the
-  op does not guess.
-* **`edit_resource`** with `repository: Some(..)` replaces the four parts together in one write
-  that checks `expect`, with the checks above on what it writes (a patch with `repository: None`,
-  a title or a note edit, checks no stored part and leaves the four as they are, even when one
-  fails its check: §4.2 rule 4); a `url` for a repository is refused (`Invalid`,
-  key `resources[n].url`, "a repository has no link address") as is a `repository` for a link or
-  a file ("a link is not a repository"); a title of a repository may be removed. A patch that
-  equals the stored values writes nothing and returns `Ok(None)`. `set_archive` refuses a
-  repository as it does a file. `remove_resource` and `set_resource_note` work unchanged.
-* **`Repository::clone_command()`** returns `None` when the stored address fails
-  `check_address` or the stored reference fails `check_ref`. Reading is tolerant (§4.2 rule 4),
-  so a hand-edited or merged `git = "--upload-pack=…"` or `git_ref = "-…"` is stored, shown and
-  passed to this function, and quoting would not make it safe: `'--upload-pack=touch x'` is
-  still one option of `git clone`. The page, the TUI and the CLI then show the address as text
-  with the diagnostic ("this address fails its check", the sentence of the check) and offer no
-  Copy. **DIR, derived once** (`Repository::directory()`): it is `None` when the address fails
-  `check_address`. Otherwise take the path of the address (the `/path` of a URL form, the `path`
-  of the scp-like form), take off the `/` characters at its end, take off one `.git` at its end,
-  and DIR is the text after the last `/` of what is left (all of it when there is no `/`); DIR
-  is `None` when that text is empty, `.` or `..`. Three examples: `https://host/a/repo.git`
-  gives `repo`; `git@host:group/repo` gives `repo`; `https://host/a/repo/.git` gives `None`,
-  because taking off `.git` leaves a path that ends in `/` and nothing follows it (git itself
-  would make `repo` there; one rule that does not guess is worth more than that shape). **The
-  result,** for an address and a reference that pass their checks, with Q the quoting below:
-  `git clone -- Q(ADDRESS) Q(DIR)` when DIR is `Some`, and then, when a reference is stored,
-  ` && git -C Q(DIR) checkout Q(REF) --` (a branch, a tag and a commit all work; the closing
-  `--` makes a REF that is no revision fail with "invalid reference" instead of being read as a
-  path, which in a fresh clone succeeds and restores nothing); `git clone -- Q(ADDRESS)` alone
-  when DIR is `None` and no reference is stored; and **`None` when DIR is `None` and a reference
-  is stored**, because the command could not name the folder in which to run `checkout`. In
-  that last case no check failed: the front ends show the address and the parts, say
-  "no clone command: the address names no folder to check out in" where they would give the
-  sentence of a check, and offer no Copy. **Quoting, stated once:** every value of the command
-  (ADDRESS, DIR and REF) is written in single quotes, always and not only when it holds a
-  special character, with every inner `'` written `'\''`; a bare word that starts with `=`
-  (zsh) or `~` is expanded, and one rule needs no list of safe characters. It is POSIX quoting,
-  read alike by sh, bash, zsh and fish (the checks refuse `\`, the one character that fish
-  reads inside quotes; PowerShell and cmd are not covered, and the parts are shown beside the
-  line). A `'` is not refused by the checks (it can stand in a path), so this rule is what makes
-  it harmless; the checks refuse white space, control characters and `\`, so a value holds no
-  line break and no backslash. No argument can be read as an option when the result is `Some`:
-  ADDRESS and DIR follow `--`, REF cannot start with `-` (`check_ref`) and stands before the
-  closing `--`, and DIR is the value of `-C`. The folder is not in the command; a page shows it
-  beside it. The function is pure, and the browser, the TUI and the CLI print its text.
-  `open_url()` has the same rule for what a page links: it skips a stored web address that fails
-  `check_web` and an address that fails `check_address`, so a hand-edited `javascript:…` is never
-  an `href`.
+* **`add_repository`** is one item write that checks `expect`: it adds a resource with `git` and
+  `git_ref` from `input`, `title` and `note` as given, **no pin**, no `url`, no `file`, and raises
+  `noted.toml` to schema 3 in the same batch when the store is below it (the shared write path,
+  §4.7). White space at both ends of every text is trimmed and a blank part is absent; then
+  `check_address` and `check_ref` (`Invalid`, keys `resources[n].git`, `.git_ref`); a title is one
+  line of at most `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`).
+  `git` is stored as typed. A repository that equals one already on the item is added again: the
+  author may want two titles, and the op does not guess.
+* **`edit_repository`** changes the address, the reference, the title and the note in one write
+  that checks `expect`. `UnknownResource` for an id the item lacks, `Invalid` (key
+  `resources[n].git`, "a link is not a repository") for one that is not a repository. A new
+  address or reference passes the checks above. **When the address or the reference changes, the
+  pin is dropped in the same write** (a pin names a commit of the old reference; the front ends
+  say so before the save). A patch that equals the stored values writes nothing and returns
+  `Ok(None)`. A patch that touches only the title or the note checks no stored part and leaves the
+  three keys as they are, even when one fails its check (§4.2 rule 3).
+* **`pin_repository`** is the only op that writes `git_pin`, one write that checks `expect`. It
+  refuses (nothing is written): an absent resource (`UnknownResource`), a resource that is not a
+  repository (`Invalid`), an `address` or `git_ref` of the `PinChange` that is not the stored one
+  (`Invalid`, key `resources[n].git`, `the reference changed`), so that a commit found for one
+  reference cannot be written under another, and a pin that fails `check_pin` (`Invalid`, key
+  `resources[n].git_pin`). `pin: None` clears the pin. A change that equals the stored pin writes
+  nothing and returns `Ok(None)`. Callers: `noted-git`'s actions (§5.8), the CLI, the TUI's git
+  job; **the browser has no way to write a pin** (R6).
+* **`set_archive` and `edit_resource` refuse a repository** (`Invalid`: an archive of a git
+  address is not offered, and `edit_resource` is for links and files); `remove_resource` and
+  `set_resource_note` work unchanged for every kind. `update_item` is untouched.
+* **`Repository::clone_command()`** returns `None` when a stored part fails its check (reading is
+  tolerant, §4.2 rule 3, so a hand-edited or merged `git = "--upload-pack=…"` is stored, shown
+  and passed to this function, and quoting would not make it safe: `'--upload-pack=touch x'` is
+  still one option of `git clone`); the page, the TUI and the CLI then show the address as text
+  with the diagnostic and offer no Copy. Otherwise it is `noted repo clone 'ITEM' 'RID'` with the
+  full item id (unambiguous). **`git_command()`** is for a person who has no noted: the GitHub
+  form expanded by `clone_address()`, DIR the last path segment without `.git` (else `repo`), and
+  with `shell_quote` on every value:
+  `git clone --branch='REF' -- 'ADDRESS' 'DIR' && git -C 'DIR' switch --detach -- 'PIN'`, the
+  branch part only with a reference and the `switch` part only with a pin. **Quoting, stated
+  once:** every value is written in single quotes, always and not only when it holds a special
+  character, with every inner `'` written `'\''` (a bare word that starts with `=` (zsh) or `~`
+  is expanded, and one rule needs no list of safe characters); it is POSIX quoting, read alike by
+  sh, bash, zsh and fish (the checks refuse `\`, the one character that fish reads inside quotes;
+  PowerShell and cmd are not covered). ADDRESS and DIR follow `--`, REF cannot start with `-`
+  (`check_ref`) and is joined to `--branch=`. Both functions are pure; the browser, the TUI and
+  the CLI print their text.
 
 | Op | Version it checks | Writes | A stale `expect` leaves |
 |---|---|---|---|
 | `replace_stages` | the item's hash | the item | nothing |
-| `add_repository` | the item's hash | the item, `noted.toml` when raised | nothing |
-| `edit_resource` (a repository) | the item's hash | the item | nothing |
+| `add_repository` | the item's hash | the item, `noted.toml` when raised to 3 | nothing |
+| `edit_repository` | the item's hash | the item (the pin dropped when the address or reference changes) | nothing |
+| `pin_repository` | the item's hash, and the address and reference it names | the item | nothing; the clone stays |
 
 ### 5.5 `noted-sync`
 
