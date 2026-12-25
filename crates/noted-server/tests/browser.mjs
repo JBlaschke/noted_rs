@@ -1233,19 +1233,25 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
     const name = [...pop.querySelector(':scope > summary').childNodes].filter(n => !n.hasAttribute?.('aria-hidden')).map(n => n.textContent).join('').trim();
     const list = panel.querySelector('[data-tree]');
     const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return {x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width}; };
-    const tree = list && {listMax: parseFloat(getComputedStyle(list).maxHeight), rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    const tree = list && {listMax: parseFloat(getComputedStyle(list).maxHeight), listOverflow: getComputedStyle(list).overflowY,
+      top: box.top, bottom: box.bottom, rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
       vh: innerHeight, shadow: getComputedStyle(panel).boxShadow,
       move: rect(panel.querySelector('button[name=action][value=to]')), cancel: rect(panel.querySelector('a[data-cancel]'))};
     return {name, left: box.left, right: box.right, width: box.width, height: box.height, fields, tree};
   })()`;
+  // The page's two scrollers (the document and `main`, B142-5): their scroll heights and offsets.
+  const pageScroll = `(() => { const d = document.scrollingElement, m = document.querySelector('main');
+    return {docHeight: d.scrollHeight, docY: d.scrollTop, mainHeight: m?.scrollHeight ?? 0, mainY: m?.scrollTop ?? 0}; })()`;
   async function eachSidePop(t, measure) {
     const count = await t.js(`${sidePops}.length`);
     for (let i = 0; i < count; ++i) {
       const summary = `${sidePops}[${i}].querySelector(':scope > summary')`;
+      await t.reveal(summary);
+      const closed = await t.js(pageScroll);
       await t.click(summary);
       await t.until(`${sidePops}[${i}].open`, `side pop-over ${i} opened by click`);
       await t.frames();
-      await measure(await t.js(panelFields(i)), i);
+      await measure(await t.js(panelFields(i)), i, {closed, open: await t.js(pageScroll)});
       await t.key('Escape');
       await t.until(`!${sidePops}[${i}].open`, `side pop-over ${i} closed by Esc`);
       await t.until(`document.activeElement === ${summary}`, `the focus is back on side pop-over ${i}'s summary after Esc`);
@@ -1265,7 +1271,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
       else bad.ok(m.width > width * 0.6, `below 900px the side column is stacked under the body; the box is ${m.width}px at ${width}px`);
       bad.ok(m.scroll <= 0, `the side column scrolls sideways by ${m.scroll}px`);
       const names = [];
-      const count = await eachSidePop(t, async (p) => {
+      const count = await eachSidePop(t, async (p, _i, scroll) => {
         names.push(p.name);
         bad.ok(/parent/i.test(p.name) === !!p.tree, `the tree (data-tree) is in the Parent pop-over and only there; "${p.name}" ${p.tree ? 'has' : 'lacks'} one`);
         if (want && p.tree) {
@@ -1273,7 +1279,14 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
           // the flow of the side column; from 1280 px an overlay "of up to min(30rem, 40vw) that lies over the main column at
           // the right edge of the side column, with the shadow and border of the M10 overlays". Its list scrolls inside it
           // (max-height min(20rem, 40vh), min(22rem, 40vh) from 1280 px), "so that [Move] and [Cancel] stay in view".
-          const {rem, vh, listMax, move, cancel} = p.tree;
+          // From 1280 px the exception is read as the whole rule (the orchestrator's decision on R161-3): §10.3 "Pop-over"
+          // says "260 to 360 px wide, at most 60 % of the window high, scrolling, with `--shadow` (the Move panel of the
+          // parent tree is the one exception from 1280 px: §10.2 "Parent tree")", and §10.2's height rule is "The tree's list
+          // scrolls inside the panel (`max-height` of `min(20rem, 40vh)`, `min(22rem, 40vh)` from 1280 px), never the page,
+          // so that [Move] and [Cancel] stay in view while the panel is open". So no 60 % bound from 1280 px, for any
+          // pointer; instead the panel lies inside the window, the list's overflow scrolls, and opening the panel neither
+          // scrolls nor grows the page.
+          const {rem, vh, listMax, listOverflow, move, cancel} = p.tree;
           bad.ok(p.left >= -1 && p.right <= width + 1, `the panel of "${p.name}" leaves the window (${Math.round(p.left)}..${Math.round(p.right)} of ${width})`);
           const wantList = Math.min((width >= 1280 ? 22 : 20) * rem, 0.4 * vh);
           bad.ok(Math.abs(listMax - wantList) <= 1, `the tree's list of "${p.name}" has a max-height of ${listMax}px, expected ${Math.round(wantList)}px at ${width}px`);
@@ -1286,6 +1299,9 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
             for (const [what, r] of [['Move', move], ['Cancel', cancel]]) {
               bad.ok(r && r.w > 0 && r.y >= 0 && r.bottom <= vh + 1 && r.x >= -1 && r.right <= width + 1, `${what} of "${p.name}" is not in view while the panel is open: ${j(r)}`);
             }
+            bad.ok(p.tree.top >= -1 && p.tree.bottom <= vh + 1, `the panel of "${p.name}" leaves the window vertically (${Math.round(p.tree.top)}..${Math.round(p.tree.bottom)} of ${vh})`);
+            bad.ok(['auto', 'scroll'].includes(listOverflow), `the tree's list of "${p.name}" does not scroll: overflow-y is ${j(listOverflow)}`);
+            bad.eq(scroll.open, scroll.closed, `opening "${p.name}" scrolls or grows the page (the document and main: scroll height and offset)`);
           } else {
             // Below 1280 px the exception does not hold: the panel is a §10.3 pop-over panel, in the side column.
             bad.ok(p.left >= m.left - 1 && p.right <= m.right + 1, `below 1280px the panel of "${p.name}" leaves the side column (${Math.round(p.left)}..${Math.round(p.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
@@ -5308,6 +5324,14 @@ for (const [width, touch] of vimVariants) {
     const pathOfD = 'Tree root A › Tree branch B › Tree twig C › Tree leaf D';
     const m11File = id => readFileOf('m11', `items/${id}.md`);
     const storedParent = async id => /^parent = "(.*)"$/m.exec(await m11File(id))?.[1] ?? '';
+    // Every path under the store's `items/` with the hash of its bytes, sorted: a write anywhere there changes it.
+    const m11ItemsTree = async () => {
+      const {readdir} = await import('node:fs/promises');
+      const root = `${servers.m11.store}/items`;
+      const files = (await readdir(root, {recursive: true, withFileTypes: true})).filter(e => e.isFile())
+        .map(e => join(e.parentPath ?? e.path, e.name)).sort();
+      return Promise.all(files.map(async f => [f.slice(root.length + 1), createHash('sha256').update(await readFile(f)).digest('hex')]));
+    };
     const shown = (t, expression) => t.js(seen(expression));
     const flat = expression => `(${expression})?.textContent.replace(/\\s+/g, ' ').trim()`;
 
@@ -5380,13 +5404,63 @@ for (const [width, touch] of vimVariants) {
       assert.equal(await storedParent(id), TD, 'the item is stored under "Tree leaf D"');
     });
 
-    // "[Cancel] restores only what the pop-over changed: the checked radio, the Find text and the folds".
+    // "[Cancel] restores only what the pop-over changed: the checked radio, the Find text and the folds". On the item page
+    // the Parent pop-over has its own form, and while no other form of the page holds typed text its Cancel link reloads
+    // the page (`ui.js`: "the link of a pop-over with its own form reloads the page, which is the whole undo"; §10.3
+    // "Pop-over": Cancel "is a link to the same page"). So this cell proves the reload: a new document, which has the
+    // radio, the empty Find text and the folds of the page as first drawn, and nothing written. The script's own path on
+    // the item page is the next cell's.
     await check('parent.tree.cancel-restores-the-radio-the-find-text-and-the-folds', async () => {
       const {id} = m11Take('Tree mover');
       const t = await m11Tab('tree cancel');
       const p = itemTree;
       await t.go(itemUrl(id));
       const file = await m11File(id);
+      const drawn = await treeState(t, p);
+      await openPop(t, p);
+      const before = await treeState(t, p);
+      await openFold(t, p, TA);
+      await typeFind(t, p, 'twig');
+      await t.until(seen(p.row(TC)), 'Find "twig" shows "Tree twig C"');
+      await tickRow(t, p, TC);
+      const changed = await treeState(t, p);
+      assert.ok(j(changed.ticked) !== j(before.ticked) && changed.find !== before.find && j(changed.folds) !== j(before.folds), 'the pop-over changed the radio, the Find text and the folds');
+      await t.submitted(() => t.click(p.cancel), 'Cancel with no typed text elsewhere: the page is loaded again', 200);
+      const bad = collect();
+      bad.eq(await t.page(), itemUrl(id), 'Cancel loads the item page again');
+      bad.eq(await treeState(t, p), drawn, 'the new page has the ticked radio, the empty Find text and the folds of the page as first drawn');
+      bad.eq((await treeState(t, p)).find, '', 'the Find text is empty');
+      if (!await t.js(`${p.pop}.open`)) await openPop(t, p);
+      bad.eq(await treeState(t, p), before, 'opened again, the pop-over is as it was first opened');
+      bad.ok(await shown(t, p.row(T5)), 'with the Find text gone the roots that did not match show again');
+      bad.ok(!await shown(t, p.row(TB)), 'the branch "Tree root A" is closed again');
+      bad.eq(posts(t, `/items/${id}/move`).length, 0, 'Cancel posts nothing');
+      bad.eq(await m11File(id), file, 'Cancel writes nothing');
+      bad.done();
+    });
+
+    // The same sentence on the script's own path: with typed text in another form of the item page a reload would lose
+    // it, so Cancel stays on the page and puts back only what the pop-over changed (`ui.js`: "unless another form of the
+    // page holds typed text that a reload would lose"; §10.3 "Pop-over": "with a script, also closes the panel and puts
+    // the ticks back"). The typed text is in the Labels pop-over's "New label" field.
+    await check('parent.tree.cancel-with-typed-text-elsewhere-restores-only-the-pop-over', async () => {
+      const {id} = m11Take('Tree mover');
+      const t = await m11Tab('tree cancel typed');
+      const p = itemTree;
+      await t.go(itemUrl(id));
+      const file = await m11File(id);
+      const loaded = await t.js('performance.timeOrigin');
+      const labels = `${qa('main aside[data-side] details[data-pop]')}.find(d => d.querySelector('input[name=new]'))`;
+      const newLabel = `${labels}.querySelector('input[name=new]')`;
+      await t.click(`${labels}.querySelector(':scope > summary')`);
+      await t.until(`${labels}.open`, 'the Labels pop-over opened');
+      await t.click(newLabel);
+      await t.type('typed-elsewhere');
+      await t.until(`${newLabel}.value === 'typed-elsewhere'`, 'the "New label" field holds the typed text');
+      // A click outside only closes the Labels pop-over (closed first, as its open panel moves the Parent row).
+      await t.click(q('[data-item-body]'));
+      await t.until(`!${labels}.open`, 'a click outside closes the Labels pop-over');
+      assert.equal(await t.js(`${newLabel}.value`), 'typed-elsewhere', 'the closed Labels pop-over keeps the typed text');
       await openPop(t, p);
       const before = await treeState(t, p);
       await openFold(t, p, TA);
@@ -5398,12 +5472,11 @@ for (const [width, touch] of vimVariants) {
       await t.click(p.cancel);
       await t.frames();
       const bad = collect();
+      bad.eq(await t.js('performance.timeOrigin'), loaded, 'with typed text elsewhere Cancel stays on the page');
       bad.eq(await treeState(t, p), before, 'Cancel puts back the ticked radio, the Find text and the folds');
-      if (!await t.js(`${p.pop}.open`)) await openPop(t, p);
-      bad.ok(await shown(t, p.row(T5)), 'with the Find text gone the roots that did not match show again');
-      bad.ok(!await shown(t, p.row(TB)), 'the branch "Tree root A" is closed again');
-      bad.eq(posts(t, `/items/${id}/move`).length, 0, 'Cancel posts nothing');
-      bad.eq(await m11File(id), file, 'Cancel writes nothing');
+      bad.eq(await t.js(`${newLabel}.value`), 'typed-elsewhere', 'the typed text of the other form is not the pop-over\'s: Cancel keeps it');
+      bad.eq(posts(t, /^\/items\//).length, 0, 'nothing is posted');
+      bad.eq(await m11File(id), file, 'nothing is written');
       bad.done();
     });
 
@@ -5508,11 +5581,16 @@ for (const [width, touch] of vimVariants) {
       const p = itemTree;
       await t.go(itemUrl(id));
       const file = await m11File(id);
+      const tree = await m11ItemsTree();
+      assert.ok(tree.some(([path]) => path === `${id}.md`), `the items/ listing holds ${id}.md`);
       await openPop(t, p);
       assert.deepEqual((await treeState(t, p)).ticked, [''], '"Top level" is ticked: the item is at the top level');
       await t.submitted(() => t.click(p.move), 'Move to the same parent', 200);
       assert.equal(await t.page(), itemUrl(id), 'it returns to the item page');
       assert.equal(await m11File(id), file, 'the item file is unchanged, its place among its siblings too');
+      const now = await m11ItemsTree();
+      assert.deepEqual(now.map(([path]) => path), tree.map(([path]) => path), 'no path under items/ is added or removed');
+      assert.deepEqual(now.filter(([path, hash], i) => hash !== tree[i]?.[1]).map(([path]) => path), [], 'no file under items/ changed its bytes');
     });
 
     // "A stale save (409) draws the item page again with the Parent pop-over open, `data-unsaved`, the chosen radio ticked
@@ -5696,6 +5774,21 @@ for (const [width, touch] of vimVariants) {
     // other than `not_started` or with a note goes ("Drop STAGE, which has a note"; native `required` while it is shown)";
     // "a save that drops a stage with a status or a note without `drop` is 422 and writes nothing, with it it writes"; "a
     // removed stage takes its status and note and the needs that named it with it" (§11 M11).
+    const typedLast = 'Send the welcome mail';
+    // A save that drops "Request Okta PAM OPA" (it has a status and a note) without `drop`: "422 and writes nothing", the
+    // page again with the draft (`want`: the named cards), `data-unsaved`, and the box `drop` asked for.
+    const refusedWithoutDrop = async (t, id, want, file) => {
+      const drop = `${stageForm}?.querySelector('input[name=drop]')`;
+      const bad = collect();
+      bad.eq(await t.page(), stagePage(id), 'the stage page is drawn again');
+      bad.ok(await t.js(`!!${stageForm}?.hasAttribute('data-unsaved')`), 'the form carries data-unsaved');
+      bad.eq(await named(t), want, 'the draft is drawn again: the typed names, the removed stage still removed');
+      bad.ok(await t.js(`!!${drop}?.required && !${drop}.checked && ${drop}.checkVisibility()`), 'the box drop is asked for: shown, required, not ticked');
+      const sentence = await t.js(`${flat(q('[role=alert]'))} ?? ''`);
+      bad.ok(sentence.toLowerCase().includes('tick the box to drop') && sentence.includes('Request Okta PAM OPA'), `the sentence asks for the box: ${j(sentence)}`);
+      bad.eq(await m11File(id), file, 'the refused save writes nothing: the item file is byte-identical');
+      bad.done();
+    };
     await check('stages.page.remove-with-drop', async () => {
       const {id} = m11Take('History todo');
       const t = await m11Tab('stages drop');
@@ -5714,16 +5807,25 @@ for (const [width, touch] of vimVariants) {
       const effects = await t.js(`${flat(q('[data-effects]'))} ?? ''`);
       bad.ok(!effects.includes('Nothing is removed') && effects.includes('Request Okta PAM OPA'), `"What saving does" names the stage that goes: ${j(effects)}`);
       bad.done();
+      assert.deepEqual(await named(t), onboarding.slice(1), 'the draft without the first stage');
+      await rename(t, cardAt(1), typedLast);
+      const file = await m11File(id);
+      const loaded = await t.js('performance.timeOrigin');
+      // The browser's own check stops the click: the form is invalid and the browser puts the focus on the box.
       await t.click(saveStages);
-      await delay(800);
+      await t.until(`!${stageForm}.checkValidity() && document.activeElement === ${drops}[0]`, 'the native check stops Save and focuses the box drop');
       assert.equal(posts(t, `/items/${id}/workflow`).length, 0, 'Save with the box not ticked posts nothing: the box is required');
-      assert.equal(await t.page(), stagePage(id), 'the page stays');
+      assert.equal(await t.js('performance.timeOrigin'), loaded, 'the page stays: no navigation');
+      // Past the browser's check, the server refuses the same form: 422, the draft again, nothing written.
+      await t.js(`(${stageForm}).noValidate = true`);
+      await t.submitted(() => t.click(saveStages), 'Save stages without drop', 422);
+      await refusedWithoutDrop(t, id, [onboarding[1], typedLast], file);
       await t.click(`${drops}[0].closest('label')`);
       await t.until(`${drops}[0].checked`, 'the box is ticked');
       await t.submitted(() => t.click(saveStages), 'Save stages', 200);
       assert.equal(await t.page(), itemUrl(id), 'Save goes to the item');
       const after = await storedStages(id);
-      assert.deepEqual(after.map(s => s.name), onboarding.slice(1), 'the first stage is removed');
+      assert.deepEqual(after.map(s => s.name), [onboarding[1], typedLast], 'the first stage is removed and the typed name is saved');
       assert.deepEqual(after.map(s => s.needs), [[], [before[1].id]], 'the needs that named it go with it');
     });
 
@@ -5804,6 +5906,14 @@ for (const [width, touch] of vimVariants) {
       bad.eq(await m11File(id), file, 'no action writes');
       bad.eq(await t.js(`[...${stageForm}.querySelectorAll('button')].filter(b => b.checkVisibility()).at(-1)?.textContent.trim()`), 'Save stages', 'Save is the last button');
       bad.done();
+      const loaded = await t.js('performance.timeOrigin');
+      await t.click(saveStages);
+      await t.until(`!${stageForm}.checkValidity() && document.activeElement === ${drop}`, 'the native check stops Save and focuses the box drop');
+      assert.equal(await t.js('performance.timeOrigin'), loaded, 'Save with the box not ticked posts nothing: the box is required');
+      // The test drives the browser past its own check (the page runs no script); the server refuses the same form.
+      await t.js(`(${stageForm}).noValidate = true`);
+      await t.submitted(() => t.click(saveStages), 'Save stages without drop', 422);
+      await refusedWithoutDrop(t, id, [onboarding[1], 'Nojs stage', onboarding[2]], file);
       await t.click(`${drop}.closest('label')`);
       await t.until(`${drop}.checked`, 'the box drop is ticked');
       await t.submitted(() => t.click(saveStages), 'Save stages', 200);
@@ -5872,17 +5982,21 @@ for (const [width, touch] of vimVariants) {
     await check('stages.page.reached-from-the-item-and-the-editor', async () => {
       const {id: own} = m11Take('One stage todo');
       const t = await m11Tab('stages links');
-      const link = id => `[...document.querySelectorAll('a')].find(a => a.getAttribute('href') === ${j(stagePage(id))})`;
+      const link = id => `[...document.querySelectorAll('main a')].find(a => a.getAttribute('href') === ${j(stagePage(id))})`;
+      // The item page's Stages header line is the line that holds "Edit stages"; its text without the button is the origin.
+      const headerLine = id => `(a => a && [...a.parentElement.children].filter(e => e !== a).map(e => e.textContent.replace(/\\s+/g, ' ').trim()).join(' '))(${link(id)})`;
+      // The editor's row is the one whose label (its first part) reads "Stages"; its parts' texts, in order.
+      const editorRow = id => `(a => { for (let n = a?.parentElement; n; n = n.parentElement) if (n.firstElementChild?.textContent.trim() === 'Stages') return [...n.children].map(e => e.textContent.replace(/\\s+/g, ' ').trim()); return null; })(${link(id)})`;
       const bad = collect();
       await t.go(itemUrl(T1));
       bad.eq(await t.js(`${flat(link(T1))} ?? null`), 'Edit stages', 'the item page has "Edit stages"');
-      bad.ok(await t.js(`document.body.innerText.includes('Started from workflow New user account')`), 'the item page says "Started from workflow New user account"');
+      bad.eq(await t.js(headerLine(T1)), 'Started from workflow New user account', 'the Stages header line says "Started from workflow New user account"');
       await t.go(`/items/${T1}/edit`);
       bad.eq(await t.js(`${flat(link(T1))} ?? null`), 'Edit stages', 'the editor has "Edit stages"');
-      bad.ok(await t.js(`document.body.innerText.includes('3 stages')`), 'the editor\'s row says "3 stages"');
+      bad.eq(await t.js(editorRow(T1)), ['Stages', '3 stages', 'Edit stages'], 'the editor\'s row "Stages — 3 stages" holds the link');
       await t.go(itemUrl(own));
       bad.eq(await t.js(`${flat(link(own))} ?? null`), 'Edit stages', 'a todo with its own stages has "Edit stages"');
-      bad.ok(await t.js(`document.body.innerText.includes('Own stages')`), 'its item page says "Own stages"');
+      bad.eq(await t.js(headerLine(own)), 'Own stages', 'its Stages header line says "Own stages"');
       bad.done();
     });
 
@@ -5892,6 +6006,7 @@ for (const [width, touch] of vimVariants) {
         const height = width === 1920 ? 1080 : 800;
         const t = await m11Tab(`stages look ${width} ${scheme}`, {width, height, scheme});
         await t.go(stagePage(T1));
+        const file = await m11File(T1);
         const bad = collect();
         bad.ok(await shown(t, q('[data-dag]')), 'the graph is drawn');
         bad.eq(await named(t), onboarding, 'a card for each stage');
@@ -5901,6 +6016,8 @@ for (const [width, touch] of vimVariants) {
         await t.reveal(saveStages);
         bad.ok(await shown(t, saveStages), '"Save stages" is shown');
         await t.shot(`m11-stage-page-${width}-${scheme}`);
+        bad.eq(posts(t, stagePage(T1)).length, 0, 'nothing is posted to save');
+        bad.eq(await m11File(T1), file, 'nothing is saved: the item file is unchanged');
         bad.done();
       });
     }
