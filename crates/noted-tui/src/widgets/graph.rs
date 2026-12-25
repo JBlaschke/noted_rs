@@ -352,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_without_edges_follows_the_list() {
+    fn stages_without_edges_are_one_layer_and_walk_along_it() {
         let wf = workflow(&[("a", &[]), ("b", &[]), ("c", &[])]);
         let step = |from, action| graph_step(&wf, from, action);
         assert_eq!(step(0, Action::Down), Some(1));
@@ -361,6 +361,27 @@ mod tests {
         assert_eq!(step(1, Action::First), Some(0));
         assert_eq!(step(1, Action::Last), Some(2));
         assert_eq!(step(1, Action::Expand), None);
+    }
+
+    #[test]
+    fn above_the_node_bound_there_is_no_layout_and_the_keys_follow_the_list() {
+        let count = noted_core::limits::GRAPH_MAX_NODES + 1;
+        let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+        let stages: Vec<(&str, &[&str])> = ids.iter().map(|id| (id.as_str(), &[][..])).collect();
+        let wf = workflow(&stages);
+        let todo = Todo::new(None, wf.instantiate());
+        assert!(noted_core::graph::layout(&todo.stages, false, 0).is_none());
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(5, Action::Up), Some(4));
+        assert_eq!(step(0, Action::Up), None);
+        assert_eq!(step(5, Action::Down), Some(6));
+        assert_eq!(step(count - 1, Action::Down), None);
+        assert_eq!(step(5, Action::First), Some(0));
+        assert_eq!(step(0, Action::First), None);
+        assert_eq!(step(5, Action::Last), Some(count - 1));
+        assert_eq!(step(count - 1, Action::Last), None);
+        assert_eq!(step(5, Action::Expand), None);
+        assert_eq!(step(5, Action::Collapse), None);
     }
 
     #[test]
