@@ -160,8 +160,12 @@ is why this is a new tool and not an integration.
 | D45 | **A browser upload is a multipart form, streamed to the blob writer and bounded (v1.3, WP-144).** `POST /items/{id}/files` takes `multipart/form-data`, the only encoding in which a plain form (no script) sends a file. The fields come before the file in the document, and the server reads them in that order: `csrf`, `hash`, `title`, then `file`; it refuses (403) when `csrf` is not first or does not match the session's token (constant-time, as `CsrfForm`) and checks the same-site header first, so no byte of a file is read for a forged request. The file part goes chunk by chunk into `Store::blob_writer` (nothing but one chunk is in memory), at most `limits::MAX_BLOB_BYTES`, under `MAX_BLOB_UPLOADS` and `BLOB_UPLOAD_TIMEOUT` as `PUT /api/v1/blobs` has them. **Dependency:** `axum`'s feature `multipart`, which brings `multer 3` (MIT, parser only; its other dependencies are already locked, §3). Rejected: a hand-written multipart parser (about 200 lines of boundary scanning over chunk edges, written for one use; the parser is the part that hostile input reaches); a raw-body `fetch` upload (works only with a script, and every action works without one); `base64` in an urlencoded form (a third more bytes, all in memory, over `MAX_FORM_BYTES`). **What a browser cannot do:** a file input cannot be refilled, so a stale (409) or refused (422, 413) upload shows the page again with the typed title, `data-unsaved` and the words "choose the file again"; the cost is one more choice of the file, and the bytes of a stale upload stay as unreferenced blob. |
 | D46 | **A parent is chosen in a tree (M11, WP-150).** The Move pop-over of the item page, the Parent field of the editor page and of the new-item page, and a page of its own, `GET /items/{id}/move`, draw one component, `parent_tree` (`pages/parent_tree.rs`): nested `<details>` lists in tree order from the index, one radio per row (name `parent`; the value is the item id, `""` is the top level), the branches on the path to the chosen row open and the others closed with the number of items below, the current parent marked with the word "now", the item itself dimmed with no radio and its subtree not listed (nothing that would make a cycle can be chosen), and never more than `limits::MAX_ITEM_ROWS` rows (the path to the current parent first; a sentence says when rows are left out and the wider view's search answers from the whole index). As built (M11, WP-150; WP-154) a row is one line in the three small places (the Move pop-over, the Parent field of the editor page and of the new-item page) and two lines at most in the wider view, cut with "…" (the whole title is its `title` attribute), with its "N below" and "now" right-aligned and never wrapping; the indent stops after six levels and a row at depth seven or more has a second line "in PARENT", so that the place stays readable by text; the markup stops nesting at 32 levels (a deeper row is a row of the deepest list, and `data-tree-parent` names the row above it, which the script follows); "Now under" and "Chosen" are one line each, cut at the front so that the end of the path stays in view (no more than the last four segments, with "…" in front when ancestors are left out; their `title` holds the same segments, each whole), and "Chosen" is hidden while it equals "Now under"; the tree's list scrolls inside the panel, so that Move stays in view. A script adds the Find field (a case-insensitive substring of the title; a row stays when it or a row below it matches), the live "Chosen" line and the scroll to the chosen row; without it the native triangles, radios and Move work and the wider view's `?q=` is the search. In the side column the Move panel is in the flow below 1280 px; from 1280 px it is `min(30rem, 40vw)` wide and lies over the main column at the side column's right edge where the browser has CSS anchor positioning, and stays in the column otherwise (the pop-over of the editor and new-item pages stays in its column at every width); no panel is wider than that, and "wider" is the page, in two columns (the tree and a sticky panel) from 900 px and in one below (D39 allows no 1100 px edge). The write is unchanged: `POST /items/{id}/move` with `action=to`, `parent`, `hash` (`ops::move_item`, placed last; ↑ and ↓ stay the reorder), except that a Move to the parent the item already has writes nothing and keeps its place (§10.2); the editor posts `parent` with its form (`ops::save_edited_item`); a 409 draws the item page again with the pop-over open, `data-unsaved` and the chosen radio ticked, a 422 keeps the choice if its row is still offered. The TUI's move prompt becomes an outline of the same tree (a `PromptKind::Choice` whose rows carry their indent; §9). Rejected: a tree fetched lazily (a route and a script for what the index answers in one page), an ARIA `role="tree"` (it needs roving focus in a script), a modal dialog (the pop-over rules), drag in the tree, a position choice in the browser (Q39). |
 | D47 | **A todo's stages are saved in one write, from a page of their own (M11, WP-150).** `ops::replace_stages(store, id, drafts, expect, actor)` replaces the whole stage list of a todo in one item write through the shared write path: `expect` is the item's hash; a stage that the draft names by `id` keeps its status, note and time and takes the draft's name and needs; a new stage is `not_started` with a fresh id; a stage that the draft leaves out goes with its status and note (`clear_removed_stage_needs` drops the needs that named it); the order is the draft's; the result passes `check_stages` and so `graph::check_change` (§4.3: an unknown need, too many needs and a cycle are refused; no status changes, so nothing is "waiting"); an empty list is `LastStage` (D6); an unchanged list writes nothing (`Ok(None)`); **no `stage` event** is written, because a `stage` event is for a status change (§4.4) and the log keeps the earlier ones by stage id; **the `state` event is written when the derived state changes**, exactly as every stage op gets it through `change()` (`ops.rs:516-529`, `state_event`: a draft that removes the last unfinished stage of an open todo writes `state open→done`, as `edit_stages` `Remove` does), and the shared write path's `labels` event is written only when the label set changes, which a stage op never does, so there is none. The page `GET /items/{id}/workflow` and `POST /items/{id}/workflow` (with `…/preview`, which draws the draft and writes nothing) is the workflow editor of D42 for one todo's stages: one form, the item's `hash`, the live graph and the direct editing of `js/dag.js` unchanged, the stage's status shown and not edited (the item page edits it, where the lock explains a refusal), no description editor (a stage has a note, edited on the item page). The form carries `was`, the stage ids that the author saw, and a stage that goes with a status other than `not_started` or with a note needs the box `drop` ticked (native `required`; the server refuses a save without it, 422): "What saving does" lists it. A stale save (409) draws the page again with the draft, the **current** status of every kept stage, the current hash beside the draft and `data-unsaved`; a stage that exists in the item and not in `was` is put back as a card marked "added elsewhere", so that saving cannot drop what the author never saw; and a kept card whose name, needs or place differ from the item now carries the line "In the item now: named X · needs A, B · place n" (the differing parts only), whoever made the difference (`was` carries ids only, so the server cannot tell the author's edit from another writer's), and the page says how many cards are marked and that saving again writes the draft over them. **Why one op:** `edit_stages` is one stage per write, each step valid alone, but a stale or refused step in the middle leaves the first k of n written, on this device and then on every other, and the draft neither saved nor unsaved; n batches are n sync changes and n live refreshes of every open page; and turning a draft into steps is a second copy of what the op knows (order, the needs of a removed stage). The TUI and the CLI keep `edit_stages`: each of their edits is one gesture and valid by itself. `todo.workflow` stays the slug the stages were copied from, shown as "Started from"; the Board and the Items filters read it and it is not rewritten. **A todo that starts with its own stages (Q42):** `NewItem::own_stages` (default `false`) makes `create_item` write a todo with **no `workflow` key** and one stage, "Done", from the constant `Workflow::simple()` (`workflow.rs:98`), not from `todo.default_workflow` (which a store can name anything: "simple" is the default only in a store that `Store::init` made, `config.rs:177`) and without reading any workflow document; `workflow: Some(_)` together with `own_stages` is refused (`Invalid`, key `workflow`). The browser's new-item page, `noted add --own-stages` and the TUI's choosers offer it; the stage page of such a todo says "These stages belong to this todo." and never "Started from". A todo made from a ready-made workflow keeps its slug as the record of where it came from, also after its stages differ (D6 holds: the todo has one stage). **Words (Q34):** "Stages" for a todo's own list, "workflow" for the ready-made lists of the Workflows tab; no tab, flag, route or file is renamed. This lifts "no op is added" for this op only (§3 "Changed (M11)"). |
-| D48 | **A repository is a reference, and the third kind of resource (M11, WP-150; Q30, Q31).** A resource is a link, a file or a repository, told apart by one function, `Resource::kind() -> ResourceKind` (`Link`, `File`, `Repository`), and no front end tests `file.is_some()` for it any more. A repository has `git`, the address that `git clone` takes, and optional `git_ref` (a branch, tag or commit), `git_path` (a folder inside the repository) and `git_web` (an `http(s)` address to open); the keys are flat in `[[resources]]` right after `file` (§4.2); `url` is empty and not written; exactly one of `url`, `file` and `git`. **`noted` never runs `git`, never contacts the address, and stores no commit, no local path and no credential in the address's user part (a token typed into the path cannot be told from a path, D49)**; a page shows the address, the parts and the clone command (`Repository::clone_command()`, one pure function, so that the browser, the TUI and the CLI print the same text: ``git clone -- 'ADDRESS' 'DIR'`` and, with a reference, `&& git -C 'DIR' checkout 'REF' --`, every value in single quotes (§5.4), and `None`, with no Copy and the diagnostic instead, when the stored address or reference fails its check, because quoting cannot make `--upload-pack=…` safe, or when a reference is stored and the address names no folder to check it out in), with Copy and Open (the stored web address, else the address itself when it is `http(s)`; no list of hosts is kept and nothing is derived from a host name, Q38). It is schema 2 content exactly as `file` is (D44): `Item::needs_schema_2` is true, the byte pre-filter of `required_schema` learns `git`, an op that writes one raises `noted.toml` in the same batch, and a v1.1 binary refuses the store at open (§4.7 "Git resources"); there is no schema 3 (Q31), and the rule that replaces it is an order of upgrade: every `noted serve` and every syncing device runs an M11 build before the first repository is added, because a build before M11 stops sync at that item (§4.7 "Git resources" (c)). Sync and merge: the item travels as any item, there is no blob, and the four keys are merged as scalars by `id` (§7.3). The ops are `ops::add_repository` and the `repository` field of `ResourcePatch` (§5.4). Not done, and why: no `ls-remote`, clone or "last commit" (it needs the `git` binary, the network and the owner's credentials on a server that is another machine than the owner's, and a stored commit is stale when written); no local clone path (it belongs to a device, not to a synced item; Q41); no clone from the TUI. |
-| D49 | **A repository address is checked when it is written, never when it is read, and its user part carries no credential (M11, WP-150; Q33).** `repository::check_address` accepts `https://`, `http://`, `ssh://` and `git://` with `[user@]host[:port]/path`, and the scp-like `[user@]host:path`; nothing else: no local path, no `file://`, no `ext::` or `fd::` helper, and not `git+ssh://` or `ssh+git://` (git reads both as `ssh://`; the refusal names the scheme that was typed and says to write `ssh://`). The host is not empty, is made of ASCII letters, digits, `-`, `.` and `_` or of an IPv6 address in square brackets, and does not start with `-`; **the brackets are accepted** in the URL forms (`ssh://[::1]/path`, `https://[::1]:8443/path`) and in the scp-like form (`[::1]:path`, `git@[::1]:path`) and hold only hexadecimal digits, `:` and `.`; **in the scp-like form a host of one character is refused** ("a one-letter host is read as a drive; use ssh://"), because git on Windows reads `C:path` as a path on a drive. The string has no whitespace or control character and none of `\ < > " ` { } | ^ # ?` (for `#` and `?` the sentence says to put the branch in the Branch field), does not start with `-` (an address must never become an option of `git clone`), and is at most `limits::MAX_GIT_ADDRESS_BYTES` bytes. An `http`, `https` or `git` address with a `user@` or `user:password@` part is refused ("an address with a user name, a password or a token is not stored"); a user name alone is allowed for `ssh://` and scp-like addresses (`git@host:path` is the common form) and a `:` in it is refused. **The check sees only the user part, so "no credential" means that and no more:** a token that is typed into the path (`https://host/<token>/repo.git`) is a string like any other and is not detected, by this check or by any other; each of the three Add forms (the browser's pop-over, the TUI's prompt, `noted repo --help`) says "do not put a password or a token in the address" beside the field (§10.2, §9, §6). Refused, not cleaned, because a cleaned address is not what the owner typed and could name another repository; and because a stored token would be copied to every device and the server by sync and shown in every page. `git_ref`, `git_path` and `git_web` have their own checks (§4.2); `git` is stored byte for byte as typed, with no percent-encoding, while `git_web` is stored as `item::address_as_pasted` makes it and must pass `item::is_http_url` (WP-151's function and the check of a link's address). Reading is tolerant (D21): the check is **not** in `Item::validate` (whose every problem refuses every write); it lives in `repository.rs`, the ops call it on what they write, and a stored address, reference, folder or web address that fails it is a diagnostic of the second class that `noted doctor` lists and the pages show as text, and never a reason to refuse a write or a transfer (§4.2 rule 4). |
+| D48 | **A repository is a git address that `noted` clones on request, and the third kind of resource (M12, WP-170; Q30, Q31; replaces the M11 reference-only D48).** A resource is a link, a file or a repository, told apart by one function, `Resource::kind() -> ResourceKind` (`Link`, `File`, `Repository`). A repository has three keys, flat in `[[resources]]` right after `file` (§4.2): `git`, the address as typed (without `#BRANCH`), `git_ref`, an optional branch or tag, and `git_pin`, the optional commit the reference is pinned to; `url` is empty and not written; exactly one of `url`, `file` and `git`. The owner's word is "clone it, and keep the reference": the reference (`git`, `git_ref`) and the pin (`git_pin`) are **stored and synced**; **the clone is not**. It is a directory of **this device**, `STORE/.noted/repos/ITEMID-RID/` (D51), made on an explicit command or key and never read, copied or mentioned by sync. `git_pin` is written by `ops::pin_repository` only, from the commit that a clone or an update found, with the item's hash the caller saw; **`noted` never moves it on its own**: `noted repo update` fetches the reference's tip and pins it (D51), an edit of the address or the branch drops it. The three keys are merged as one value (§7.3). **`noted serve` never runs `git`**: the crate that starts it, `noted-git`, is not a dependency of `noted-server` or `noted-sync` (D52). The browser shows the reference, the pin and a copy-able clone command, and adds, edits and deletes the reference through `noted_core::ops`; it cannot know whether a clone exists on any device (§10.2). Rejected: a reference that `noted` never follows (the M11 plan: the owner asked for the clone, Q30); a clone inside the synced data (it would be uploaded as blobs or would make `git` run in sync); `git_path` and `git_web` (a clone is of the whole repository, and a web address is one more key to keep right: Q48). |
+| D49 | **A repository address is checked when it is written, never when it is read; it is untrusted when it is used (M12, WP-170; Q33).** Four forms, each ASCII only (§4.2 rule 2 has the grammar): `https://` and `http://` with no user part (a credential in the address would be synced and is refused with a plain sentence; **`http://` is accepted with a notice** at every front end that writes one, `repository::HTTP_NOTICE`, because over plain HTTP a credential helper sends its password in the clear and a first clone pins what a man in the middle served, which sync then spreads: Q50), `ssh://` and scp-like `git@host:group/repo.git` with an optional user name that has no colon, and the GitHub shorthand `OWNER/REPO`, which `noted` expands to `https://github.com/OWNER/REPO.git` itself (`gh` is never run: Q43). Each with an optional `#BRANCH` that is **input syntax only**: `RepoInput::parse` splits at the first `#` and the stored value has no `#`. Refused: `git://`, `file://` and any path, `ext::` and every `scheme::`, a value that starts with `-`, a host that starts with `-` or `.`, whitespace, control characters, a quote, more than `limits::MAX_GIT_ADDRESS_BYTES`. The pure functions `repository::check_address`, `check_ref` and `check_pin` are called by the ops on what they write (D21); a stored value that fails its check is read, shown as text and written back unchanged, is a diagnostic of the second class, offers no clone command, and is never given to `git`. **A value is checked again when it is used:** `noted-git` refuses to run on a stored address, reference or pin that fails its check, puts `--` before every positional and never builds an option from a value (D52). A token typed into the path of an `https://` address is a path like any other and is not detected; every Add form says "no password or token in the address". |
+| D50 | **Schema 3 is raised in place by the first repository (M12, WP-170; Q31).** The keys of D48 are schema 3 content: `Item::needs_schema_3`, the classifier of `store::required_schema` returns a **level** (1, 2 or 3) and `ops::schema::raise` writes `noted.toml` with the highest level that any document of the batch needs, in the same batch as the item; `config::SCHEMA` is 3, `MIN_SCHEMA` stays 1. **Migration is one number**: opening, reading, syncing and `noted doctor` raise nothing, a store that never holds a repository stays at 1 or 2, and when the first repository is written `noted.toml` goes to `schema = 3` and every other byte stays, so a present store loses nothing. Every build before M12 refuses a schema 3 store with its plain message, opens nothing and changes nothing; there is no machinery for it to keep syncing, and **no downgrade command**. The sync engine says which level a store needs (`SyncError::Inconsistent` names it) and refuses an M12 client at 3 against a server that supports less. The order of upgrade is a rule for people (§4.7): run an M12 build on every `noted serve` and every syncing device before the first repository is added. Rejected: the keys as schema 2 content with an order of upgrade (the M11 plan): an older build **opens** the store, meets one unreadable item, and sync stops at that item in every round (a 422 from the server ends the whole round) until the repository is removed, with three builds in three half states; a second schema constant with its own mechanism; a downgrade command. |
+| D51 | **A clone lives in `STORE/.noted/repos/`, is made on request and is never changed except by git's own move to a pin (M12, WP-170).** The directory is `ITEMID-RID` (the item's ULID, `-`, the resource's six-character id), made in `.new-ITEMID-RID` and renamed into place, under an advisory lock per clone; the name never comes from an address or a title. `noted repo clone ITEM [RID]` makes it (a full clone, default branch or `git_ref`) and, when the resource has no pin, pins the commit it cloned; with a pin it checks that commit out detached. `noted repo update` is the one command that moves the pin: it fetches the reference's tip into a private ref `refs/noted/tip`, pins that commit (one `pin_repository` with the hash the caller saw) and moves the clone's HEAD to it **only when that loses nothing** (no tracked changes, no rebase, merge, cherry-pick, revert or bisect in progress (read from `.git` without a git call; `repositories.md` §7.3a), HEAD on a branch or on a commit that a ref holds; git itself refuses to overwrite an ignored or an untracked file: `--no-overwrite-ignore`); otherwise it pins and says the clone was not moved. **The store's watcher does not watch `.noted/`** (the root without recursion, and `items/`, `workflows/` and `blobs/` with it), so a clone costs no inotify watch (§3 "Changed (M12)", WP-174a; Q51). A clone whose `origin` is not the address is refused with both ways out. `noted` never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc`, `config` (a write; C6 reads one key), `remote` or `submodule`, never edits a file in a clone and never removes a clone: **deleting the resource keeps the clone** (Q23 for files; Q47), and `noted doctor` lists directories that no resource names. `noted repo path` prints the path; the TUI copies it. Rejected: a clone in a user data directory (Q44); one `--depth 1` clone (it cannot hold an older pin); `git pull`; `stash` or `reset --hard` to make an update succeed. |
+| D52 | **`git` is started only by `noted-git`, only on an explicit command or key, and as a hardened child (M12, WP-170).** The code is the crate `noted-git`, a dependency of `noted` and `noted-tui` only (a test reads the manifests); R1: no `git` from sync, open, `doctor`, the TUI's start or refresh, a page draw or `noted serve`. The child gets an argument vector (no shell), **`--` before every positional**, every option value as `--option=VALUE`, no value of ours that starts with `-`, a cleared and rebuilt environment with `GIT_ALLOW_PROTOCOL=http:https:ssh` (git refuses `ext`, `file`, `git` and unknown helpers also after an `insteadOf`), `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, `--template=` on clone, no submodule recursion, `transfer.fsckObjects=true`, `GIT_SSH_COMMAND` with `BatchMode=yes`, no prompt (`GIT_TERMINAL_PROMPT=0`, empty `GIT_ASKPASS` and `SSH_ASKPASS`) in batch mode, stdin `/dev/null`, its own process group that is stopped with `TERM`, `CONT` and `KILL` after the call's timeout or a cancel, explicit `--git-dir` and `--work-tree`, and every line of git's output cleaned of control characters before `noted` shows it (§5.8 has the calls, the environment and each threat). The CLI may run git **interactively** (git writes to the terminal and may ask for a password) when stdin and stderr are terminals; the TUI never does and tells the user the CLI command to copy. Rejected: a git library (a second implementation of every transport, and a new dependency); `gh repo clone` (a second program, per-device protocol, untested here: Q43); running git inside `noted-server` (a stored address could then make the server contact it). **The user's own git configuration still applies** (`HOME`, `XDG_CONFIG_HOME`: proxies, credential helpers, `insteadOf`): a `filter.NAME.smudge` that the user defined runs on content whose `.gitattributes` names `NAME`, as in their own `git clone`; `noted` does not read `.gitattributes` (Q49), and `GIT_LFS_SKIP_SMUDGE=1` keeps git-lfs from downloading (shown on C1 with git-lfs 3.8.1; C4 with git-lfs not tried). **Windows is not a target of M12**: macOS and Linux only. |
+| D53 | **One path to the store, a runner that tests can fake, and the pin as one versioned write (M12, WP-170).** `noted-core` holds only pure code (`repository.rs`: checks, `RepoInput`, `Repository`, the quoted clone commands) and three ops: `add_repository`, `edit_repository` and `pin_repository`. `noted-git` holds `GitRunner` (a trait), `RealGit`, `FakeGit` (a queue of answers and a log of calls, a plain item so the CLI's and the TUI's tests use it) and the actions `inspect`, `clone_repository` and `update_repository`. An action receives its `Target` from the front end with the item's `hash` as the front end showed it, reads no item, runs git outside every lock of the store, and calls `ops::pin_repository` at most once with `Expect::Hash`; a stale hash is a plain refusal and the clone stays. The pin is the only write of `noted-git` to the store. The CLI (`noted repo add | edit | clone | update | status | path`), the TUI (keys in the Resources panel, a worker of its own for git) and the browser (reference, pin, copy-able commands; no route that writes a pin) change the store only through these ops. Tests need no network: fake-runner tests assert the argument vectors; real-`git` tests run against a local bare repository with `insteadOf` and a runner that allows `file` for that value only (`RealGit::for_tests`); a fake `git` script on `PATH` shows the CLI. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -192,6 +196,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
+    src/repository.rs         M12 (D49, D53): RepoInput, Repository, check_address/ref/pin, the
+                              quoted clone commands; pure, starts no process
     src/label.rs              v1.2: label definitions, Color and contrast (D27)
     src/graph.rs              v1.2: waiting, cycles, tracker links and layout (D29, D33, D38)
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
@@ -204,6 +210,11 @@ crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-e
                               lang.rs (the language list, fence resolution), scope.rs (scopes to
                               kinds), line.rs (LineState), doc.rs (DocState: Markdown with
                               fences), budget.rs (Budget)
+crates/noted-git/             M12 (D52, D53): the only code that starts `git`. lib.rs (GitRunner,
+                              GitCall, Mode, GitError), env.rs (the environment, HARDEN), text.rs
+                              (clean_line), real.rs (RealGit, supervision), fake.rs (FakeGit),
+                              inspect.rs, clone.rs, update.rs (the actions, §5.8); depends on
+                              `noted-core`, `rustix` and `thiserror` only
 crates/noted-sync/            remote.rs (Remote trait, HttpRemote), state.rs, engine.rs,
                               conflicts.rs, clone.rs
 crates/noted-archive/         fetch.rs, guard.rs (address rules), inline.rs, lib.rs (archive_url)
@@ -211,7 +222,8 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
                               assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs,
-                              v1.3: pages/{item_edit,items,dag}.rs, pages/files.rs (D45, WP-147)
+                              v1.3: pages/{item_edit,items,dag}.rs, pages/files.rs (D45, WP-147),
+                              M12: pages/repositories.rs (D53, WP-178)
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               manifest.webmanifest, icon.svg,
                               v1.2: css/{stages,labels,editor,syntax}.css, editor-glue.js, editor.js,
@@ -223,10 +235,11 @@ crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, t
                               v1.3: views/items.rs (replaces tree, todos and search, D40),
                               widgets/{archive,markdown,progress,prompt}.rs,
                               v1.2: views/{board,workflows}.rs, widgets/{panel,command,editor,graph}.rs,
-                              editor/{mod,buffer,motion,vim,history,highlight}.rs (D34)
+                              editor/{mod,buffer,motion,vim,history,highlight}.rs (D34),
+                              M12: gitjob.rs (the git worker, D53)
 crates/noted/                 the binary: main.rs, cli.rs (clap),
                               cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs,
-                              v1.2: cmd/{label,board}.rs
+                              v1.2: cmd/{label,board}.rs, M12: cmd/repo.rs
 tests/fixtures/               committed sample stores and their README (§11); v1.2: store-v12/
 tools/web-editor/             v1.2 (D35): the sources of editor.js, not built by cargo (below)
 THIRD_PARTY_NOTICES           v1.2: generated licences of the vendored bundle and of two-face's data
@@ -299,7 +312,10 @@ workflow, `.github/workflows/web-editor.yml`, run only when `tools/web-editor/**
 `package.json` (`engines`) and runs `refresh.sh --check`.
 
 Dependency direction: `noted-core` ← `noted-sync`, `noted-archive` ← `noted-server`, `noted-tui` ←
-`noted`. Nothing depends on a crate to its right. **Changed (v1.2):** `noted-highlight` depends
+`noted`. Nothing depends on a crate to its right. **Changed (M12, D52):** `noted-git` depends on
+`noted-core` and is a dependency of `noted-tui` and `noted` only; **`noted-server`, `noted-sync`
+and `noted-archive` do not list it**, so that neither a page nor a sync round can start `git`
+(`noted-git/tests/boundary.rs` reads the manifests). **Changed (v1.2):** `noted-highlight` depends
 on nothing of ours (it takes `&str` and returns token kinds); `noted-server` and `noted-tui`
 depend on it. One exception, for tests only: `noted-sync`
 has `noted-server` as a dev-dependency, because its tests sync against a real server (§11). Such
@@ -378,40 +394,64 @@ every action works without a script, the CSP, every bound from `limits`, scripts
 `multer`).
 **Changed (M11): what M11 unfreezes and lifts, and only this.** The owner's second round
 (`docs/work/ui-feedback-2.md`, 2026-12-24; the design is `docs/work/ui-rework-2.md`) asks for a
-tree to choose a parent in (D46), a todo's own stages edited as a graph (D47) and git
-repositories as resources (D48, D49). **Unfrozen**, for the packages of PLAN.md M11 and only
-as listed: (1) the routes `GET /items/{id}/move`, `GET /items/{id}/workflow`,
-`POST /items/{id}/workflow`, `POST /items/{id}/workflow/preview` and
-`POST /items/{id}/repositories`; the field `then` (value `stages`) of `POST /items`; the fields
-`was` and `drop` of the stage page; the fields `git`, `git_ref`, `git_path` and `git_web` of
-`POST /items/{id}/repositories` and `POST /items/{id}/resources/{rid}` (§5.6); (2) the modules
-`pages/{parent_tree,stage_edit,repositories}.rs`, `css/parents.css`, `js/parents.js` with their
-lines in `ASSETS` and in the two `concat!` of `assets.rs`, and `noted-core/src/repository.rs`;
-(3) the `data-` hooks of §10.3 "Hooks of M11" (new: `data-tree`, `data-tree-item`,
-`data-tree-search`, `data-tree-count`, `data-tree-chosen`, `data-effects`, `data-origin`,
-`data-repo`, `data-clone`, `data-copy`; gone: the value `parent` of `data-pick`); (4) the TUI's
-`OpRequest::AddRepository`, the repository fields of `OpRequest::EditResource` and the keys of
-§9 "Resources" and "Stages", and the one entry "None, my own stages" of the two workflow choosers of the TUI (Q42); (5) the CLI's `noted repo`, `noted todo stage` and the flag `--own-stages` of `noted add`; the value `-` of the field `workflow` of `POST /items` (Q42); (6) who owns
-which shared file at which time (PLAN.md M11). **Lifted, item by item** (the pattern of D43 to
-D45; the rules "no op is added", "formats are untouched" and "§4.7 is not edited" of M10 do not
-hold for exactly these, and a package that needs more stops and reports it): (a)
-`ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of `create_item` that read it (§5.4, Q42; WP-153); (b) WP-157a: `Resource::{git, git_ref, git_path, git_web, kind}`, `ResourceKind`,
-`Item::needs_schema_2` and the byte classifier of `store::required_schema`, `same_resource` and
-`merge_resource`, and the file `repository.rs` as an empty stub with its `pub mod` line; WP-157b:
-the module `repository.rs` (`Repository`, `Resource::repository`, `check_address`, `check_ref`,
-`check_folder`, `check_web`, `clone_command`, `directory`, `open_url`), `ops::add_repository`,
-`NewRepository`, `RepositoryEdit`, the field `ResourcePatch::repository` and the three constants
-`limits::{MAX_GIT_ADDRESS_BYTES, MAX_GIT_REF_BYTES, MAX_GIT_PATH_BYTES}` (§5.1); (c) the keys `git`, `git_ref`, `git_path` and `git_web` of
-`[[resources]]` (§4.2); (d) one bullet of §4.7, "Git resources (M11, D48)", which WP-150
-wrote and no package edits again (a package that finds it wrong reports it); (e) the TUI keys
-and the CLI commands of (4) and (5). **Not lifted:** no dependency is added, no fixture changes
-(a test makes a repository with `ops::add_repository` on a copy of `store-v12` or
-`store-basic`), no Node runs in a Cargo build, the CodeMirror bundle is not rebuilt,
+tree to choose a parent in (D46) and a todo's own stages edited as a graph (D47); it also
+planned git repositories as resources (D48, D49), which **M12 replaces** (see "Changed (M12)"
+below; nothing of the M11 repository plan was built). **Unfrozen**, for the packages of PLAN.md
+M11 and only as listed: (1) the routes `GET /items/{id}/move`, `GET /items/{id}/workflow`,
+`POST /items/{id}/workflow` and `POST /items/{id}/workflow/preview`; the field `then` (value
+`stages`) of `POST /items`; the fields `was` and `drop` of the stage page (§5.6); (2) the modules
+`pages/{parent_tree,stage_edit}.rs`, `css/parents.css`, `js/parents.js` with their lines in
+`ASSETS` and in the two `concat!` of `assets.rs`; (3) the `data-` hooks of §10.3 "Hooks of M11"
+(new: `data-tree`, `data-tree-item`, `data-tree-search`, `data-tree-count`, `data-tree-chosen`,
+`data-effects`, `data-origin`; gone: the value `parent` of `data-pick`); (4) the keys of §9
+"Stages", and the one entry "None, my own stages" of the two workflow choosers of the TUI (Q42);
+(5) the CLI's `noted todo stage` and the flag `--own-stages` of `noted add`; the value `-` of the
+field `workflow` of `POST /items` (Q42); (6) who owns which shared file at which time (PLAN.md
+M11). **Lifted, item by item** (the pattern of D43 to D45; the rules "no op is added" and
+"formats are untouched" of M10 do not hold for exactly this, and a package that needs more stops
+and reports it): `ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines
+of `create_item` that read it (§5.4, Q42; WP-153). **Not lifted:** no dependency is added, no
+fixture changes, no Node runs in a Cargo build, the CodeMirror bundle is not rebuilt,
 `js/core.js` and `window.noted` are not touched, "Vim and input" of §10.3 is not edited, and no
 other declaration, route, hook, `Cargo.toml` or `Cargo.lock` changes. WP-151 (big and raw links)
 is dispatched before this design is merged and writes its own sentences, and WP-152 (the stage
 graph in the TUI's preview) is merged (`8b0cf49`) and wrote the sentence of §9 "Items"; M11
 relies only on what PLAN.md M11 says it needs of them.
+**Changed (M12): what M12 unfreezes and lifts, and only this.** The owner answered Q30 and Q31
+(`docs/work/ui-feedback-2.md`): a repository is a git address that `noted` **clones on request on
+this device**, keeping the reference and the commit it cloned, and a new schema is fine when a
+present store is raised in place. The design is `docs/work/repositories.md`; the contract is D48
+to D53 and the parts of §4, §5, §6, §9, §10, §11 and §12 marked "M12" or "**Changed (M12)**".
+**Unfrozen**, for the packages of PLAN.md M12 and only as listed: (1) the crate **`noted-git`**
+(a new member of the workspace, `crates/noted-git/`; the only code that starts `git`), with one
+dependency line each in `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` and its
+package line in `Cargo.lock`; **no external crate is added** (`rustix` and `thiserror` are in
+`[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and
+the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
+`Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
+three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
+the schema levels of `store::required_schema`; (4) the routes `POST /items/{id}/repositories` and
+`POST /items/{id}/repositories/{rid}`, the module `pages/repositories.rs`, the hooks `data-repo`,
+`data-clone`, `data-copy` and `data-pin` (§10.3 "Hooks of M12") and the lines of `css/item.css`
+and `js/ui.js` that the browser package owns; (5) the TUI's `OpRequest::{AddRepository,
+EditRepository}`, `Effect::{Git, CancelGit}`, `Msg::{GitProgress, GitDone}`, the module
+`gitjob.rs` and the keys of §9 "Resources (M12)"; (6) the CLI's `noted repo`; (7) who owns which
+shared file at which time (PLAN.md M12). **Lifted, item by item:** (a) the keys `git`, `git_ref`
+and `git_pin` of `[[resources]]` (§4.2, a stored format); (b) the classifier of
+`store::required_schema`, `ops::schema`, `config.rs`'s `SCHEMA` and the engine sites of
+`noted-sync` that name "schema 2" (D50, §4.7); (c) **§4.7**, which M11 closed: WP-170 replaces its
+bullet "Git resources (M11, D48)" by "Schema 3 and repositories (M12, D50)", and no package edits
+it again; (d) the new crate and its package line in `Cargo.lock` (no external crate); (e) the TUI
+keys and the CLI commands of (5) and (6); (f) **`noted-core/src/store/watch.rs`**, closed since M9:
+the paths that the store's watcher watches, and only those (WP-174a; D51, Q51): the store root
+without recursion, and `items/`, `workflows/` and `blobs/` with it, each when it is a directory,
+and nothing under `.noted/`; no public item, `Store::subscribe` and the rule for which events start
+a scan are unchanged. **Not lifted:** no external dependency, no fixture (a
+test makes a repository with `ops::add_repository` on a copy of `store-v12` or `store-basic`),
+no Node in a Cargo build, the CodeMirror bundle is not rebuilt, `js/core.js` and `window.noted`
+are not touched, "Vim and input" of §10.3 is not edited, and no other declaration, route, hook,
+`Cargo.toml` or `Cargo.lock` line changes. **`noted-server` and `noted-sync` do not depend on
+`noted-git`**, so that `noted serve` and sync cannot run `git` (D52; a test reads the manifests).
 **Compatibility adapters (v1.2).** A `todo!()` body is safe only where no v1.1 path reaches it.
 Where a rename or a changed signature of §5 puts a new item on a v1.1 path, the skeleton gives
 it a working body that does what v1.1 did, so every v1.1 test passes; the package that
@@ -455,7 +495,7 @@ package to `Cargo.lock` besides itself. **Changed (v1.2, WP-116b):** `ratatui-te
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
-| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
+| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux; **M12:** `process` for the process group of a `git` child in `noted-git`, and `fs` for the lock and the free-space check of a clone) |
 | Unix signals | `signal-hook 0.3` (already used by crossterm; safely flag process-directed SIGINT so the TUI can restore the terminal outside the handler) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
@@ -492,17 +532,32 @@ package to `Cargo.lock` besides itself. **Changed (v1.2, WP-116b):** `ratatui-te
   above, its licences are in `THIRD_PARTY_NOTICES`, and the README says how to refresh it.
   Compression of the editor assets is done once by `refresh.sh`, so the server needs no
   compression crate.
+* **Changed (M12, D52):** no external crate is added. `noted-git` is a new package of `Cargo.lock`
+  (one line, no download) and a dependency of `noted` and `noted-tui`; its dependencies
+  (`noted-core`, `rustix`, `thiserror`) are already in the workspace. **`git` itself is not a
+  dependency of the build**: it is the program on the user's `PATH` that `noted repo clone` and
+  `noted repo update` start, git 2.30 or newer (the README says so; no test of the default gates
+  needs the network, and the tests that start a real `git` need only a local one: §11). A device
+  without `git` gets the sentence `git was not found on PATH` from those two commands and loses
+  nothing else.
 * A new dependency needs a line in this table.
 
 ---------------------------------------------------------------------------------------------------
 
-## 4. Store format (schema 2)
+## 4. Store format (schema 3)
 
 **Changed (v1.2):** this section describes schema 2 (D37). What schema 2 adds is marked v1.2: a
 stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow stage ids and
 `needs` (§4.4), the `[board]` and `[labels.NAME]` tables of `noted.toml` (§4.5) and the
 `labels` event (§4.6). §4.7 says which of them need `schema = 2` (rank, labels on items and
 `labels` events do not) and how the two schemas meet. The layout of §4.1 does not change.
+**Changed (M12):** this section describes schema 3 (D50), which adds exactly one thing: a
+resource that is a **repository** (§4.2, the keys `git`, `git_ref` and `git_pin`). A store is
+schema 3 exactly when such a resource was written into it; every other schema 2 rule stands, and
+a store without one stays at its schema. §4.7 has the levels, the upgrade and what an older
+build does. The directory `.noted/repos/` of §4.1 is device state and is not part of the format.
+The word *clone* in this document means a **git clone of a repository resource** (§5.8) except in
+§7 and in "Keep `.noted/` with an interrupted clone" (the first sync of a new device).
 
 ### 4.1 Layout
 
@@ -534,6 +589,11 @@ stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow 
         conflicts/unacknowledged/   exact recovery copies for ambiguous writes (§7.2)
         conflicts/deleted-files/    original files retained after pulled deletions (§7.2)
         conflicts/deleted-events/   event histories retained for a potential restoration (§7.2)
+        repos/<ULID>-<rid>/         M12 (D51): a git clone of a repository resource, this device
+                                    only, made by `noted repo clone`, never synced, never read by
+                                    anything but `noted-git` (§5.8)
+        repos/.new-<ULID>-<rid>/    a clone being made; removed on failure, a cancel or a timeout
+        repos/.lock-<ULID>-<rid>    advisory lock of one clone
 ```
 
 **Changed:** SYNC-1, SYNC-2. Keep `.noted/` with an interrupted clone: staged files, retained
@@ -752,7 +812,7 @@ Three classes of trouble, and who handles each (v1.2):
 | Class | What | Handled by |
 |---|---|---|
 | Unreadable or invalid | bytes that do not parse for their kind, over `MAX_DOC_BYTES`, an id that does not match the path, a problem of `Item::validate`, a workflow or config that its strict parser refuses | refused everywhere a doc is written or received: ops, `Store::write`, `apply_batch`, `install_pull`, the server's PUT, the client's push (as in v1.1); read tolerantly where §4.2 says so |
-| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels, a stored repository part that fails its check (address, reference, folder or web address: §4.2 rule 4) | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
+| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels, a stored repository part that fails its check (address, reference or pin: §4.2 "Repository resources", rule 3) | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
 | Forbidden transition | an op that would start a waiting stage, add an unknown or self need, grow a stage's needs past 32 or close a cycle | refused by the op that makes the change, by comparing the todo's stages before and after (§4.3 "The lock"); never checked on stored data |
 | Schema order | a doc that needs schema 2 under a schema 1 `noted.toml`; a `noted.toml` that lowers the schema | refused where a doc is installed (§4.7); a file already on disk (a hand edit) is read as it is, listed by doctor and fixed by `doctor --fix`; sync does not push it until then |
 
@@ -770,7 +830,7 @@ Three classes of trouble, and who handles each (v1.2):
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
 | `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, written sorted and without duplicates; ops keep it to at most `MAX_STAGE_NEEDS` (32) known ids; see §4.3. |
-| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); **M11:** a repository has `git` instead (the address that `git clone` takes, stored as typed, not percent-encoded) with the optional `git_ref`, `git_path` and `git_web` (below); exactly one of `url`, `file` and `git`. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. **M11 (WP-151):** the *validator* (and the reader) stay as strict as above; what changed is what `add_resource` and `edit_resource` write: an address as the address bar shows it is stored in the percent-encoded form that the validator accepts (§5.4 "An address as it is pasted"). **M11 (WP-157a):** a repository's `git` is not a web address and goes through none of that; `git_web` is one and goes through it like a link's `url`. |
+| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); **M12:** a repository has `git` instead (the address of a git repository, stored as typed, not percent-encoded) with the optional `git_ref` and `git_pin` (below); exactly one of `url`, `file` and `git`. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. **M11 (WP-151):** the *validator* (and the reader) stay as strict as above; what changed is what `add_resource` and `edit_resource` write: an address as the address bar shows it is stored in the percent-encoded form that the validator accepts (§5.4 "An address as it is pasted"). A repository's `git` is not a web address and goes through none of that. |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
 **File resources (v1.3, D44).** A resource is a link or a file. A file is a blob (§4.6) that
@@ -833,9 +893,10 @@ Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 5. **Unknown keys.** As for links, an unknown key of a file resource survives in `extra`, in
    both versions.
 
-**Repository resources (M11, D48, D49).** A repository is a reference to a git repository: an
-address and the parts that say where in it. `noted` never runs `git` and never contacts the
-address. The table has `git` where a link has `url`:
+**Repository resources (M12, D48 to D50).** **Changed (M12):** a repository is a git address
+that `noted` clones **on request, on one device**, with the branch it follows and the commit it
+is pinned to. The three keys are stored and synced; **the clone is not** (§4.1 `repos/`, §5.8).
+The table has `git` where a link has `url`:
 
 ~~~markdown
 +++
@@ -850,8 +911,7 @@ updated = "2026-12-14T09:40:00Z"
 id = "r4m7qa"
 git = "git@example.org:team/noted_rs.git"
 git_ref = "main"
-git_path = "docs"
-git_web = "https://example.org/team/noted_rs"
+git_pin = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4"
 title = "noted source"
 note = "the design is in docs/"
 +++
@@ -860,62 +920,78 @@ The code behind the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
 
 (This block is the fourth example that a test of `noted-core` compares with `Item::to_bytes`,
-WP-157a; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
-where a link has `url`:", which must stay unique.) The rules:
+WP-172b; it has no `…` to replace. The test finds it by the line before it, "The table has `git`
+where a link has `url`:", which must stay unique. The `git_pin` is the 40 digits of a SHA-1
+commit; it is an invented value.) The rules:
 
 1. **One of three.** A resource has exactly one of `url`, `file` and `git`. The reader fails
    (`FormatError::Field`) when it has none; more than one is a problem of `Item::validate`
    (key `resources[n].git`, "a resource is a link, a file or a repository"). `Resource::kind()`
    decides, in this order: `file` present is a file, else `git` present is a repository, else a
-   link. A `git` that is not a string is unreadable, like a `url` that is not (the first class).
-2. **The parts.** `git` is the address of D49. `git_ref` is a branch, a tag or a commit: not
-   empty, at most `limits::MAX_GIT_REF_BYTES` bytes, no whitespace or control character, none of
-   `~ ^ : ? * [ \`, not `..` and not `@{`, it does not start with `-` or `/` and does not end
-   with `/`, `.` or `.lock`. `git_path` is a folder inside the repository: relative (no leading
-   `/`), `/`-separated, no `..` part, no control character, at most `MAX_GIT_PATH_BYTES`
-   bytes; one trailing `/` is dropped on write. `git_web` is an address to open: **it is stored
-   as `item::address_as_pasted` makes it** (an address as the address bar shows it becomes the
-   percent-encoded form, WP-151, §5.4 "An address as it is pasted") **and must then pass
-   `item::is_http_url`**, the two steps that a link's `url` goes through; `repository::check_web`
-   does both. **`git` is not put through `address_as_pasted`: it is stored byte for byte as
-   typed** (the ends trimmed), because it is what `git clone` takes and an encoded address is
-   another address. The three parts without `git` are a problem of `Item::validate`; a
-   repository has no `archive` and no `archived_at` (a problem of `Item::validate` too: there is
-   no page to copy, and `ops::set_archive` refuses it). Credentials are refused in the address
-   (D49) and no key holds one.
-3. **Order and the empty `url`.** The writer writes `git`, `git_ref`, `git_path` and `git_web`
-   right after `file` and before `title`; `url` only for a link, or for a resource that has both
-   keys so that nothing is dropped silently (the rule of `file`).
-4. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
-   `Item::validate` reports exactly three problems of a repository, all of the first class
+   link. A `git`, `git_ref` or `git_pin` that is not a string is unreadable, like a `url` that is
+   not (the first class) **when the resource has `git`**; `git_ref` and `git_pin` of a resource
+   with no `git` are unknown keys, of any type, and stay in `extra` (R170-9, rule 3 below).
+2. **The keys.** `git` is the address as typed (the ends trimmed), **without** `#BRANCH`: it is
+   what `git clone` takes, so it is **not** put through `item::address_as_pasted` (an encoded
+   address is another address). `git_ref` is the branch or tag that the reference follows;
+   absent means the repository's default branch. `git_pin` is the commit that the reference is
+   pinned to, 40 (SHA-1) or 64 (SHA-256) **lower-case hexadecimal** digits; absent means not
+   pinned yet. `#BRANCH` is input syntax of the commands and forms (`RepoInput::parse` splits at
+   the first `#`); it is never stored. `repository::check_address` accepts exactly four forms,
+   each ASCII only, at most `limits::MAX_GIT_ADDRESS_BYTES` bytes: (a) `https://` or `http://`
+   with a host (`[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?`, optional port) and a path of the
+   characters `A-Z a-z 0-9 . _ ~ / % + @ -`, **no user part** (a credential in a synced address
+   would be shared, so `@` in the authority is refused), no `..` segment; (b) `ssh://` with an
+   optional user (`[A-Za-z0-9][A-Za-z0-9._-]*`, so no password), host, optional port and the same
+   path; (c) scp-like `[USER@]HOST:PATH`, the path of the same characters, **not starting with
+   `-`** and without `..`; (d) the GitHub shorthand `OWNER/REPO`, which `noted` expands to
+   `https://github.com/OWNER/REPO.git` itself (`gh` is never run: Q43). A host never starts with
+   `-` or a dot. Refused, each with a sentence that says what to type instead: `git://`,
+   `file://` and any path, `ext::` and every `scheme::`, a value that starts with `-`,
+   whitespace, a control character or a quote, `HOST/OWNER/REPO`, an IPv6 literal. `check_ref`
+   accepts 1 to `MAX_GIT_REF_BYTES` bytes of `[A-Za-z0-9._/+-]`, not starting with `-`, `.`,
+   `/` or `refs/`, not ending with `/`, `.` or `.lock`, without `..`, `//`, `/.` or `.lock/`, not
+   `@`, not `HEAD` and not a name of exactly 40 or 64 hexadecimal digits, which is a commit and a
+   pin, not a reference (stricter than git on purpose; what it accepts git accepts). `check_pin`
+   accepts the hexadecimal digits above. The checks are pure functions of `noted-core`
+   (`repository.rs`, §5.2).
+3. **Reading is tolerant, writing is strict (D21): which problem is of which class.**
+   `Item::validate` reports exactly two problems of a repository, both of the first class
    (§4.2 "Three classes"), and so refuses every write, receive and push of the item as it does
-   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); `git_ref`,
-   `git_path` or `git_web` with no `git`; and `archive` or `archived_at` on a repository
-   (rule 2). **`Item::validate` does not check the address, the reference, the folder or the
-   web address.** `check_address`, `check_ref`, `check_folder` and `check_web` live in
-   `repository.rs` (§5.2): the ops call them on the parts they write (`add_repository`,
-   `edit_resource`; §5.4), and a stored part that fails one is a diagnostic of the second class
-   (the class "Diagnostic" of §4.2). `noted doctor` lists it with its key (`resources[n].git`,
-   `.git_ref`, `.git_path`, `.git_web`) and the sentence of the check; a page, the TUI and the
-   CLI show the part as text with "this address fails its check" and offer neither Copy nor Open
-   (`clone_command()` is `None` and `open_url()` skips what fails, §5.4); nothing refuses a
-   write, a transfer or a merge result for it. An item whose stored `git` fails its check is
-   read, shown with that diagnostic, can have its title or note edited, and is written back with
-   the address byte for byte; the part is repaired by editing that part. A whole-file edit is not
-   checked for these parts either. **A link is different on purpose:** a stored `url` that is
-   not an absolute `http(s)` URL is a problem of `Item::validate` (first class), so it refuses
-   every write of its item today and still does; M11 does not change that, and no repository
-   problem follows it.
-5. **Schema.** A repository is schema 2 content (D37, D48): `Item::needs_schema_2` is true for it
-   and the pre-filter of the byte classifier of `store::required_schema` looks for the text
-   `git` **anywhere in the front matter** (the body is not searched; it is a substring, not a line
-   that starts with `git =`, because a quoted key `"git"`, an inline table and an escaped key must
-   be found as `file` and `needs` are), with the authoritative `Item::parse` check behind it. The
-   cost is one `Item::parse` of each item that has `git` in its front matter, a github URL or the
-   word "digital" among them; those items are not raised, because `Item::needs_schema_2` says no; an item with one under a schema 1
-   `noted.toml` is refused where it is installed (§4.7) and raised by any op that writes it.
+   every problem of `validate`: two or more of `url`, `file` and `git` (rule 1); and `archive` or
+   `archived_at` on a repository. **A `git_ref` or `git_pin` on a resource with no `git` is not a
+   problem and not level 3 (R170-9):** the reader keeps both keys in `extra`, as a v1.1 and a v1.2
+   reader do, a write keeps both keys (after the known ones, in key order, as for any unknown key) and does not raise the store, and `noted doctor`
+   lists it as a problem of the second class. **`Item::validate`
+   does not check the address, the reference or the pin.** The ops call `check_address`,
+   `check_ref` and `check_pin` on the parts they write (§5.4), and a stored part that fails one
+   is a diagnostic of the second class. `noted doctor` lists it with its key
+   (`resources[n].git`, `.git_ref`, `.git_pin`) and the sentence of the check; every front end
+   shows the part as text with "this address fails its check" and offers neither a copy of a
+   command nor `clone`; **`noted-git` refuses to run on it** (D49: a stored value is untrusted
+   when it is used); nothing refuses a write, a transfer or a merge result for it. An item whose
+   stored `git` fails its check is read, shown with that diagnostic, can have its title or note
+   edited, and is written back with the address byte for byte; the part is repaired by editing
+   that part. A whole-file edit is not checked for these parts either. **A link is different on
+   purpose:** a stored `url` that is not an absolute `http(s)` URL is a problem of
+   `Item::validate` (first class), so it refuses every write of its item; M12 does not change
+   that.
+4. **Order and the empty `url`.** The writer writes `git`, `git_ref` and `git_pin` right after
+   `file` and before `title`; `url` only for a link, or for a resource that has more than one of
+   the keys so that nothing is dropped silently (the rule of `file`).
+5. **Schema 3.** A repository is schema 3 content (D50): `Item::needs_schema_3` is true for it
+   (a resource has `git`; a `git_ref` or `git_pin` alone does not count, R170-9), and the pre-filter of the byte classifier of
+   `store::required_schema` looks for the text `git` **anywhere in the front matter** (the body
+   is not searched; it is a substring, not a line that starts with `git =`, because a quoted
+   key `"git"`, an inline table and an escaped key must be found as `file` and `needs` are), with
+   the authoritative `Item::parse` check behind it. The cost is one `Item::parse` of each item
+   that has `git` in its front matter, a github URL or the word "digital" among them; those
+   items are not raised, because `Item::needs_schema_3` says no. An item with one under a
+   `noted.toml` of a lower schema is refused where it is installed (§4.7) and raised by any op
+   that writes it.
 6. **Unknown keys.** An unknown key of a repository resource survives in `extra`, in both
-   versions.
+   versions. The keys `git_path` and `git_web` that the M11 plan named were never built and are
+   not keys of this format; a hand-written one is an unknown key.
 
 Links in the body:
 
@@ -1182,7 +1258,7 @@ description = "Not started"
   (key `board.columns`, `labels.NAME.color`, …), like an unknown key: the file is small and
   hand-written, and a merge never makes such a file (§7.3). The counts `MAX_LABELS` (64) and
   `MAX_BOARD_COLUMNS` (16) are checked by `ops` when they write, not when a file is read.
-* `schema` must lie in `MIN_SCHEMA ..= SCHEMA` (1 ..= 2). `StoreConfig::parse` refuses any
+* `schema` must lie in `MIN_SCHEMA ..= SCHEMA` (1 ..= 3; **M12:** 3 is the schema of a store that holds a repository, §4.7). `StoreConfig::parse` refuses any
   other value, and `Store::open` reports it as `StoreError::Schema` (as v1.1 did for anything
   but 1).
 * A schema 1 `noted.toml` that holds these tables (a hand edit) is read as it is; the store is
@@ -1319,6 +1395,13 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   `config::SCHEMA` is the schema of `noted.toml` alone: a blob description keeps
   `"schema":1` (§4.6) and the files under `.noted/` keep theirs, so the archiver writes 1 and
   `BlobMeta::parse` accepts 1 where v1.1 used `config::SCHEMA` for both; no byte changes.
+  **Changed (M12, D50):** `config::SCHEMA` becomes 3 and `MIN_SCHEMA` stays 1: an M12 binary
+  reads stores of schema 1, 2 and 3, and `Info::max_schema` of an M12 server is 3. The message
+  of `StoreError::Schema` is built from the two constants (`the store has schema 4; this version
+  of noted supports schemas 1 to 3`), so that a later schema is one constant and one line of the
+  classifier. Everything below that says "schema 2" as the highest is true of a store at 2; the
+  bullet "Schema 3 and repositories" at the end of this section says what level 3 changes in
+  each rule.
 * **Schema 2 content.** A doc *needs schema 2* (`store::required_schema`, §5.3) when it is
   `noted.toml` with a label definition or board columns, an item with a stage whose `needs`
   is not empty or a stage or resource note with a line break, or a workflow with a stage `id`
@@ -1346,6 +1429,8 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   the 10,000 items of `noted-core/tests/index_benchmark.rs` that is one read of each file and
   almost no parse, less than the one `Index::build` measured there; it runs only while
   `noted.toml` states 1 (a schema 2 store is consistent by definition, `SCHEMA` being 2).
+  **Changed (M12):** it runs while `noted.toml` states less than `SCHEMA` (1 or 2), and compares
+  levels (the bullet "Schema 3 and repositories").
 * **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without
   `--fix`, rendering a page and syncing never change a file to raise the schema or to add the
   new keys. A file changes only when an op changes it, and then it is written in the schema 2
@@ -1507,54 +1592,62 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   server for good: deleting under `blobs/` by hand frees nothing for long (an eager sync fetches
   the blob again) and can stop a push (rule 3 of §4.2), so there is no way to reclaim it until a
   clean-up command exists (Q23).
-* **Git resources (M11, D48; written by WP-150, the only line of §4.7 that M11 touches).** The
-  keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3 (Q31), with
-  an order of upgrade that (c) states, and the rules of `file` carry the rest: (a) an op that writes a repository into a schema 1 store
-  raises `noted.toml` in the same batch (`ops::schema::raise`), and a pulled or installed item
-  with one under a schema 1 `noted.toml` is refused (above); `store-v12` and `store-basic`
-  contain none and do not change, and a test makes its store with `ops::add_repository` (§11).
-  (b) **A v1.1 binary** refuses a store that holds one at open, for the reason given for `file`
-  above, and prints the same sentence; a v1.1 process that was started before the store was
-  raised (the upgrade rule, Q10) meets a table with `git` and no `url`, and v1.1's
-  `read_resource` requires `url`, so `Item::parse` fails for the **whole item**: unreadable,
-  never shown without the resource, never rewritten, a pull refuses it and a v1.1 server answers
-  a PUT of it 422 with the parse error. This is read from the v1.1 source (`8816edc`); the case
-  of `noted-sync/tests/schema.rs` that runs v1.1 (`NOTED_V11`, `#[ignore]`) is extended by
-  WP-157a and its report says what the binary printed, or that it could not be run. (c) **A build
-  before M11** (an M10 build, or any earlier v1.2 or v1.3 build, whether released or a preview)
-  that has not learnt `git` reads the same item as unreadable, the first class of damage, and
-  **sync stops at that item in both directions, in every round, until that build is
-  upgraded.** A server of such a build answers a client's PUT of the item 422 with the parse
-  error, and `noted-sync` turns a 422 into the error of the whole round (`push` in
-  `engine.rs`): the later items are not pushed, nor is any events document (they are sent after
-  all items, so the item's own log stays behind), and the next round makes the same PUT and
-  stops at the same place. A client of such a build refuses the item in its pull (`validate`
-  in `pull_path`), and the pull runs before the push, so such a client sends nothing either,
-  and its cursor does not move past the item. Nothing is lost: the item and its log stay where
-  they were written and travel with the first round that gets through. A round gets through
-  when the server (and every client) is upgraded to an M11 build, or when the repository is
-  removed again on the device that added it (`noted unlink`), because the item is then a plain
-  item again. **The rule is an order of upgrade, for people, as Q10's is, and nothing fences
-  it: every `noted serve` and every device that syncs with it runs an M11 build before the
-  first repository is added to the store.** D44 argued "no such build is out" for `file`; that
-  is not the argument here, because the owner runs preview builds and a `noted serve` of an
-  earlier one over schema 2 stores today. There is still no schema 3 (Q31): a schema 3 would
-  make a server of such a build refuse at the start of the round with a plain sentence
-  (`check_capacity`, "server schema") instead of at the item with a parse error, and it would
-  stop the old builds at open; the stop would last as long, and it costs the package that D44
-  rejected. The README states the rule
-  (WP-162) and the orchestrator's message that hands over the first preview which can add a
-  repository (preview 2; preview 1 has no repository code, PLAN M11 "Order") repeats it. (d) **Merge** (§7.3) matches
-  resources by `id`; each of the four keys is a scalar like `url`, and `same_resource` compares
-  them (WP-157a). A whole-file edit can change a resource's kind, so the two sides need not
-  agree on it; a merge whose result has two of `url`, `file` and `git`, or none, is
-  unmergeable (both copies are kept), never a silent choice. (e) **Sync** sends nothing but the
-  item: a repository has no blob, and the blob collection of a push (`noted-sync`, §5.5) reads
-  only `archive` and `file`. (f) `ops::set_archive` and `noted archive` refuse and skip a
-  repository as they do a file, and `noted doctor` lists a stored address, reference, folder or web address that fails its check
-  as a diagnostic of the second class, not a problem of `Item::validate` (never a refusal;
-  §4.2 rule 4).
+* **Schema 3 and repositories (M12, D50; written by WP-170; no package edits this bullet).** The
+  owner's answer to Q31 is that a new schema is fine when a present store is raised in place and
+  loses nothing. **(a) Levels.** A doc has a *level*, 1, 2 or 3: `store::required_schema` returns
+  it. Level 3 is exactly an item with a repository resource (`Item::needs_schema_3`: a resource that
+  has `git`, §4.2; a `git_ref` or `git_pin` with no `git` is an unknown key and not level 3); nothing else is level 3, and no other rule of level 2
+  changes. A doc *needs schema N* when its level is N or more. Every rule above that raises,
+  checks or refuses by "schema 2" is a rule by level: an op that writes a doc raises
+  `noted.toml` in the same batch to the highest level of any doc of the batch, when that is
+  above the store's (`ops::schema::raise`; never down); `Store::inconsistent_docs` runs while
+  `noted.toml` states less than `SCHEMA` and compares levels; `noted doctor` says `PATH needs
+  schema 3 and noted.toml says 2` and `doctor --fix` raises to the highest level any doc needs;
+  `StoreError::NeedsSchema` and `SyncError::Inconsistent` name the level; the install rules
+  refuse a doc whose level is above the `noted.toml` they check against (an item with a
+  repository under `schema = 1` or `2` is refused where it is installed, a clone included).
+  **(b) Migration is one number.** A store that never gets a repository stays at 1 or 2, and
+  every build, old or new, keeps working on it: opening, reading, syncing, rendering a page and
+  `doctor` without `--fix` raise nothing. The first repository (`noted repo add`, the TUI's or
+  the browser's Add) writes the item and `noted.toml` with `schema = 3` **in one batch**; every
+  other byte of every file stays and nothing is converted or lost. A new store is still schema 1
+  (`Store::init` and `StoreConfig::new` keep the v1.1 bytes). There is **no downgrade command**:
+  a store with no repository left can be lowered by hand (`schema = 2` in `noted.toml`), which
+  `doctor` accepts as consistent and the design does not promise. The CLI's schema notice
+  (§6) prints `noted: the store is now schema 3; versions of noted before this one can no
+  longer open it` once for the command that raised it. **(c) What a build before M12 does**
+  (read from the code of `main` at `bcb8cb4`, and where the older build is v1.1 from `8816edc`,
+  from that source; the run of the compatibility case, `NOTED_V12`, `#[ignore]`, WP-173,
+  says what the binary printed, or that it could not be run):
 
+  | Situation | What happens |
+  |---|---|
+  | An older build **opens** a store at 3 | `Store::open` parses `noted.toml` first; `parse_config` gives `StoreError::Schema { found: 3 }`, printed `the store has schema 3; this version of noted supports schemas 1 and 2` (`store/mod.rs:142`; a v1.1 build says `supports schema 1`). Nothing is read or written; every command refuses, `noted serve` too. |
+  | An older **client** syncs with an M12 server whose store is 3 | every `/api/v1` request carries `Noted-Schema` (`remote.rs:156`), and the server's `require_schema` (`api.rs:25-59`; `/info` is under it, `app.rs:467,548`) answers a value below the store's with `400 schema_required` before anything else: the client prints `the server answered 400: this store has schema 3; update noted to sync it` and has transferred nothing, so its cursor and base do not move. (A client of v1.1 sends no header, counts as 1, and gets the same answer.) |
+  | An **M12 client** whose store is 3 syncs with an **older server** | `check_capacity` against `Info.max_schema` (an older server's is 2; one that sends none counts as 1): `the local store has schema 3; the server supports up to 2; update the server`, before any transfer. |
+  | An M12 client at schema 2 with an older server at 2 | syncs as today; it stops syncing exactly when a repository is first added on its side. |
+  | An older process that **was already running** when an M12 build raised the store | **nothing fences it** (as for Q10): it checked the schema at its start. It reads an item with a repository as unreadable (`read_resource` requires `url` unless `file` is present: `missing resources[0].url`, `item.rs:743`; the item is the first class of damage, never shown without the resource, never rewritten, a pull refuses it, and a server answers a PUT of it 422), and it can still write other schema 2 files that are valid for it. It cannot write a repository, and nothing is lost. |
+
+  **(d) The rule is an order, for people, and nothing fences it:** every `noted serve` and every
+  device that syncs with it runs an M12 build, and every older `noted` process on the store is
+  stopped, before the first repository is added. The README states it as "Upgrading to schema 3"
+  (WP-179) and the message that hands the owner the first preview that can add a repository
+  repeats it; `docs/work/repositories.md` §13 has the three sentences. If the order is broken the
+  failures are plain refusals that lose nothing. **(e) Why schema 3 and not schema 2 content with
+  an order** (the M11 plan, which was not built): an older build would **open** such a store and
+  meet one item it cannot read, and `noted-sync` turns the server's 422 for that item into the
+  error of the whole round (`push` in `engine.rs`), so every later item waits, in every round,
+  with three builds in three half states, until the repository is removed; a schema refuses
+  once, before anything is read or written. **(f) Merge** (§7.3) matches resources by `id` and
+  merges the triple `(git, git_ref, git_pin)` as one value; a whole-file edit can change a
+  resource's kind, and a merge whose result has two of `url`, `file` and `git`, or none, is
+  unmergeable (both copies are kept), never a silent choice. **(g) Sync** sends nothing but the
+  item: a repository has no blob (the blob collection reads only `archive` and `file`), and
+  **the clone is never synced and sync never runs `git`**. **(h)** `ops::set_archive` and
+  `noted archive` refuse and skip a repository as they do a file; `noted doctor` lists a stored
+  address, reference or pin that fails its check as a diagnostic of the second class (§4.2 rule
+  3). **(i) Fixtures:** `store-basic`, `store-damaged` and `store-v12` do not change and hold no
+  repository; a test makes one with `ops::add_repository` on a copy.
 ---------------------------------------------------------------------------------------------------
 
 ## 5. Interfaces
@@ -1667,8 +1760,13 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 // v1.3 (D44): MAX_FILE_NAME_BYTES (120; usize), MAX_FILE_EXT_BYTES (16; usize) and
 //   FILE_HEAD_BYTES (8 KiB; usize: what `media_type_for` and the magic-byte check read, §4.6)
-// M11 (D49): MAX_GIT_ADDRESS_BYTES (1024; usize), MAX_GIT_REF_BYTES (255; usize) and
-//   MAX_GIT_PATH_BYTES (1024; usize): the bounds of a repository's address, ref and folder (§4.2)
+// M12 (D48 to D52; the M11 plan's three constants were never built): MAX_GIT_ADDRESS_BYTES
+//   (512; usize) and MAX_GIT_REF_BYTES (200; usize), the bounds of a stored address and reference
+//   (§4.2); GIT_CLONE_TIMEOUT (30 min), GIT_FETCH_TIMEOUT (10 min), GIT_LOCAL_TIMEOUT (30 s),
+//   GIT_STOP_GRACE (3 s) and GIT_POLL (100 ms), all `Duration`: the limits of a `git` child
+//   (§5.8); GIT_MAX_OUTPUT_BYTES (256 KiB; usize) kept of one call's output; GIT_MESSAGE_LINES
+//   (12; usize) lines of git's text in an error; CLONE_MAX_BYTES (2 GiB; u64) at which a
+//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one
 ```
 
 ### 5.2 `noted-core`: model
@@ -1687,8 +1785,9 @@ pub struct Item {                         // PartialEq
 pub struct Resource {                     // PartialEq
     pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
     pub file: Option<Hash>,               // v1.3 (D44): a file resource; `url` is then "" (the reader sets it so)
-    pub git: Option<String>,              // M11 (D48): a repository's address; `url` is then "" (the reader sets it so)
-    pub git_ref: Option<String>, pub git_path: Option<String>, pub git_web: Option<String>,   // M11: the parts (§4.2)
+    pub git: Option<String>,              // M12 (D48): a repository's address as typed; `url` is then "" (the reader sets it so)
+    pub git_ref: Option<String>,          // M12: the branch or tag it follows; None: the default branch
+    pub git_pin: Option<String>,          // M12: the commit it is pinned to (40 or 64 lower-case hex); None: not pinned
     pub archive: Option<Hash>,            // stored as "sha256:<64 hex>"
     pub archived_at: Option<jiff::Timestamp>,
     pub extra: toml::Table,               // unknown keys of this [[resources]] table
@@ -1837,10 +1936,14 @@ impl Todo {
     pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
     pub fn is_waiting(&self, stage: &str) -> bool;        // = !graph::waiting_for(..).is_empty()
 }
-impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, a note with a line break (§4.7); v1.3: a file; M11: a repository
-impl Resource {                           // M11 (D48): the one place that tells the kinds apart
-    pub fn kind(&self) -> ResourceKind;                   // file, else repository, else link (§4.2 rule 1)
-    pub fn repository(&self) -> Option<Repository>;       // Some when `git` is set (repository.rs, §5.4)
+impl Item {
+    pub fn needs_schema_2(&self) -> bool;                 // a stage with needs, a note with a line break (§4.7); v1.3: a file
+    pub fn needs_schema_3(&self) -> bool;                 // M12 (D50): a resource with `git` (R170-9: `git_ref` or `git_pin` alone do not count)
+}
+pub enum ResourceKind { Link, File, Repository }          // M12; Copy
+impl Resource {                           // M12 (D48): the one place that tells the kinds apart
+    pub fn kind(&self) -> ResourceKind;                   // file, else repository (`git` present), else link (§4.2 rule 1)
+    pub fn repository(&self) -> Option<Repository<'_>>;   // Some when `git` is set (repository.rs, §5.4)
 }
 // `Stage::note` keeps its type; it is Markdown and may have several lines (D30).
 // `Item::normalize` also sorts and dedupes every `needs`, removes the final line breaks of
@@ -1958,12 +2061,17 @@ pub enum StoreError {                     // not Clone
     NotAStore(PathBuf),
     Schema { found: u32 },                             // noted.toml has a schema this binary does not know
     // v1.2 (§4.7 "Install rules"); both are refused before anything changes:
-    NeedsSchema { path: DocPath },                     // PATH needs schema 2 and noted.toml states 1
+    NeedsSchema { path: DocPath, needs: u32, states: u32 },   // PATH needs schema `needs` and noted.toml states less
+                                                       // M12 (D50): `needs` and `states` are new; the message
+                                                       // `PATH needs schema 2 and noted.toml states 1` is the
+                                                       // same bytes for a level 2 doc, so no test of text changes
     SchemaDown { from: u32, to: u32 },                 // a noted.toml that would lower the schema
     Io(std::io::Error),                                // #[from]
 }
 pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32;   // v1.2: 2 when the doc parses and needs
-                                                               // schema 2 (§4.7), else 1; never fails;
+                                                               // schema 2 (§4.7), else 1; M12 (D50): the
+                                                               // level, 1, 2 or 3 (3: an item with a
+                                                               // repository); never fails;
                                                                // the byte classifier: for noted.toml and
                                                                // a workflow also a v1.2 key or table
                                                                // present in the parsed TOML, empty too
@@ -2049,7 +2157,8 @@ Rules:
   not part of it (they no longer come from `validate`). Then `write`, `apply_batch` and
   `install_pull` apply the two install rules of §4.7 under the writer lock, against the
   `noted.toml` that the batch writes or else the one on disk, and refuse with `NeedsSchema` or
-  `SchemaDown` before changing any doc. Reconcile records whatever is on disk, as before.
+  `SchemaDown` before changing any doc. **Changed (M12):** a doc is refused when its *level*
+  (`required_schema`) is above the schema the `noted.toml` states, whatever the two numbers. Reconcile records whatever is on disk, as before.
   `parse_config` accepts every schema in `MIN_SCHEMA ..= SCHEMA`.
 * `changes_since(n, limit)` returns, per path, only the newest change with `seq > n`, ordered by
   `seq`, at most `limit` and at most `limits::MAX_CHANGE_PAGE`.
@@ -2059,7 +2168,12 @@ Rules:
   across an in-place edit. The schema-1 `index.json` records scan results; comparing it to the
   fresh scan avoids an unnecessary cache rewrite. Reconcile runs at `open` and, debounced by
   200 ms, when the file watcher reports a change under the store. The watcher starts with the
-  first `subscribe`.
+  first `subscribe`. **Changed (M12):** it watches the store root without recursion and `items/`,
+  `workflows/` and `blobs/` with it (each when it is a directory), and **nothing under `.noted/`**:
+  a clone of D51 lives there, and on Linux every watched directory is an inotify watch. The set is
+  a pure function, asked again after every scan so that a directory made later is watched; a watch
+  that fails falls back to periodic scans as before, and the rule for which events start a scan is
+  unchanged (`repositories.md` §5.1a).
 * `put_blob` and `BlobWriter::finish` are idempotent and atomic. Neither writes the description
   doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`. `finish_with_status`
   performs the same finish and returns `(hash, published)`: `true` if this writer installed or
@@ -2548,8 +2662,9 @@ raise are added there once, for every op that goes through it.
   file. The op's result holds for the store at the head it planned at and for those docs; a
   hand edit elsewhere during the op is a later change, which the next op or `doctor` reads.
 * **Schema.** Every op builds its batch and then calls the private helper `ops::schema::raise`,
-  which asks `store::required_schema` of every doc the batch writes. When one needs schema 2
-  and `noted.toml` states 1, the helper sets `schema = 2` in the `noted.toml` of the batch: a
+  which asks `store::required_schema` of every doc the batch writes. When one needs more than
+  `noted.toml` states (**M12:** the highest level of any doc of the batch, 2 or 3, above the
+  store's; never down), the helper sets `schema` to that level in the `noted.toml` of the batch: a
   batch names each path once (`apply_batch` refuses a repeated path), so when the op already
   writes `noted.toml` (the label, column and board ops) the helper changes those bytes; when
   the batch holds it as a `Check` (`move_card`) the helper makes that check a write with the
@@ -2560,8 +2675,8 @@ raise are added there once, for every op that goes through it.
   `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
   Vec ops return every change). `raise_schema` is the same check over every doc of the store
   (`Store::inconsistent_docs`, `noted.toml` included), in the phases above with no `config`
-  (nothing was shown, so every mismatch is planned again): when one needs schema 2 and
-  `noted.toml` states 1, it writes `noted.toml` with `schema = 2` and nothing else,
+  (nothing was shown, so every mismatch is planned again): when one needs more than `noted.toml`
+  states, it writes `noted.toml` with `schema` set to the highest level any doc needs and nothing else,
   hash-checked against the bytes it read; otherwise it writes nothing and returns `None`.
 * **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
   the todo it read and the one it will write, and maps a refusal to `Waiting`, `Invalid` (key
@@ -2899,8 +3014,7 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
 | `attach_file` | the item's hash | the item, `noted.toml` when raised | the blob and description, unreferenced |
 | `remove_resource` | the item's hash | the item | nothing; the blob stays |
 
-**Repositories and a todo's stages (M11; D47 to D49; WP-153 declares `replace_stages`,
-WP-157a `ResourceKind`, WP-157b the rest).** Every op takes the version its author saw and refuses a stale one
+**A todo's stages (M11, D47; WP-153 declares `replace_stages`).** Every op takes the version its author saw and refuses a stale one
 (`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can
 fix is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
 
@@ -2914,36 +3028,52 @@ pub struct StageDraft {                   // Debug, Clone, PartialEq, Eq
 }
 pub fn replace_stages(store: &Store, id: &ItemId, drafts: Vec<StageDraft>, expect: Expect, actor: &str)
     -> Result<Option<Change>, OpError>;   // Ok(None): the result is what is stored, nothing is written
+**Repositories (M12; D48 to D53; WP-172a declares `repository.rs`, WP-172b `ResourceKind` and the
+format, WP-173 the ops).** The M11 declarations of this place (`Repository` with four parts,
+`check_folder`, `check_web`, `RepositoryEdit`, `ResourcePatch::repository`, `open_url`) were never
+built and are replaced. Every op takes the version its author saw and refuses a stale one
+(`OpError::is_stale`); none appends an event. `OpError` is not extended: what the author can fix
+is `Invalid(problems)` with the key of the part, a stale write is `Store(Stale)`.
 
-// repository.rs (WP-157b; pure, no I/O)
-pub struct Repository {                   // Debug, Clone, PartialEq, Eq; what `Resource::repository()` assembles
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
+```rust
+// repository.rs (WP-172a; pure: no I/O, no process, no environment, except clone_dirs' readdir)
+pub enum AddressKind { Https, Http, Ssh, ScpLike, GitHub }       // Copy
+pub const HTTP_NOTICE: &str;     // one line, no full stop; printed by every front end that writes an `http` address (D49, Q50):
+                                 // "this address uses http, which is not encrypted: what is fetched can be read and changed on
+                                 //  the way, and the pin made from it is synced; use https if the host has it"
+pub struct RepoInput { pub address: String, pub git_ref: Option<String> }   // Debug, Clone, PartialEq, Eq
+impl RepoInput { pub fn parse(text: &str) -> Result<RepoInput, RepoError>; }  // trims, splits at the FIRST '#', checks both
+pub struct RepoError(/* a lower-case sentence, no full stop */);              // Display, Error
+pub fn check_address(address: &str) -> Result<AddressKind, RepoError>;        // D49, §4.2 rule 2
+pub fn check_ref(git_ref: &str) -> Result<(), RepoError>;                     // §4.2 rule 2
+pub fn check_pin(pin: &str) -> Result<(), RepoError>;                         // 40 or 64 lower-case hex
+pub struct Repository<'a> { pub address: &'a str, pub git_ref: Option<&'a str>, pub pin: Option<&'a str> }
+impl Repository<'_> {                     // each None when a stored part fails its check
+    pub fn kind(&self) -> Result<AddressKind, RepoError>;
+    pub fn clone_address(&self) -> Option<String>;        // what git receives: the address, or https://github.com/OWNER/REPO.git
+    pub fn host(&self) -> Option<&str>;                   // for a title when there is none
+    pub fn clone_command(&self, item: &ItemId, rid: &str) -> Option<String>;  // `noted repo clone 'ITEM' 'RID'`
+    pub fn git_command(&self) -> Option<String>;          // the plain git commands of §10.2, for a person without noted
 }
-pub fn check_address(address: &str) -> Result<(), String>;    // D49; Err is a plain sentence, lower-case, no full stop
-pub fn check_ref(reference: &str) -> Result<(), String>;      // §4.2 rule 2
-pub fn check_folder(path: &str) -> Result<String, String>;    // §4.2 rule 2; Ok is the folder with one trailing `/` dropped
-pub fn check_web(web: &str) -> Result<String, String>;        // §4.2 rule 2; Ok is the address as `item::address_as_pasted` makes it, when that passes `item::is_http_url`
-impl Repository {
-    pub fn clone_command(&self) -> Option<String>;            // §5.4; None when the stored address or reference fails its check, or a reference is stored and directory() is None
-    pub fn directory(&self) -> Option<String>;                // DIR of the command, derived once in §5.4; None when the address fails check_address or names no folder
-    pub fn open_url(&self) -> Option<String>;                 // `web` when it passes `check_web`, else `address` when it passes `check_address` and starts with `http://` or `https://`, else None
-}
+pub fn shell_quote(value: &str) -> String;                // single quotes always, an inner ' written '\''
+pub fn clone_dir_name(item: &ItemId, rid: &str) -> Option<String>;    // `ITEMID-RID`; None unless both parse
+pub fn clone_dirs(store: &Store) -> BTreeSet<String>;     // the names under .noted/repos; a readdir, no process
 
-// item.rs (WP-157a)
-pub enum ResourceKind { Link, File, Repository }              // Copy; `Resource::kind()` (§4.2 rule 1)
-
-// ops.rs (WP-157b)
-pub struct NewRepository {                // Default
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
-    pub title: Option<String>, pub note: Option<String>,
+// ops/repositories.rs (WP-173); `ops.rs` declares it and re-exports the three ops
+pub struct NewRepository { pub input: RepoInput, pub title: Option<String>, pub note: Option<String> }
+pub struct RepositoryPatch {              // Default
+    pub address: Option<String>,          // None: unchanged
+    pub git_ref: Option<Option<String>>,  // None: unchanged; Some(None): the default branch
+    pub title: Option<Option<String>>, pub note: Option<Option<String>>,   // as ResourcePatch::title
 }
-pub struct RepositoryEdit {               // Default; the four parts are replaced together
-    pub address: String, pub reference: Option<String>, pub path: Option<String>, pub web: Option<String>,
-}
-// ResourcePatch (above) gains one field:
-//     pub repository: Option<RepositoryEdit>,    // None: unchanged; refused (Invalid) for a link or a file
+pub struct PinChange { pub address: String, pub git_ref: Option<String>, pub pin: Option<String> }
+                                          // the reference the pin was found for; pin Some: set, None: clear
 pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Expect, actor: &str)
     -> Result<(String, Change), OpError>;         // the new resource's id, as add_resource
+pub fn edit_repository(store: &Store, id: &ItemId, resource: &str, patch: RepositoryPatch, expect: Expect,
+    actor: &str) -> Result<Option<Change>, OpError>;   // Ok(None): nothing changes, nothing is written
+pub fn pin_repository(store: &Store, id: &ItemId, resource: &str, change: PinChange, expect: Expect,
+    actor: &str) -> Result<Option<Change>, OpError>;
 ```
 
 * **`replace_stages`** (D47) is one item write through the shared write path. In this order:
@@ -3020,68 +3150,57 @@ pub fn add_repository(store: &Store, id: &ItemId, new: NewRepository, expect: Ex
   touch labels (a done todo keeps its column label, D28). **The page asks the author before a stage that has a status
   other than `not_started` or a note goes (the box `drop`, D47); the op does not, as
   `edit_stages` `Remove` does not.** Nothing is saved partly: a refusal anywhere writes nothing.
-* **`add_repository`** is one item write that checks `expect`: it adds a resource with `git`
-  and the parts set, `title` and `note` as given, no `url`, no `file`, and raises `noted.toml`
-  to schema 2 in the same batch when needed (the shared write path, §4.7). White space at
-  both ends of every text is trimmed and a blank part is absent; then `check_address`,
-  `check_ref`, `check_folder` and `check_web` (`address_as_pasted`, then `is_http_url`, as a
-  link's address is stored; `git` is stored as typed) (`Invalid`, keys `resources[n].git`,
-  `.git_ref`, `.git_path`, `.git_web`); a title is one line of at most
-  `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`). A repository
-  that equals one already on the item is added again: the author may want two titles, and the
-  op does not guess.
-* **`edit_resource`** with `repository: Some(..)` replaces the four parts together in one write
-  that checks `expect`, with the checks above on what it writes (a patch with `repository: None`,
-  a title or a note edit, checks no stored part and leaves the four as they are, even when one
-  fails its check: §4.2 rule 4); a `url` for a repository is refused (`Invalid`,
-  key `resources[n].url`, "a repository has no link address") as is a `repository` for a link or
-  a file ("a link is not a repository"); a title of a repository may be removed. A patch that
-  equals the stored values writes nothing and returns `Ok(None)`. `set_archive` refuses a
-  repository as it does a file. `remove_resource` and `set_resource_note` work unchanged.
-* **`Repository::clone_command()`** returns `None` when the stored address fails
-  `check_address` or the stored reference fails `check_ref`. Reading is tolerant (§4.2 rule 4),
-  so a hand-edited or merged `git = "--upload-pack=…"` or `git_ref = "-…"` is stored, shown and
-  passed to this function, and quoting would not make it safe: `'--upload-pack=touch x'` is
-  still one option of `git clone`. The page, the TUI and the CLI then show the address as text
-  with the diagnostic ("this address fails its check", the sentence of the check) and offer no
-  Copy. **DIR, derived once** (`Repository::directory()`): it is `None` when the address fails
-  `check_address`. Otherwise take the path of the address (the `/path` of a URL form, the `path`
-  of the scp-like form), take off the `/` characters at its end, take off one `.git` at its end,
-  and DIR is the text after the last `/` of what is left (all of it when there is no `/`); DIR
-  is `None` when that text is empty, `.` or `..`. Three examples: `https://host/a/repo.git`
-  gives `repo`; `git@host:group/repo` gives `repo`; `https://host/a/repo/.git` gives `None`,
-  because taking off `.git` leaves a path that ends in `/` and nothing follows it (git itself
-  would make `repo` there; one rule that does not guess is worth more than that shape). **The
-  result,** for an address and a reference that pass their checks, with Q the quoting below:
-  `git clone -- Q(ADDRESS) Q(DIR)` when DIR is `Some`, and then, when a reference is stored,
-  ` && git -C Q(DIR) checkout Q(REF) --` (a branch, a tag and a commit all work; the closing
-  `--` makes a REF that is no revision fail with "invalid reference" instead of being read as a
-  path, which in a fresh clone succeeds and restores nothing); `git clone -- Q(ADDRESS)` alone
-  when DIR is `None` and no reference is stored; and **`None` when DIR is `None` and a reference
-  is stored**, because the command could not name the folder in which to run `checkout`. In
-  that last case no check failed: the front ends show the address and the parts, say
-  "no clone command: the address names no folder to check out in" where they would give the
-  sentence of a check, and offer no Copy. **Quoting, stated once:** every value of the command
-  (ADDRESS, DIR and REF) is written in single quotes, always and not only when it holds a
-  special character, with every inner `'` written `'\''`; a bare word that starts with `=`
-  (zsh) or `~` is expanded, and one rule needs no list of safe characters. It is POSIX quoting,
-  read alike by sh, bash, zsh and fish (the checks refuse `\`, the one character that fish
-  reads inside quotes; PowerShell and cmd are not covered, and the parts are shown beside the
-  line). A `'` is not refused by the checks (it can stand in a path), so this rule is what makes
-  it harmless; the checks refuse white space, control characters and `\`, so a value holds no
-  line break and no backslash. No argument can be read as an option when the result is `Some`:
-  ADDRESS and DIR follow `--`, REF cannot start with `-` (`check_ref`) and stands before the
-  closing `--`, and DIR is the value of `-C`. The folder is not in the command; a page shows it
-  beside it. The function is pure, and the browser, the TUI and the CLI print its text.
-  `open_url()` has the same rule for what a page links: it skips a stored web address that fails
-  `check_web` and an address that fails `check_address`, so a hand-edited `javascript:…` is never
-  an `href`.
+* **`add_repository`** is one item write that checks `expect`: it adds a resource with `git` and
+  `git_ref` from `input`, `title` and `note` as given, **no pin**, no `url`, no `file`, and raises
+  `noted.toml` to schema 3 in the same batch when the store is below it (the shared write path,
+  §4.7). White space at both ends of every text is trimmed and a blank part is absent; then
+  `check_address` and `check_ref` (`Invalid`, keys `resources[n].git`, `.git_ref`); a title is one
+  line of at most `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`).
+  `git` is stored as typed. A repository that equals one already on the item is added again: the
+  author may want two titles, and the op does not guess.
+* **`edit_repository`** changes the address, the reference, the title and the note in one write
+  that checks `expect`. `UnknownResource` for an id the item lacks, `Invalid` (key
+  `resources[n].git`, "a link is not a repository") for one that is not a repository. A new
+  address or reference passes the checks above. **When the address or the reference changes, the
+  pin is dropped in the same write** (a pin names a commit of the old reference; the front ends
+  say so before the save). A patch that equals the stored values writes nothing and returns
+  `Ok(None)`. A patch that touches only the title or the note checks no stored part and leaves the
+  three keys as they are, even when one fails its check (§4.2 rule 3).
+* **`pin_repository`** is the only op that writes `git_pin`, one write that checks `expect`. It
+  refuses (nothing is written): an absent resource (`UnknownResource`), a resource that is not a
+  repository (`Invalid`), an `address` or `git_ref` of the `PinChange` that is not the stored one
+  (`Invalid`, key `resources[n].git`, `the reference changed`), so that a commit found for one
+  reference cannot be written under another, and a pin that fails `check_pin` (`Invalid`, key
+  `resources[n].git_pin`). `pin: None` clears the pin. A change that equals the stored pin writes
+  nothing and returns `Ok(None)`. Callers: `noted-git`'s actions (§5.8), the CLI, the TUI's git
+  job; **the browser has no way to write a pin** (R6).
+* **`set_archive` and `edit_resource` refuse a repository** (`Invalid`: an archive of a git
+  address is not offered, and `edit_resource` is for links and files); `remove_resource` and
+  `set_resource_note` work unchanged for every kind. `update_item` is untouched.
+* **`Repository::clone_command()`** returns `None` when a stored part fails its check (reading is
+  tolerant, §4.2 rule 3, so a hand-edited or merged `git = "--upload-pack=…"` is stored, shown
+  and passed to this function, and quoting would not make it safe: `'--upload-pack=touch x'` is
+  still one option of `git clone`); the page, the TUI and the CLI then show the address as text
+  with the diagnostic and offer no Copy. Otherwise it is `noted repo clone 'ITEM' 'RID'` with the
+  full item id (unambiguous). **`git_command()`** is for a person who has no noted: the GitHub
+  form expanded by `clone_address()`, DIR the last path segment without `.git` (else `repo`), and
+  with `shell_quote` on every value:
+  `git clone --branch='REF' -- 'ADDRESS' 'DIR' && git -C 'DIR' switch --detach -- 'PIN'`, the
+  branch part only with a reference and the `switch` part only with a pin. **Quoting, stated
+  once:** every value is written in single quotes, always and not only when it holds a special
+  character, with every inner `'` written `'\''` (a bare word that starts with `=` (zsh) or `~`
+  is expanded, and one rule needs no list of safe characters); it is POSIX quoting, read alike by
+  sh, bash, zsh and fish (the checks refuse `\`, the one character that fish reads inside quotes;
+  PowerShell and cmd are not covered). ADDRESS and DIR follow `--`, REF cannot start with `-`
+  (`check_ref`) and is joined to `--branch=`. Both functions are pure; the browser, the TUI and
+  the CLI print their text.
 
 | Op | Version it checks | Writes | A stale `expect` leaves |
 |---|---|---|---|
 | `replace_stages` | the item's hash | the item | nothing |
-| `add_repository` | the item's hash | the item, `noted.toml` when raised | nothing |
-| `edit_resource` (a repository) | the item's hash | the item | nothing |
+| `add_repository` | the item's hash | the item, `noted.toml` when raised to 3 | nothing |
+| `edit_repository` | the item's hash | the item (the pin dropped when the address or reference changes) | nothing |
+| `pin_repository` | the item's hash, and the address and reference it names | the item | nothing; the clone stays |
 
 ### 5.5 `noted-sync`
 
@@ -3141,8 +3260,10 @@ pub enum SyncError {                      // not Clone
     Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema";
                                           // v1.2 adds "server schema": the local store's schema is
                                           // above the server's `max_schema` (§4.7, §7.2 step 1)
-    Inconsistent { path: DocPath, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
-                                          // that states 1; server false: the local store (checked
+    Inconsistent { path: DocPath, needs: u32, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
+                                          // that states 1; M12 (D50): `needs` is the level, 2 or 3, and the
+                                          // message `PATH needs schema N; run noted doctor --fix …` says it;
+                                          // server false: the local store (checked
                                           // before any transfer, and again after a retry that the
                                           // server's noted.toml allows), true: the server's own
                                           // noted.toml does not allow a doc it served (pulled or
@@ -3224,6 +3345,12 @@ Rules:
   the token; the caller does that with `save_token`.
 * Tests that need a server use `noted_server::start` with port 0 and live under
   `crates/noted-sync/tests/` (§3).
+* **Changed (M12, D50):** `HttpRemote` sends `proto::SCHEMA_HEADER: 3`, the constant
+  `config::SCHEMA` (`remote.rs:156`). The checks below that say "while the local `noted.toml`
+  states 1" run **while it states less than `SCHEMA`** and compare levels; `check_info` accepts
+  `Info.schema` in `MIN_SCHEMA ..= SCHEMA`; `check_capacity` compares the local schema with
+  `Info.max_schema`. **Sync never runs `git` and never reads or writes a clone** (§4.7, D51): a
+  repository is a plain item. The blob collection reads only `archive` and `file`.
 * **Changed (v1.2, §4.7):** `HttpRemote` sends `proto::SCHEMA_HEADER: 2` on every request.
   The private `check_info` becomes `check_info(info, local: Option<(ItemId, u32)>)`: the local
   store's id and schema for `sync` (read from the same snapshot as a dry run's), `None` for
@@ -3480,7 +3607,8 @@ date field empty); absent, `due` is read as before.
 | `pages::stage_edit` | `form` | `GET /items/{id}/workflow` | M11 (D47). `Path<String>`. The stage page of a todo (404 for a note: `NotATodo`) |
 | | `save` | `POST /items/{id}/workflow` | M11. `Path<String>`, `CsrfForm<StageEditForm>`: the item's `hash`, repeated `was`, the parallel fields of the workflow editor (`stage_key`, `stage_name`, `need` as `KEY:KEY2`, the flag `needs_present`, `action`, `add_stage`, `remove_need`; none of `description`), the box `drop`; `ops::replace_stages`; redirect to `/items/{id}`; 409 and 422 draw the page again with the typed draft, the current status of every kept stage and `data-unsaved`; a save that drops a stage with history and no `drop` is 422 |
 | | `preview` | `POST /items/{id}/workflow/preview` | M11. The fields of `save`, `hash` and `was` included and not checked; 200 `text/html; charset=utf-8`: the graph fragment and the list "What saving does" (`dag::svg` with the statuses); writes nothing |
-| `pages::repositories` | `add_repository` | `POST /items/{id}/repositories` | M11 (D48). `Path<String>`, `CsrfForm<RepositoryForm>` (`hash`, `git`, `git_ref`, `git_path`, `git_web`, `title`); `ops::add_repository`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the Add repository pop-over open, the typed text and `data-unsaved`. A repository is edited and deleted by `edit_resource` and `delete_resource` above, whose forms take the four `git` fields for a repository |
+| `pages::repositories` | `add_repository` | `POST /items/{id}/repositories` | **Changed (M12, D48, D53).** `Path<String>`, `CsrfForm<RepositoryForm>` (`hash`, `address`, `branch`, `title`, `note`; a `#BRANCH` in `address` is allowed and a different filled `branch` with it is 422 `two branches given`); `ops::add_repository`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the Add repository pop-over open, the typed text and `data-unsaved`. The M11 row (fields `git_path`, `git_web`) was never built |
+| | `edit_repository` | `POST /items/{id}/repositories/{rid}` | M12. `Path<(String, String)>`, `CsrfForm<RepositoryForm>` (the same fields); `ops::edit_repository` (the pin is dropped when the address or the branch changes; the pop-over says so); redirect and 409/422 as `add_repository`, the Edit pop-over open. **No route writes a pin** (R6), and none runs `git` or contacts an address: `noted-server` does not depend on `noted-git` (§3, D53). A repository is deleted by `delete_resource` above (`ops::remove_resource` works for every kind; the confirmation says that a clone on a device stays) |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
 | | `advance` | `POST /items/{id}/advance` | WP-81 adds the versioned action; initially a CSRF-checked 501 |
 | | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
@@ -4333,20 +4461,43 @@ system would not ask before it ran a `.terminal`, `.command` or `.webloc` file, 
 `.desktop` file (Q25). `update` and `offers` decide from the description's type, so a type that
 is not on the list never reaches the worker.
 
-**Repositories and the move outline in the TUI (M11, D46, D48; WP-159 declares the request,
-WP-155 and WP-160 declare nothing).**
+**The move outline in the TUI (M11, D46; WP-155 and WP-160 declare nothing) and repositories
+(M12, D48, D52, D53; WP-177a declares the two requests and the snapshot field, WP-177b the git
+job).** The M11 `OpRequest::AddRepository` over `ResourcePatch::repository` and `Effect::OpenUrl`
+for a repository were never built and are replaced.
 
 ```rust
 pub enum OpRequest { ..,
-    AddRepository { id: ItemId, new: NewRepository, expect: Expect },   // ops::add_repository; Msg::OpDone
-}                                         // EditResource (above) takes `ResourcePatch::repository`
+    AddRepository  { id: ItemId, new: NewRepository, expect: Expect },                        // ops::add_repository; Msg::OpDone
+    EditRepository { id: ItemId, resource: String, patch: RepositoryPatch, expect: Expect },  // ops::edit_repository
+}                                         // note and delete: SetResourceNote and RemoveResource (v1.1), unchanged
+pub struct Snapshot { .., pub clone_dirs: BTreeSet<String> }   // M12: `repository::clone_dirs`, a readdir made with the snapshot
+pub enum GitRequest {                     // gitjob.rs; the types are those of noted-git (§5.8)
+    Clone(Target, CloneOptions), Update(Target, UpdateOptions), Status(Target),
+}
+pub enum Effect { ..,
+    Git(Box<GitRequest>),                 // update assigns the id; answered with Msg::GitProgress and Msg::GitDone
+    CancelGit(u64),                       // sets the job's Cancel
+}
+pub enum Msg { ..,
+    GitProgress(u64, String),             // a cleaned line (`clean_line`), at most ten a second
+    GitDone(u64, Result<GitReport, GitFailure>),
+}
 ```
 
-`AddRepository` is performed by `perform` on the worker like `AddResource`: nothing is read
-from the file system, the network or the environment, and `update` only builds the request
-from the typed texts and the item's hash as drawn. The move prompt, `OpRequest::Move` and
-the stage requests are the ones that exist; their declarations do not change (§9 "M11").
-`Effect::OpenUrl` opens a repository's `open_url()` exactly as it opens a link's address.
+`AddRepository` and `EditRepository` are performed by `perform` on the store worker like
+`AddResource`: nothing is read from the file system, the network or the environment, and `update`
+only builds the request from the typed texts and the item's hash as drawn. **A git request is
+not a store job:** `noted-tui/src/gitjob.rs` holds `GitWorker`, a second thread that takes one
+`GitRequest` at a time (a clone of twenty minutes must not stop every save behind it on the one
+thread of `Worker::spawn`), built by `lib.rs` with `Arc<dyn GitRunner>` (`RealGit`; tests pass
+`FakeGit`; `TuiOptions` does not change). `update` never produces `Effect::Git` for `Msg::Tick`,
+`Msg::Reloaded`, a view change, the opening of an item, a sync result or a paste: only the keys of
+§9 "Resources (M12)" do (R1, tested with a `FakeGit` that panics when called). The `Target` is built
+by `update` from the item as drawn (its address, reference, pin and `hash`); the worker never reads
+an item again. A stale pin write comes back as `GitFailure::Stale`; the view reloads the item and
+says so. The move prompt, `OpRequest::Move` and the stage requests are the ones that exist.
+The TUI does not open a repository's address in a browser (M12 has no web address, Q48).
 
 
 ---------------------------------------------------------------------------------------------------
@@ -4548,6 +4699,121 @@ the same `pre.syn-code` (server) or panel (TUI). Nothing waits for highlighting.
 Every `--tok-*` colour, `--ok` and `--bad` have a contrast of at least 4.5:1 against `--card` and
 `--bg` in both themes; a test computes it from `base.css` and `syntax.css`.
 
+
+### 5.8 `noted-git` (M12, D52, D53)
+
+The one crate that starts `git`. It depends on `noted-core`, `rustix` (features `process`, `fs`;
+already in `[workspace.dependencies]`) and `thiserror`, and on no git library. **`noted`
+(the CLI) and `noted-tui` list it; `noted-core`, `noted-sync`, `noted-archive`, `noted-server`
+and `noted-highlight` do not**, so no page of `noted serve` and no sync round can call it; a test
+reads the manifests and `cmd/serve.rs` (`noted-git/tests/boundary.rs`). The full text of every
+rule, the experiments behind it and the threat table are `docs/work/repositories.md` §5 to §8.
+
+```rust
+pub trait GitRunner: Send + Sync {
+    fn run(&self, call: &GitCall, cancel: &Cancel, line: &mut dyn FnMut(&str)) -> Result<GitOutput, GitError>;
+}
+pub struct RealGit;                       // RealGit::new(): GIT_ALLOW_PROTOCOL = `http:https:ssh`, exactly;
+                                          // RealGit::for_tests(TestSetup): adds `file`, for tests only
+pub struct FakeGit { /* a queue of answers, a log of the calls */ }   // not behind a feature: other crates' tests use it
+pub enum Mode { Batch, Interactive }      // Copy; choose_mode(flag, stdin_is_tty, stderr_is_tty) -> Mode, pure
+pub enum CallKind { Version, Clone, HasCommit, FetchTip, FetchCommit, Switch, State, Origin, Orphan, Ancestor, Count, Shallow }
+pub struct GitArg(/* OsString */);        // GitArg::flag(&'static str); GitArg::value(&str) refuses a leading '-'
+pub struct GitCall { pub kind: CallKind, pub args: Vec<GitArg>, pub dir: PathBuf,
+                     pub env: Vec<(OsString, OsString)>, pub mode: Mode, pub timeout: Duration }
+pub struct GitOutput { pub code: Option<i32>, pub stdout: Vec<u8>, pub stderr_tail: Vec<String> }
+pub struct Cancel(/* Arc<AtomicBool> */); // new(), cancel(), is_cancelled()
+pub fn clean_line(raw: &str) -> String;   // pure: CSI, OSC, every control, bidi controls, 300 characters (§6.7 of the design doc)
+
+pub struct Target { pub item: ItemId, pub rid: String, pub address: String,
+                    pub git_ref: Option<String>, pub pin: Option<String>, pub hash: Hash }
+pub struct CloneOptions { pub depth: Option<u32>, pub max_bytes: Option<u64>, pub mode: Mode }
+pub struct UpdateOptions { pub to: Option<String>, pub mode: Mode }
+pub enum CloneState { NoClone, Broken, Elsewhere { origin: String }, NoPin, AtPin { branch: Option<String>, tracked_changes: bool },
+                      Behind(u64), Ahead(u64), Diverged, PinMissing }   // Display writes the sentence; flags: shallow, head on no ref, an operation in progress (rebase, merge, cherry-pick, revert, bisect)
+pub enum CloneOutcome { Cloned { commit: String, pinned: bool }, Moved { commit: String }, AlreadyAtPin, NotMoved(String), PinMissing }
+pub enum UpdateOutcome { Pinned { commit: String, moved: bool }, AlreadyTip, PinnedNotMoved { commit: String, why: String } }
+pub enum GitReport { Cloned(CloneOutcome), Updated(UpdateOutcome), State(CloneState) }
+pub enum GitFailure { BadValue(String), Busy, Git(String), Stopped, TimedOut(Duration), TooBig(u64),
+                      Stale, NotAllowed(String), Store(OpError) }   // Display: the sentence of §6.9 of the design doc
+pub fn inspect(runner: &dyn GitRunner, store_dir: &Path, t: &Target, cancel: &Cancel) -> Result<CloneState, GitFailure>;
+pub fn clone_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts: CloneOptions,
+    cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<CloneOutcome, GitFailure>;
+pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts: UpdateOptions,
+    cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<UpdateOutcome, GitFailure>;
+```
+
+1. **Arguments.** A call is an argument vector, never a shell string. Every value that comes from a
+   store, a typed text or a directory is a `GitArg::value`, which refuses a leading `-` a second
+   time after the pure checks of §4.2; positionals follow `--`; an option with a value is one
+   argument `--option=VALUE`. A call that cannot be built is `GitFailure::BadValue`, and git is not started.
+2. **Environment.** `GitCall::env` is built from nothing and copies only `PATH`, `HOME`, `USER`,
+   `LOGNAME`, `TMPDIR`, `XDG_CONFIG_HOME`, `SSH_AUTH_SOCK`, the proxy variables, `SSL_CERT_FILE` and
+   `SSL_CERT_DIR`; the caller's `GIT_DIR`, `GIT_SSH`, `GIT_EXEC_PATH`, `GIT_CONFIG_*` and the like
+   never reach git. It sets `GIT_ALLOW_PROTOCOL=http:https:ssh`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
+   `GIT_LFS_SKIP_SMUDGE=1`, `GIT_CEILING_DIRECTORIES`, and, in batch mode, `GIT_TERMINAL_PROMPT=0`,
+   empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never` and a `GIT_SSH_COMMAND` with
+   `BatchMode=yes` (interactive: the same without the three that stop a prompt).
+3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
+   `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
+   -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
+   -c color.ui=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`. No `filter.*` key is
+   among them on purpose: the user's own filters run (Q49; `repositories.md` §6.5).
+4. **The calls** (and no other; `D` is `STORE/.noted/repos/ITEMID-RID`, `N` its `.new-` twin, `G(X)`
+   is `--git-dir=X/.git --work-tree=X`; the working directory is `STORE/.noted/repos`):
+
+   | # | Call | Arguments after `git` | Network |
+   |---|---|---|---|
+   | C0 | version | `--version` (below 2.30: refused with a sentence) | no |
+   | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | yes |
+   | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` | no |
+   | C3 | fetch the tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +refs/heads/REF:refs/noted/tip`; if the branch is missing `+refs/tags/REF:…`; with no reference `+HEAD:refs/noted/tip` | yes |
+   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +PIN:refs/noted/pin` | yes |
+   | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT^{commit}` | no |
+   | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
+   | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` | no |
+   | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` | no |
+   | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` | no |
+   | C9 | count | `G(X) HARDEN rev-list --count A..B` | no |
+   | C10 | shallow | `G(X) HARDEN rev-parse --is-shallow-repository` | no |
+
+   `noted` never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc`,
+   `prune`, `remote`, `submodule`, `lfs`, or `config` with a write (C6 reads `remote.origin.url` and
+   nothing else), never edits a file in a clone
+   and never deletes anything in it. It removes only the `N` it made (R4).
+5. **Time.** C1 has `GIT_CLONE_TIMEOUT`, C3 and C3b `GIT_FETCH_TIMEOUT`, every other call
+   `GIT_LOCAL_TIMEOUT` (batch mode only; interactive has none). `Cancel` is polled every
+   `GIT_POLL`. A cancel, a timeout or a clone that grows past `CLONE_MAX_BYTES` sends `TERM` to
+   the child's **process group**, then `CONT`, waits `GIT_STOP_GRACE`, then `KILL`, then waits for the
+   child; `N` is then removed. The supervisor is `noted-git`'s own (about 150 lines, `rustix`).
+6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
+   prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
+7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
+   (`rustix::fs::flock`, an advisory lock taken without waiting, which the kernel drops on exit) keeps two processes off one clone;
+   free space of at least `CLONE_MIN_FREE_BYTES` is checked first.
+8. **One write.** An action runs git **outside every lock of the store** and writes to the store
+   **at most once**: `ops::pin_repository(store, &t.item, &t.rid, PinChange { address, git_ref, pin }, Expect::Hash(t.hash), ACTOR)`,
+   with the `address` and `git_ref` of its `Target`. It reads no item. `clone` writes a pin only
+   for a resource that has none (the HEAD it cloned); `update` and `update --to` are the only
+   actions that move one. **The pin is the only write of this crate to the store.**
+9. **What `clone` and `update` do** is `docs/work/repositories.md` §7.2 and §7.3; what a device
+   shows when the synced pin differs from its clone is §7.5 there. In short: `clone` brings a clone
+   to the pin and moves HEAD only when nothing is lost (no tracked changes; **no rebase, merge,
+   cherry-pick, revert or bisect in progress**, found by `symlink_metadata` of six names in `.git`
+   and no git call; HEAD on a branch, or on a ref); `update` fetches the tip of the reference, pins it when it differs, and moves HEAD under
+   the same rule. C4 carries `--no-overwrite-ignore` (without it git overwrote an ignored file or
+   directory that the target tracks), so a C4 that git refuses is `nothing was moved` with git's
+   first line and the pin of `update` stays written; any text on C5's standard error is read as
+   tracked changes (`repositories.md` §7.3a). C4 names `COMMIT^{commit}`, so that a branch of the
+   clone named like the pin does not take over (git read the branch first and moved to its commit
+   with exit code 0), and C3 and C3b carry `--refmap=`, so that a fetch does not also move
+   `refs/remotes/origin/*` (`repositories.md` §6.2a and §6.4). C7 counts only branches, tags, remote-tracking refs and
+   `noted`'s own `refs/noted/tip` and `refs/noted/pin` (not `refs/stash` or `refs/bisect/*`, which
+   do not keep work; `repositories.md` §6.4), so C3b writes `refs/noted/pin`.
+10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write;
+    `tests/real_git.rs` runs `RealGit::for_tests` against a local repository in a temporary
+    directory, with no network, and needs `git` 2.30 or newer; `network_clone` is `#[ignore]`d.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 6. Command line
@@ -4709,14 +4975,16 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
   more than one column label (§7.3) and every doc of `Store::inconsistent_docs`, `noted.toml`
   itself included (§4.7). It scans first and fixes after the scan, never inside a visitor.
-  `--fix` then raises such an inconsistent store to schema 2 (`ops::raise_schema`, once: one
+  `--fix` then raises such an inconsistent store to schema 2 (**M12:** to the highest level any
+  doc needs, 2 or 3; `ops::raise_schema`, once: one
   hash-checked write of `noted.toml`, in the phases of §5.4 "Planning") and keeps the v1.1
   repair of a derived `todo.state` (an `ops::update_item` with an empty patch and the hash it
   read, for an item whose only problems are `todo.state`). It changes none of the new
   findings, because which edge or label to drop is the user's choice; each is repaired by
   the ordinary op on that todo.
 * `doctor` (text form) prints as its first line the schema that `Store::config` reads before
-  the scan and before any fix: `schema 1` or `schema 2: this store needs noted 1.2 or later`.
+  the scan and before any fix: `schema 1` or `schema 2: this store needs noted 1.2 or later`
+  (**M12:** or `schema 3: this store needs a version of noted that has repositories`).
   The line for schema 1 promises nothing about v1.1: a schema 1 `noted.toml` with schema 2
   content (an empty `[board]` added by hand, say) is one that v1.1 refuses, and the finding
   that follows says so. The problems or `no problems found` follow as in v1.1. `--json` is unchanged,
@@ -4733,7 +5001,10 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   code, the error message and standard output are those of the command. Any command can do
   this, `init`, `board init`, `label define`, `todo needs`, a note of several lines,
   `doctor --fix` and a `sync` that pulled a `noted.toml` of schema 2 among them, also one that
-  fails after the raise; no op returns whether it raised the schema and no op signature
+  fails after the raise; **Changed (M12, D50):** the same observation prints a second sentence
+  when the schema was 1 or 2 and is now 3, on standard error, once: `noted: the store is now
+  schema 3; versions of noted before this one can no longer open it` (`noted repo add` is the
+  command that does it; for a rise from 1 to 3 in one command both lines print, 2 then 3, 2's first); no op returns whether it raised the schema and no op signature
   changes. Nothing is observed, and no store is opened, for a command that opened none before
   it ended, for `init`'s default store (only the directory it creates counts), `clone`,
   `noted` without a command and `noted tui`, `serve`, the server administration commands and
@@ -4748,13 +5019,12 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   and `schema = 2`, the bytes of the schema 2 example of §4.5 (§4.7). A crash between the two
   leaves a valid schema 1 store, which `noted board init` completes.
 
-**M11 commands (D47, D48; WP-153 adds the first block, WP-159 the second).** Both are one line
-of `cli.rs` each and a function of `cmd/todo.rs` and `cmd/items.rs`; neither prints anything
-new on the schema notice above (a repository is schema 2 content and raises as a file does).
+**M11 commands (D47; WP-153).** One line of `cli.rs` and a function of `cmd/todo.rs`; it prints
+nothing new on the schema notice above. (The M11 command `noted repo REF ADDRESS` was never built;
+M12 replaces it, below.)
 
 ```
 noted todo stage add REF NAME [--after STAGE] | rename REF STAGE NAME | mv REF STAGE TO | rm REF STAGE
-noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
 ```
 
 * `todo stage …` closes the gap G7 of §9 "M11" (Parity): a todo's own stages can be added,
@@ -4767,18 +5037,56 @@ noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
   needs at least one stage", `OpError::LastStage`). `ops::replace_stages` has no command: it is the browser's one-write save of a
   draft, and the CLI's steps are single. `todo needs` and `todo note` are the v1.2 commands
   that set needs and a note.
-* `repo` reads the item's hash first (the help of `ADDRESS` says "do not put a password or a token in the address", D49), calls `ops::add_repository` and prints
-  `added RID: TITLE (ADDRESS)`, where `TITLE` is the title given, else the last part of the
-  address without `.git`. It refuses a bad address, ref, folder or web address with the
-  sentence of the check (`noted: error: …`, exit 1) and writes nothing. There is no edit
-  command, as there is none for links; `noted edit` edits the file. `unlink REF RESOURCE`
-  removes a resource of any kind (for a repository it prints only `removed RID`);
-  `archive` skips a repository as it skips a file. `show` lists a repository as
-  `ID repo TITLE ADDRESS [ref REF] [folder DIR]` followed by the line `  clone COMMAND`
-  (`Repository::clone_command()`; when that is `None` the line is `  this address fails its check:
-  SENTENCE` and there is no command, or, when no check failed and a reference has no folder to be
-  checked out in (§5.4), `  no clone command: the address names no folder to check out in`), and with `--json` as an object with `git`, `git_ref`,
-  `git_path`, `git_web` as stored and no `url`; `ls --json` is unchanged.
+
+**Repository commands (M12, D48, D50 to D53; WP-176).** One command with six subcommands, in
+`cli.rs` and `cmd/repo.rs`, the form of `noted label` and `noted workflow`; the only commands of
+the binary that start `git`, through `noted-git` (§5.8). `ITEM` is an item reference; `RID` is the
+resource's six-character id and may be left out when the item has exactly one repository (with
+two the error names both: `item 01J… has 2 repositories; name one: r4m7qa (noted source), k2x9pd (docs)`).
+
+```
+noted repo add ITEM ADDRESS[#BRANCH] [--title TEXT] [--note TEXT]
+noted repo edit ITEM [RID] [--address A] [--branch B | --no-branch] [--title TEXT] [--note TEXT]
+noted repo clone ITEM [RID] [--depth N] [--max-size SIZE] [--batch | --interactive]
+noted repo update ITEM [RID] [--to COMMIT] [--batch | --interactive]
+noted repo status ITEM [RID]
+noted repo path ITEM [RID]
+```
+
+* `add` and `edit` read the item's hash first (as `link` does), call `ops::add_repository` or
+  `ops::edit_repository` and **run no git**. The help of `ADDRESS` says "do not put a password or a
+  token in the address". A bad address or branch is refused with the sentence of its check
+  (`noted: error: …`, exit 1) and nothing is written; `add` prints `added repository RID to item ID`;
+  `edit` of an address or branch prints `the pin was dropped; noted repo update pins again`; for an
+  `http://` address `add` and `edit` also print `noted: note: ` and `HTTP_NOTICE` on standard error. `add` is
+  the command that raises a store to schema 3 and so the one that prints the schema notice above.
+* `clone` and `update` are `noted_git::clone_repository` and `update_repository` (§5.8): the
+  CLI reads the item once at the start, builds the `Target` with its hash, passes `RealGit`, and
+  prints the cleaned progress (one rewritten line on a terminal, one line per ten percent and at most
+  one a second otherwise; in interactive mode git writes its own). `--batch` and `--interactive` follow
+  `choose_mode` (interactive when stdin and stderr are terminals, never with `--batch`).
+  `--max-size` takes `500M` or `8G` (up to 64 GiB). `update --to COMMIT` pins a commit of the
+  user's choice, 40 or 64 hex digits, never a name.
+* `status` runs `noted_git::inspect`: local calls only, **never the network**, no git at all when
+  there is no clone. `path` prints the clone's directory and nothing else, runs no git, and exits 1
+  with `no clone on this device (noted repo clone …)` when there is none.
+* **Exit codes:** 0 the command did what it was asked (including `already at the pin`); 1 it failed
+  or refused (`noted: error: …`); 2 a usage error. A script that wants to know whether a clone is at
+  its pin reads `status`.
+* There is no `noted repo remove`: `unlink ITEM RID` removes a resource of any kind and, for a
+  repository, prints `removed repository TITLE; a clone on a device stays there`; **the clone is
+  never deleted by `noted`** (Q47). `archive` skips a repository as it skips a file; `link` stays for
+  `http(s)` addresses (a repository address given to it is refused with `use noted repo add`).
+  `show` lists a repository as `ID repo TITLE ADDRESS [branch REF] [pin SHORT]` followed by the line
+  `  clone COMMAND` (`Repository::clone_command()`; when that is `None` the line is `  this address
+  fails its check: SENTENCE` and there is no command), and with `--json` as an object with `git`,
+  `git_ref` and `git_pin` as stored and no `url`; `ls --json` is unchanged.
+* `doctor` runs no git (R1). It adds a **problem** (the second class, §4.2 rule 3) for a stored
+  address, branch or pin that fails its check (`items/….md: resources[0].git: the address has a user
+  name or password`), one for a `git_ref` or `git_pin` on a resource that has no `git` (R170-9:
+  `resources[0].git_ref: a repository key on a resource that has no git; it is kept and not used`), the finding `PATH needs schema 3 and noted.toml says 2` for a store that
+  holds a repository under a lower schema, and a **note** for each directory of `.noted/repos/` that
+  no resource names (`may be removed with rm -r`) and for each `.new-*` an interrupted clone left.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -6338,8 +6646,9 @@ says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The
   **Changed (v1.2):** the editor also edits stage texts, resource notes and workflow stage
   descriptions, and `#` edits labels in Item and Board as the key table says.
 
-**M11: the move outline, the stage graph as a focus and repositories (D46 to D49;
-`ui-rework-2.md` §2.6, §3.2 and §4.2 have the pictures).** The routing of "Keys (v1.2)" is
+**M11: the move outline and the stage graph as a focus (D46, D47;
+`ui-rework-2.md` §2.6 and §3.2 have the pictures; the repository bullet of M11 was never built and is
+replaced by "Resources (M12)" below).** The routing of "Keys (v1.2)" is
 unchanged; the keys below are added to `keymap::BINDINGS` by the package named, and the table
 "Keys (v1.3)" is not edited.
 
@@ -6376,37 +6685,66 @@ unchanged; the keys below are added to `keymap::BINDINGS` by the package named, 
   new keys is false in compact mode, which keeps v1.2's list. `ops::replace_stages` has no TUI request: each edit here is one
   complete, valid gesture, so there is no draft to save (Q40 lets the owner drop this part
   without changing anything else).
-* **Repositories (D48; WP-159).** In the Resources panel a repository is a row and two lines:
-  the kind word `repo`, the title (else `directory()`, else the
-  host), the host, the parts (`main  docs/`), the address, and the clone command
-  (`Repository::clone_command()`), which the terminal can select; when that is `None` the
-  second line is the sentence of the failed check ("this address fails its check: …") or, when
-  no check failed and a reference has no folder to be checked out in (§5.4), "no clone command:
-  the address names no folder to check out in", and there is no command. The panel's empty line reads
-  `No resources. a adds a link, g a repository, f attaches a file.` The keys, with the panel
-  focused (the routing of this section's "Resources (v1.3)" applies), and each request carries
-  the item's hash as drawn:
-
-  | Key | Does | Request |
-  |---|---|---|
-  | `g` | add a repository: prompts for the address (the prompt's label says "no password or token in the address"), the title (empty: none), the branch, tag or commit (empty: none) and the folder (empty: none); no prompt for the web address (it is set in the browser or in the file, and a repository added here has none) | `OpRequest::AddRepository` |
-  | `r` | edit the selected resource; for a repository the address, then the title, the ref and the folder, each prefilled; the stored web address is sent back unchanged | `OpRequest::EditResource` (with `ResourcePatch::repository`) |
-  | `e`, `d` | edit the note; remove (asks first: "remove repository TITLE?"), as for any resource | `OpRequest::SetResourceNote`, `OpRequest::RemoveResource` |
-  | `o` | the stored web address, else the address when it is `http(s)`, in the system browser (`Effect::OpenUrl`); with none the status line says "no web address; the address is in the panel" | `Effect::OpenUrl` |
-
-  `x` (archive) and `s` (save a copy) are not offered on a repository: `offers` is false. A
-  refused address, ref, folder or web address is the status line's sentence and the prompt
-  stays open with what was typed; a stale hash reloads the item and says "changed meanwhile".
-  The TUI runs no `git` and puts nothing on the clipboard (Q41). In the Items view's preview
-  `links()` (`views/items.rs` line 1061) lists a repository that has an `open_url()` as a row
-  (the title, else the address; `Effect::OpenUrl(open_url)`); one with none is only in the Item
-  view's panel, because the list is a list of things to open.
+* **Repositories** are "Resources (M12)", below this list.
 * **Parity (M11).** The table of `ui-rework-1.md` §10 gets one new gap and closes it in the
   same milestone: **G7**, the command line could not add, rename, remove or move a todo's own
   stages (`noted todo` has `ls`, `set`, `tick`, `cancel`, `reopen`, `needs` and `note`); WP-153
   adds `noted todo stage` (§6). Every other action of M11 is in the browser, the TUI and the
   CLI as `ui-rework-2.md` §6.4 lists (the exemptions are those of D43: dragging, live graphs and
   previews, live filtering and the copy button). G1 to G6 of Q29 stay open.
+
+**Resources (M12): repositories in the TUI (D48, D52, D53; `docs/work/repositories.md` §10; WP-177a
+the panel, the two ops and the copy keys, WP-177b the git worker and its keys).** The routing of
+"Keys (v1.2)" is unchanged; the keys below are added to `keymap::BINDINGS` by the package named,
+which checks them against the existing ones, and the table "Keys (v1.3)" is not edited. In the
+Resources panel a repository is a row of three lines, drawn with `widgets::panel::Panel` and the
+theme (no new colour, no reversed cell; `ui.ascii` and `NO_COLOR` as for every row):
+
+```
+╭ Resources 2 ─────────────────────────────────────────────────────────────╮
+│  link   Design notes                                       example.org   │
+│  repo   noted source                                       example.org   │
+│         git@example.org:team/noted_rs.git  main                          │
+│         pin 4f0b6a5 · clone on this device · s checks it                 │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+The kind word is `repo`; the title is the title, else the host. The third line is **built
+without git** (R1): the pin from the item, and `clone on this device` or `no clone on this device ·
+c clones it` from `Snapshot.clone_dirs`. After an `s`, `c` or `u` of this session the line shows
+the state sentence of `CloneState` instead, with `(checked just now)` until the next reload of the
+item. A stored value that fails its check is drawn as text with `this address fails its check: …`
+and no action except `r`, `e` and `d` is offered. The panel's empty line reads `No resources. a
+adds a link, g a repository, f attaches a file.` With the panel focused, each key is an entry of
+the command section only while its `offers` is true, and each request carries the item's hash as
+drawn:
+
+| Key | Does | Request or effect |
+|---|---|---|
+| `g` | add a repository: prompts for the address (`#BRANCH` allowed; the label says "no password or token in the address"), then the title (empty: none); for an `http://` address the message that reports the add ends with `HTTP_NOTICE` (`r` too) | `OpRequest::AddRepository` |
+| `r` | edit the selected repository: the address (with `#BRANCH`, prefilled), then the title | `OpRequest::EditRepository` |
+| `c` | clone, or bring an existing clone to the pin (`clone_repository`) | `Effect::Git(GitRequest::Clone)` |
+| `u` | update: asks first (`fetch REF and pin its tip? (y)`, because it writes the pin), then `update_repository` | `Effect::Git(GitRequest::Update)` |
+| `s` | the state of the clone (`inspect`; local only) | `Effect::Git(GitRequest::Status)` |
+| `p` | copy the path of the clone (OSC 52) | `Effect::Copy` |
+| `y` | copy the command `noted repo clone ITEM RID`, the way to do the same clone where git may ask for a password | `Effect::Copy` |
+| `e`, `d` | edit the note; remove (asks first: `remove repository TITLE? A clone on a device stays there.`), as for any resource | `OpRequest::SetResourceNote`, `OpRequest::RemoveResource` |
+
+`x` (archive) and `o` (open) are not offered on a repository, and `s` means "save a copy" on a
+file and "state" on a repository (the panel's `offers` tells them apart, as for `x`). A refused
+address or branch is the status line's sentence and the prompt stays open with what was typed; a
+stale hash reloads the item and says `changed meanwhile`. **Git while the TUI runs.** There is
+one git job at a time (a second press says `git is busy (Esc stops it)`), on the `GitWorker` of
+§5.6; the status line shows the cleaned progress (`cloning example.org:team/noted_rs.git:
+Receiving objects 41%`); `Esc` with the panel focused cancels it (a prompt, an editor or a pop-up
+gets `Esc` first), and the command section has `Stop git` while a job runs, so it can be stopped
+from another view; a stopped clone removes its `.new-` directory and says `stopped; nothing was
+kept`. `GitDone` shows the report in the status line and asks for `Effect::Reload` when the pin was
+written. **Git never asks for a password here:** the child is in batch mode (stdin `/dev/null`,
+no prompt, `BatchMode`), so nothing is written to or read from the TUI's terminal; the failure
+sentence ends in the command, and `y` copies it (Q46 offers suspending the TUI instead). In the
+Items view's preview `links()` lists no repository (it lists things to open, and M12 has no web
+address).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -6498,8 +6836,8 @@ allow_private = false
 | `POST /items/{id}/stages` | add, rename, reorder, remove stages |
 | `POST /items/{id}/state` | cancel or reopen |
 | `POST /items/{id}/resources`, `POST /items/{id}/resources/{rid}/archive` | add a link; archive it |
-| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart). M11 (D48): the edit also takes the four `git` fields of a repository |
-| `POST /items/{id}/repositories` | M11 (D48): add a repository (address, ref, folder, web address, title) |
+| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart). |
+| `POST /items/{id}/repositories`, `POST /items/{id}/repositories/{rid}` | M12 (D48, D53): add and edit a repository (address, branch, title, note); the edit drops the pin when the address or the branch changes; no route writes a pin or runs `git` |
 | `GET /items/{id}/move?q=` | M11 (D46): the wider parent browser, a page; `POST /items/{id}/move` is unchanged |
 | `GET /items/{id}/workflow`, `POST /items/{id}/workflow`, `POST /items/{id}/workflow/preview` | M11 (D47): a todo's own stages as a graph editor; one save, one hash; the preview writes nothing |
 | `GET /todos?view=&tag=&workflow=&q=&sort=` | todo list with progress bars |
@@ -7164,8 +7502,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   **Write** and **Read**; the switch stays "Preview", and v1.1's second submit button
   "Preview" is the no-script path, as before.
 
-**Parent tree, the stage page and repositories (M11, D46 to D49; `ui-rework-2.md` §2 to §4 has
-the wireframes).**
+**Parent tree, the stage page (M11, D46, D47; `ui-rework-2.md` §2 and §3 have the wireframes) and
+repositories (M12, D48, D53; `docs/work/repositories.md` §11).**
 
 * **Parent tree (D46).** One function, `parent_tree(&ParentTree) -> Html`
   (`ParentTree { index, name, chosen, exclude, query, place }`, pure given an `Index`; `place` is
@@ -7298,25 +7636,38 @@ the wireframes).**
   stays and gets a last choice "None, my own stages" (value `-`, which is no slug, so it cannot
   clash with one; the server maps it to `own_stages`, D47, Q42); every todo has a stage, D6). The item page's per-stage
   forms (`stages::stage_controls`) stay as they are.
-* **Repositories (D48, D49).** The item page's Resources section gets the third button "Add
-  repository" beside "Add link" and "Attach file": a pop-over with its own form (`POST
-  /items/{id}/repositories`): Address (required, `name=git`; the hint "Do not put a password or a token in the address" stands under it), Title, "Branch, tag or commit"
-  (`git_ref`), "Folder in the repository" (`git_path`) and, under a "More" disclosure, "Web
-  address" (`git_web`). A repository card (`data-repo`) shows: the label "Repository", the title
-  (else `directory()`, else the host), the host, the address, the
-  parts ("branch main · folder docs/"), the clone command in a `code[data-clone]`
-  (`Repository::clone_command()`; selectable without a script), the note, and the buttons
-  Copy (`data-copy`: a script gesture that copies the text of the `data-clone` of the same card
-  and says so in the toast; without the script the button is absent), **Open** (a link to
-  `open_url()`, `rel="noopener noreferrer"`, only when there is one), Edit and Delete (pop-overs
-  with their own forms, Edit with the four fields, as for a link). There is no "Archive" and
-  no download. A card whose stored address or reference fails the check (a hand edit:
-  `clone_command()` is `None`) is drawn with the address as text, the sentence "this address fails
-  its check" with the check's reason, no `code[data-clone]`, no Copy, and Edit and Delete as
-  usual; a card whose `clone_command()` is `None` with both checks passed (a reference and no
-  folder to name, §5.4) shows the address, the parts and the line "no clone command: the address
-  names no folder to check out in", with no `code[data-clone]` and no Copy; a web address that fails its check is text and not an `href` (`open_url()` skips it). The browser lists an item's resources only
-  on the item page (the Items peek shows none), so no other page changes.
+* **Repositories (M12, D48, D53; WP-178; replaces the M11 bullet, which was not built).**
+  **What the server knows:** what is stored, the address, the branch or tag, the pin, the title
+  and the note. **It runs no `git`, contacts no address and cannot see a clone** (`noted-server`
+  does not depend on `noted-git`): whether a clone exists on any device, where, at which commit and
+  whether it is clean are facts of a device that no store holds (R2, R6). The card says it in one
+  sentence, always: `Clones are made on a device with noted; this page cannot see them.`
+  The item page's Resources section gets the third button "Add repository" beside "Add link" and
+  "Attach file": a pop-over from `pages::layout::pop` with its own form (`POST
+  /items/{id}/repositories`) that carries the item's `hash`: Address (required, `name=address`; a
+  `#BRANCH` is allowed; the hint "Do not put a password or a token in the address" stands under
+  it, and a second line "an http address is not encrypted: use https if the host has it"), Branch or tag (`name=branch`, optional), Title and Note. A repository card (`data-repo`)
+  shows: the label "Repository"; the title (else the host and path of the address); the address as
+  text (with `HTTP_NOTICE` as one more line when the address is `http`; no new hook);
+  `branch main` or `default branch`; `pinned 4f0b6a5` (the whole id in a `title` attribute,
+  in `data-pin`) or `not pinned yet`; **the command that makes a clone**, `code[data-clone="noted"]`:
+  `noted repo clone ITEMID RID` (`Repository::clone_command()`, the full item id); under a
+  `<details>` "Without noted", `code[data-clone="git"]`, `Repository::git_command()` (every value
+  in single quotes, `'` written `'\''`, §5.4); a Copy button for each (`data-copy="noted"` or
+  `"git"`, a script gesture that copies the text of the `[data-clone]` of the same `[data-repo]` and
+  says so in the toast, absent without the script: the text is selectable); the note; and Edit and
+  Delete (pop-overs with their own forms: Edit has the fields of Add and says "Changing the
+  address or the branch removes the pin."; Delete's confirmation says "Remove this repository from
+  the item? A clone on a device stays there."). **No Open** (M12 has no web address, Q48), no
+  Archive, no download. A card whose stored address, branch or pin fails its check (a hand edit or a
+  merge: `clone_command()` is `None`) is drawn with the value as text, the sentence "this address
+  fails its check" with the reason, no `code[data-clone]`, no Copy, and Edit and Delete as usual: a
+  command is never built from a value that failed. A 409 or 422 draws the item page again with the
+  pop-over open, the typed text and `data-unsaved`; every action is a form and works without a
+  script. A `#` in the address together with a different filled `branch` is 422 `two branches
+  given`. **No route writes a pin**, and the page renders its Markdown within one
+  `render::page_budget()`. The browser lists an item's resources only on the item page (the Items
+  peek shows none), so no other page changes.
 
 ### 10.3 Layout and mobile rules
 
@@ -7876,15 +8227,26 @@ form post without JavaScript.
   | `data-tree-parent` | a row (`li`) below the top of the tree; the id of the row above it as value (R154-1: the markup stops nesting at 32 levels, so the elements around a row are not its ancestors) | `parents.js` |
   | `data-origin` | the line "Started from …" (or "These stages belong to this todo.") of the stage page | tests |
   | `data-effects` | the list "What saving does" of the stage page; it is part of the preview fragment, beside the graph's `data-dag`, so `dag.js` replaces it with the graph (`drawing.innerHTML`) and reads nothing of its content. Its presence is read once, when `dag.js` starts, to tell the stage page from the Workflows page: on the stage page the only stage left cannot be removed (D6), and a preview that answers 422 and so draws no list does not change that | `dag.js` (presence, at start), tests |
-  | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
-  | `data-clone` | the `code` that holds the clone command | `ui.js` |
-  | `data-copy` | the Copy button; the script copies the text of the `data-clone` in the same `data-repo` | `ui.js` |
 
-  **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters).
+  **Gone:** the value `parent` of `data-pick` (the picker stays for labels and filters). The three
+  hooks `data-repo`, `data-clone` and `data-copy` that this table listed were never used by any
+  markup or script; M12 declares them again, with these meanings, below.
   `data-draft`, `data-unsaved`, `data-dag` and the other hooks of the workflow editor are
   those of v1.3 and the stage page uses them as the Workflows page does; `js/dag.js` is not
   changed (it posts the form to its `action` plus `/preview` and replaces the content of the
   region around `[data-dag]`, which is why the effects list is in the fragment).
+* **Hooks of M12 (D48, D53),** declared by WP-170 and frozen with WP-178's first commit, which writes
+  the markup (a package that finds one wrong stops and reports it):
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-repo` | a repository's card; the resource id as value | tests, `ui.js` |
+  | `data-clone` | the `code` that holds a command; the value `noted` or `git` | tests, `ui.js` |
+  | `data-copy` | the Copy button; the same value says which command; the script copies the text of the `data-clone` with that value in the same `data-repo` | `ui.js` |
+  | `data-pin` | the element that holds the pin's text; the full id in its `title` | tests |
+
+  `js/ui.js` finds all four by these hooks and names no class; the Copy gesture is a line of
+  `ui.js` (WP-178 owns it). `js/core.js` and `window.noted` do not change.
 * **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
   with its controls open; 900 and 1100 px for the desktop layout's edges; 390 and 320 px only
   to see that every action is still reachable (the compact layout is polished later, with the
@@ -9299,8 +9661,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * The rest: no change.
 
 **Changed (M11):** the tests of M11 (PLAN.md, M11; `docs/work/ui-rework-2.md` §6.5). The rules
-above hold. No fixture file changes (a test makes a repository with `ops::add_repository` on a
-copy of `store-v12` or `store-basic`, a todo's stages with the fixture's todos), every case runs
+above hold. No fixture file changes (a todo's stages are tested with the fixture's todos; the repository
+cases of the M11 plan were never built and are the tests of M12, below), every case runs
 without a network, a terminal or a browser except the Chromium suite (`#[ignore]`) and
 `node --check`, a case is accepted only by its owner and a later package may extend it, never
 weaken it. Each case below names the package and the file it goes in.
@@ -9375,85 +9737,7 @@ weaken it. Each case below names the package and the file it goes in.
   `workflow=-` for a note is 422; the TUI's chooser lists the entry last and sends
   `own_stages: true` in `OpRequest::Create`; the Board's and the Items page's Workflow filters
   list no entry for it and a filter on a slug does not match it.
-* **Repositories, core** (WP-157a the format, WP-157b the checks and the ops;
-  `noted-core/tests/repository.rs` new (WP-157b), and the third block of `item_format.rs` becomes
-  four (WP-157a)). *Format and sync (WP-157a):* the fourth block of §4.2 parses to the item that
-  `Item::to_bytes` writes back byte for byte; `Resource::kind`; an item with two of `url`, `file`
-  and `git` is a problem of `validate`, one with none is `FormatError::Field`; a `git_ref`,
-  `git_path` or `git_web` with no `git`, and an `archive` or `archived_at` on a repository, are
-  problems of `validate` too, and `validate` reports no other problem of a repository (exactly
-  three kinds, none for an address); the key order of the writer; an unknown key survives;
-  `needs_schema_2` and `required_schema` (the pre-filter finds `git` and the authoritative check
-  agrees, also for a quoted key `"git"` and for an inline table; an item whose front matter only
-  has `git` in a github URL or a title is parsed and not raised, and one whose body mentions a git
-  host is not even parsed) on a schema 1 copy of
-  `store-basic`; `merge3` of two sides that edit different keys of one repository gives both, of
-  two sides that edit the same key conflicts as for `url`, and a side that changes a link into a
-  repository and one that edits its `url` is unmergeable (both copies kept); a sync round between
-  two stores carries the item (the existing test harness, no blob); **the stuck round**
-  (§4.7 "Git resources" (c)): a remote that answers the PUT of the item with 422 `invalid`, as a
-  build before M11 does, ends the round at that item in both directions, with nothing parked and
-  nothing lost (the `Probe` of `noted-sync/tests/sync.rs`); **an item whose stored `git` fails a
-  check** (a hand-edited `--upload-pack=…`, a `file://` address, a `git_ref` of `-x`, a `git_web`
-  of `javascript:…`) **is read, `Item::validate` reports nothing for it, and `Store::write` and a
-  sync round carry it byte for byte**, while a stored `url` that is not an `http(s)` URL is still
-  a problem of `validate` that refuses the write (the contrast of §4.2 rule 4); the v1.1 case of
-  `noted-sync/tests/schema.rs` (`#[ignore]`, `NOTED_V11`) gains a repository, in the two steps of
-  §4.7 "Git resources" (b).
-  *Checks and ops (WP-157b):* `check_address` accepts the forms of D49 and refuses `file://`,
-  `ext::`, `git+ssh://` and `ssh+git://` (the sentence names the typed scheme and says `ssh://`),
-  a leading `-`, whitespace, control characters, each of `\ < > " ` { } | ^ # ?`, a
-  user with a password, a token in the user part of an `https` address, an empty host, a host that
-  starts with `-`, **a scp-like address with a one-letter host (`C:x`, `c:path`)**, brackets that
-  do not close or hold something other than hexadecimal digits, `:` and `.` (`[::1:path`,
-  `[]:path`, `[zz]:path`), a string of `MAX_GIT_ADDRESS_BYTES + 1` bytes, and accepts
-  `git@host:path`, **`[::1]:path`, `git@[::1]:path`, `ssh://[::1]/path` and
-  `https://[::1]:8443/path`, and `ssh://c/path` (a one-letter host is refused only in the
-  scp-like form), and `https://host/0123456789abcdef/repo.git`, which holds a token that no check
-  can see (D49: the test documents the limit)**; `check_ref` and
-  `check_folder` accept and refuse what §4.2 rule 2 lists (including `..`, `@{`, a trailing
-  `.lock`, a leading `/`); `clone_command` is, character for character, ``git clone -- 'https://host/a/repo.git' 'repo'``
-  without a ref, ``git clone -- 'https://host/a/repo.git' 'repo' && git -C 'repo' checkout 'main' --``
-  with the ref `main`, ``git clone -- 'git@host:group/repo' 'repo' && git -C 'repo' checkout 'v1.2' --``
-  for the scp-like form, and ``git clone -- 'https://host/a/repo/.git'`` for the address whose DIR
-  is `None` and no ref; **it is `None` for that address with a ref, although both checks pass**
-  (the front ends then say "no clone command: …", §5.4); it quotes every value always, so an
-  address with a `'` (`'https://host/it'\''s'`), a `$` or a `;` and also a DIR `~jo`
-  (`https://host/~jo`) and a ref `=x`, which a bare word would let zsh expand, come out as
-  `'~jo'` and `'=x'`; and is **`None` for a stored address `--upload-pack=touch x`,
-  for a stored address `-x`, for a stored `file://` address and for a stored ref `-x`** (the
-  item is read, so these values reach it), and never returns an argument that is read as an
-  option; `open_url` for a stored web address, an `https` address, an `ssh` address and a
-  scp-like address, and `None` for a stored web address `javascript:alert(1)`; `directory()` is `repo` for
-  `https://host/a/repo.git`, `git@host:group/repo`, `https://host/a/repo.git/`,
-  `https://host/a/repo/` and `git@host:repo.git`, is `~jo` for `https://host/~jo`, and is `None`
-  for `https://host/a/repo/.git`, `https://host/a/..`, `https://host/a/.`, an address with no
-  path (`https://host`) and a stored address that fails its check; `add_repository` raises `noted.toml` in
-  the same batch (the batch's paths are exactly the item, its log is not touched because no
-  event is written, and `noted.toml`), refuses what the checks refuse with the key of each part,
-  and writes nothing when stale; `edit_resource` with `repository` replaces the four parts and
-  refuses a `url` for a repository, a `repository` for a link or a file; `set_archive` refuses a
-  repository; **an item whose stored `git` fails its check** (as above) **has its title edited
-  through `ops::update_item`, its resource's title through `edit_resource` with `repository:
-  None` and its resource's note through `set_resource_note`, each succeeding and writing the
-  address, reference, folder and web address back byte for byte; an `edit_resource` that sets a
-  bad part is refused with its key**, so a failing stored part is a diagnostic of the second
-  class and refuses nothing (the listing by `noted doctor` is WP-159's, below).
-* **Repositories, browser** (WP-158; `noted-server/tests/repositories.rs`, new): the pop-over of
-  "Add repository" posts to `POST /items/{id}/repositories` with the item's hash and creates the
-  card (`data-repo`, title, host, parts, `code[data-clone]` with the text of `clone_command`
-  (a stored bad address: the address as text, "this address fails its check", no `data-clone`
-  and no `data-copy`; an address with a ref and no folder, `https://host/a/repo/.git`: the line
-  "no clone command: the address names no folder to check out in", no `data-clone`, no `data-copy`),
-  Open only with an `open_url`, no Archive, no download); a 409 and a 422 draw the item page
-  with the pop-over open, the typed text and `data-unsaved`; the same for Edit
-  (`POST …/resources/{rid}` with the four fields) and Delete; a bad address is refused with the
-  op's sentence; the card of a stored bad address is drawn as text with "this address fails
-  its check" and no Open; the Address field has its hint; no other page lists it (the Items peek shows no resources); `data-copy` is a
-  script gesture: without the script the button is not in the markup, `ui.js` passes
-  `node --check`, and the Chromium cell checks that Copy puts the command on the clipboard and
-  says so in the toast.
-* **TUI** (WP-155, WP-159, WP-160; `noted-tui/tests/items.rs`, `item.rs`, `architecture.rs`):
+* **TUI** (WP-155, WP-160; `noted-tui/tests/items.rs`, `item.rs`, `architecture.rs`):
   *outline* (WP-155): the rows of the move prompt for `store-v12` as `render_to_string` at
   160×45 and 120×40 (indent, "(now)", "Top level", the item and its subtree absent, "in PARENT"
   at depth seven, an id for a shared title); typing filters by the row as drawn, the matching
@@ -9462,15 +9746,8 @@ weaken it. Each case below names the package and the file it goes in.
   drawn and `Placement::Last`, except that Enter on the current parent's row ("(now)", or "Top
   level" for a root item) sends no request, writes nothing and says "already under TITLE" or
   "already at the top level" as information; with `ui.ascii` and `NO_COLOR` no cell has a colour that the
-  theme does not give; 80×24 still shows every row narrower. *Repositories* (WP-159): the
-  panel's rows, the empty line, `g` (its address prompt carries the hint of D49), `r`, `e`, `d` and `o` with the hash as drawn, `x` and `s` not
-  offered on a repository, a refusal keeps the prompt and the typed text, a stale hash reloads
-  and says "changed meanwhile", `o` with no `open_url` says so; the Items preview's `links()` lists
-  a repository that has an `open_url()` and none that has not; `OpRequest::AddRepository` is
-  performed by `perform`; the CLI `noted repo` (its `--help` carries the hint of D49), `show`, `show --json`, `unlink` and `archive` in
-  `noted/tests/repo_commands.rs` (new), and `noted doctor`, which lists each stored part that
-  fails its check (an address `--upload-pack=…`, a `file://` address, a ref `-x`, a web address
-  `javascript:…`) with its key and the sentence of the check (§4.2 rule 4). *Stage graph* (WP-160): `Tab` moves the focus between the
+  theme does not give; 80×24 still shows every row narrower.
+  *Stage graph* (WP-160): `Tab` moves the focus between the
   list and the graph, the arrows and `hjkl` walk along the edges as `graph_step` does (the
   tests of `graph_step` move with it to `widgets/graph.rs` and keep their assertions), a list
   key acts on the focused node, no graph focus where no graph is drawn (the rule of §9 "Items");
@@ -9478,7 +9755,7 @@ weaken it. Each case below names the package and the file it goes in.
   new): each is one `edit_stages` call, a stale hash and the last stage are exit 1 with the
   op's message and nothing written.
 * **What changes in the present tests (M11).** Only the tests that read the parent control
-  (and the kind counts of resources) change; each is changed by the package named, in the wave
+  change; each is changed by the package named, in the wave
   in which it would first fail, with the invariant that holds after it. The list comes from a
   search of `crates/*/tests` and `crates/*/src` at `83e90c0` for `data-pick=parent`,
   `[data-pick='parent']`, `select[name=parent]`, `input[name=parent]`, `"— "`, `parent_picker`,
@@ -9496,11 +9773,10 @@ weaken it. Each case below names the package and the file it goes in.
     (`ops.rs:59`), one a pattern (`noted-tui/src/views/item.rs:124`, `NewItem { place, .. }`, which
     compiles as it is) and 57 literals; read one by one, 54 of those have a `..` and exactly these
     three do not. WP-153 repeats the grep before it reports and names any further hit.
-  * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s
-    (§4.2 only gains the fourth block that WP-157a compares); `ui_parts.rs`, whose picker cases
+  * *Unchanged, on purpose.* The fixtures; `item_format.rs`'s three blocks and `config.rs`'s;
+    `ui_parts.rs`, whose picker cases
     use the string `"parent"` only as the name of a generic picker (the component stays for
-    labels and filters); every test of `noted-sync` except those that gain a repository
-    (WP-157a: the round trip, the stuck round and the v1.1 case) and the one test literal; the
+    labels and filters); every test of `noted-sync` except the one test literal; the
     event tests; every TUI snapshot outside `items__*` and `item__*`; `board.rs`'s `m` cases (the
     Board's `m` moves a card to a column and `tests/item.rs`'s `m` is the archive preview's scroll;
     neither is the parent prompt).
@@ -9529,22 +9805,205 @@ weaken it. Each case below names the package and the file it goes in.
     still does nothing), with `Msg::Paste` and typed keys; `items.rs`'s `m` case (839) only
     checks that the key is offered and does not change; the `items__*` snapshots that show the
     move prompt are re-rendered (cell for cell outside the prompt).
-  * WP-157a, wave 4: the four test literals that build a `Resource`
-    (`noted-sync/tests/sync.rs` 3341, `noted-core/tests/schema.rs` 462, and the tests of
-    `noted-core/src/item.rs` and `noted-core/src/ops/labels.rs`) gain `git: None, git_ref: None, git_path: None, git_web:
-    None`; the bodies that build one (`add_resource`, `attach_file`, the reader, `merge_resource`)
-    set the fields: the same item bytes as before, the same assertions. `item_format.rs` gains a
-    fourth comparison and changes no assertion.
-  * WP-158 and WP-159, wave 6: the cases that count the kinds of resources read `kind()` and
-    three kinds (`item_page.rs` and `noted-tui/tests/item.rs` resource cases; `show` of
-    `noted/tests/files_commands.rs`): a link, a file and a repository are told apart and listed as
-    before for the two old kinds; the "Resources" panel's snapshots with a repository are new, the
-    ones without one are unchanged.
   * WP-161, wave 7: `browser.mjs` `chooseParent` (2339 to 2352) and `parentPop`, which read
     `[data-pick=parent]`, read the tree: open the pop-over, optionally Find, tick the row by its
     `data-tree-item`, press Move; the cells keep proving that a parent is chosen from the item
     page and from the editor, that Cancel writes nothing and that a stale save keeps the choice.
   * The rest: no change.
+
+**Changed (M12): the tests of M12** (PLAN.md, M12; `docs/work/repositories.md` §12). The rules above
+hold. **No fixture file changes**: a test makes a repository with `ops::add_repository` on a copy of
+`store-v12` or `store-basic`, and a store at schema 3 by editing the `noted.toml` of a copy (WP-171,
+before any op writes level 3). Every case runs without a network, a terminal or a browser, except
+the Chromium suite (`#[ignore]`), `node --check`, and the **real-`git` tests**, which run a local
+`git` (2.30 or newer, on `PATH`) against a repository made in a temporary directory with `git`
+itself; where `git` is missing they **fail** with `these tests need git 2.30 or newer on PATH`
+(an `#[ignore]` would hide the one layer that shows the hardening works). Two cases are
+`#[ignore]`d, each with its reason: `network_clone` (needs the internet and `NOTED_TEST_REPO`) and
+the compatibility case with the older binary (`NOTED_V12`). A case is accepted only by its owner and
+a later package may extend it, never weaken it.
+
+* **Schema levels** (WP-171; `noted-core/tests/schema.rs`, `noted-sync/tests/schema.rs`,
+  `noted-server/tests/sync_api.rs`): `config::SCHEMA == 3`, `MIN_SCHEMA == 1`; a copy of `store-v12`
+  whose `noted.toml` says 3 opens, syncs with a server that says 3, `doctor` prints `schema 3: …`
+  and finds nothing, and one that says 4 is `StoreError::Schema` with `the store has schema 4; this
+  version of noted supports schemas 1 to 3`; `required_schema` of **every doc of the three fixtures**
+  equals what it was (a table, so that the classifier's new line cannot change an old answer);
+  `ops::schema::raise` raises to the highest level of the batch and never down (a fake level-3 doc
+  stands in until WP-172b, through a test-only hook of the classifier that WP-171 owns); `Store::write`
+  and `install_pull` refuse a doc of level 3 under `schema = 2` with `NeedsSchema { needs: 3, states: 2 }`
+  and under `schema = 3` accept it, and the message of a level-2 doc is the same bytes as before;
+  `raise_schema` (`doctor --fix`) raises to the highest level; a client with header 2 against a
+  store at 3 is `400 schema_required`, one with header 3 is served, an M12 client at 3 against a
+  server that says `max_schema: 2` stops with `the local store has schema 3; the server supports up
+  to 2; update the server` before any transfer (the cursor and the base unchanged), and `Info` of
+  an M12 server says `max_schema: 3`.
+* **The pure part** (WP-172a; `noted-core/tests/repository.rs`): `check_address` on the table of
+  §4.2 rule 2 (every form accepted, with the kind it gives; every refusal with its sentence: a leading `-`,
+  a user name or password in `http(s)` and `git://`, `file`, `ext::`, `git://`, `ftp`, a bare path,
+  a control character, a `\`, a space, an empty host, a host that starts with `-`, a port out of
+  range, a `[::1]` form, an over-long value); `check_ref` (the accepted alphabet, every refusal of
+  `git check-ref-format --branch` plus ours, among them a name of exactly 40 and of 64 hex digits) with the **cross-check against real `git`** (the one
+  pure test that runs a process: every accepted ref passes `git check-ref-format --branch`, every
+  ref of the experiment list that git refuses is refused by ours); `check_pin` (40 and 64 lower-case
+  hex only); `http://` is `Ok(AddressKind::Http)` and `HTTP_NOTICE` is one line with no full stop and
+  nothing that `clean_line` removes; `RepoInput::parse` (first `#`); `clone_address` (`OWNER/REPO` is `https://github.com/OWNER/REPO.git`);
+  `shell_quote` (a value with `'`, a space, `$(…)`, a newline, a leading `-`: the quoted text read
+  back by `sh -c 'printf %s ARG'`, a test that runs `sh`); `clone_command` and `git_command`
+  character for character; `clone_dir_name`; `clone_dirs` on a temporary directory; the eleven
+  constants have the values of §5.1.
+* **Format and merge** (WP-172b; `item_format.rs`, `noted-core/tests/merge.rs`, `noted-sync/tests/sync.rs`):
+  the third block of `item_format.rs` becomes four: the block after "The table has `git` where a link
+  has `url`:" parses, `validate()` is `[]`, `to_bytes()` is identical, `resource.git` is set with no
+  `url`, `Resource::kind` is `Repository`, `item.needs_schema_3()`; `needs_schema_3` is false for a
+  link, a file and an item whose title or body says `git` or a github URL; two of `url`, `file`,
+  `git`, or `archive` on a repository, are problems of `validate` and nothing else of a repository is;
+  **a link with `git_ref = "x"` and no `git` (R170-9) parses, `validate()` is `[]`, `needs_schema_3`
+  is false, `required_schema` is the level it was before M12, `to_bytes()` is identical when the
+  input has `git_pin` and `git_ref` after the known keys in that order (where the writer puts unknown keys) and keeps both otherwise, a store at
+  schema 1 or 2 with such an item is `Consistent` and a sync round carries it, and `noted doctor`
+  lists it as a problem of the second class**; a stored address that fails its check is read,
+  shown, **written back byte for byte** and is not a problem of `validate`; the classifier finds a
+  quoted key `"git"` and an inline table, and does not raise on `github` in a title; `merge3` of
+  two sides that edit different keys of one repository (title and branch) gives both, of two that
+  edit the triple differently gives one value as a whole and the conflict record for the other, of
+  one that removes the resource and one that edits it gives the rule of resources; a whole-file
+  edit that gives a resource two kinds is unmergeable and keeps both copies; a sync round that
+  carries a repository pushes the item and no blob (`has_blob` calls: none for it) and pulls it
+  into a second store, byte for byte; a store at schema 2 plus a repository is `Inconsistent`
+  until `doctor --fix`.
+* **The three ops** (WP-173; `noted-core/tests/repositories.rs`, new): `add_repository` writes
+  exactly the item (`items/ID.md`) and, on a schema 2 store, `noted.toml` with `schema = 3` **in the same batch**
+  (the paths written are checked), no event, no pin; a stale `expect` writes nothing; a bad address
+  or branch is `Invalid` with the key and the sentence and writes nothing; two equal repositories are
+  two resources; `edit_repository` changes address, branch, title and note, **drops the pin when
+  the address or the branch changes** and keeps it when only the title or note does, writes nothing
+  for an unchanged patch (`Ok(None)`), refuses a link (`Invalid`), edits the title of an item whose
+  stored address fails its check and leaves the three keys; `pin_repository` sets, clears and
+  leaves unchanged, refuses an address or branch that is not the stored one (`the reference
+  changed`), a pin that fails `check_pin`, a link, an unknown id; `set_archive` and `edit_resource`
+  refuse a repository; `remove_resource` and `set_resource_note` work; the one op that writes a
+  pin is `pin_repository` (a `grep` test of `crates/*/src` for `git_pin` writes outside `ops`/`item`).
+* **The store's watcher** (WP-174a; `noted-core/src/store/watch.rs` unit tests,
+  `noted-core/tests/watch.rs`, new): `watch_plan` on a root with `items/`, `workflows/`, `blobs/` and
+  `.noted/repos/A-B/.git/objects/ab/` is the root with `NonRecursive` and the three directories with
+  `Recursive`, in that order, and the closure that asks "is a directory" is asked those three names
+  and nothing else; with `workflows/` absent, three entries; `needs_scan` has today's truth table
+  (true for the root, `noted.toml`, `items/…`, `workflows/…`, `blobs/…`; false for
+  `.noted/index.json`, `.noted/repos/A-B/.git/HEAD`, `README.md` and a path outside the root),
+  written first against the present code; on a real watcher, files and directories made under
+  `.noted/repos/` give no wake within 2 s, a write under `items/` gives one within 10 s, and a
+  `workflows/` made after the start is watched after the next scan; on Linux only (not run on
+  macOS; the report says so) the `inotify wd:` lines of `/proc/self/fdinfo/*` do not grow when 200
+  directories are made under `.noted/repos/` and grow when 20 are made under `items/`; every
+  present test of the change feed passes unchanged.
+* **`noted-git`** (WP-174a with `FakeGit`; WP-174b with `RealGit`; WP-175 the actions;
+  `noted-git/tests/{calls,env,clean,actions,real_git,boundary}.rs`): *With `FakeGit`:* the argument
+  vectors of C0 to C10 **as lists**, in order, with `--` and the `HARDEN` list; the environment
+  (§5.8 rule 2) and that `GIT_DIR`, `GIT_SSH`, `GIT_EXEC_PATH` of the caller are **not** passed; the
+  mode, the timeout of each call; **every call that any action records is one of C0 to C10: the
+  subcommand is one of `--version`, `clone`, `rev-parse`, `fetch`, `switch`, `status`, `config`,
+  `for-each-ref`, `merge-base`, `rev-list`, and the one `config` call has the vector of C6, which
+  reads a key (so "never `config`" is "never a `config` write", and the test does not fail on C6
+  or get weakened to pass)**; `GitArg::value` refuses a leading `-`; `clean_line` on ESC, OSC,
+  8-bit CSI, bidi controls, `\r` progress and an over-long line; `choose_mode`; every failure sentence
+  of §6.9 of the design doc; the order of the actions and **the one `pin_repository` call with
+  `Expect::Hash(t.hash)`**, a stale write (`GitFailure::Stale`, the clone kept); **the R1 tests**: a
+  `FakeGit` that panics when called is driven through `Store::open`, a sync round against a test
+  server, `noted doctor`, `noted show`, every page of the server and the TUI's `Tick`, `Reloaded`,
+  view changes, item opening and pastes; none calls it. *With `RealGit::for_tests`* (no network:
+  the address is `https://example.org/team/repo.git`, rewritten to a local bare repository by
+  `url.….insteadOf` in a temporary `HOME`, and `file` is allowed for that runner only): a clone at the tip
+  and at an older pin; `update` with a new commit in the source (the pin moves, HEAD moves); an
+  annotated tag; a branch and a tag of one name (the branch wins); a missing ref (the pin stays); a
+  hostile template and a repository whose own config sets `core.sshCommand` and `core.fsmonitor` to
+  a script that writes a marker file (**no marker is written**); a hostile `.gitmodules` (nothing
+  runs, no submodule directory); a source whose `remote:` lines hold control characters (the text
+  returned has none); a killed clone and a timeout of one second against a `uploadpack` that sleeps
+  (`.new-ITEMID-RID` removed and **no `git` child left**, checked by the process group); a cancel; a
+  clone past a size limit of a few KiB; a dirty tree (`update` pins and does not move); **a clone with `BISECT_LOG` (after `git bisect start`), with a stopped rebase (`rebase-merge/`) and with a merge in progress (`MERGE_HEAD`): `update` pins, HEAD stays, the sentence names the operation, and no C4 is run (the recorded calls)**; a detached HEAD
+  on no ref (does not move; **also when only `refs/stash` or `refs/bisect/*` holds the commit**);
+  **a second `update` moves the HEAD that the first one detached at the tip, and a `clone` that
+  fetched its pin by id leaves a clone that a later `update` can move (C7 names `refs/noted/*`); a
+  commit made on top of it is refused**; **an ignored file and an ignored directory that the target commit tracks
+  are still there after `update` and after `clone` of an existing clone, the answer is `nothing was
+  moved` with git's line, and the pin of `update` is written** (`repositories.md` §7.3a, rows 1 and 2),
+  an untracked file in the way gives the same answer, and a clone whose `sub/` is unreadable (C5 prints
+  `Permission denied` and exits 0) is not moved; **a branch of the clone named like the 40-digit pin
+  (`git branch PIN HEAD~1`): `update --to PIN` and `clone` land on the pin, not on that commit; and
+  `for-each-ref refs/remotes` lists the same ids before and after `update` while `refs/noted/tip`
+  moved**; an `origin` that is not the address (`Elsewhere`); two processes on one
+  clone (the lock); **without `for_tests`, the same clone fails with `transport 'file' not allowed`**.
+  `boundary.rs` reads the manifests (`noted-git` is a dependency of `noted` and `noted-tui` only), the
+  sources of `noted` and `noted-tui` (neither names `for_tests`), `cmd/serve.rs` (names no git item), and
+  asserts `RealGit::new()` allows exactly `http:https:ssh`.
+* **The CLI** (WP-176; `noted/tests/repo_commands.rs`, new): `noted repo` through the binary with
+  a **fake `git`**: a shell script that the test writes first on `PATH`, which appends its argument
+  list to a file and answers like the cases of §6.9 (a fixture; no network): `add`, `edit` (the pin
+  dropped, said; `add` of an `http://` address prints the notice line on standard error and an
+  `https://` address does not), `clone`, `update`, `update --to`, `status`, `path`, their exit codes and texts; `add`
+  and `edit` and `status` without a clone and `path` run **no git** (the file stays empty); the
+  schema notice for 2 to 3 prints once, on standard error, and not for the second repository; `show`
+  and `show --json`; `unlink` (the sentence about the clone); `archive` skips; `link` refuses a
+  repository address; `doctor` lists a stored bad address with its key, a stray `git_ref` or `git_pin` on a link (R170-9), a directory of
+  `.noted/repos` that no resource names and a `.new-*`; the help of `ADDRESS` says "do not put a
+  password or a token in the address".
+* **The browser** (WP-178; `noted-server/tests/repositories.rs`, new, `tower::oneshot`): the Add
+  pop-over posts to `POST /items/{id}/repositories` with the item's hash and creates the card
+  (`data-repo`, title, address, branch, `data-pin`, `code[data-clone="noted"]` with the text of
+  `clone_command`, the "Without noted" `<details>` with `code[data-clone="git"]` with the text of
+  `git_command`, the sentence `Clones are made on a device with noted; this page cannot see them.`,
+  no Open, no Archive, no download); the Edit pop-over posts to `…/repositories/{rid}`; Delete is
+  the existing route and its confirmation says that a clone stays; a 409 and a 422 draw the item
+  page with the pop-over open, the typed text and `data-unsaved`; a bad address is refused with the
+  sentence of the check and writes nothing; `#main` and a filled different `branch` is 422; an edit
+  of the address drops the pin; the card of a stored bad address is text with "this address fails
+  its check" and **no `data-clone` and no `data-copy`**; **no route writes a pin** (a post with a
+  `git_pin` field changes nothing); the server's tests drive `noted-server` with a `FakeGit` that
+  panics: not reachable, because the crate does not link it (`boundary.rs`); no other page lists a
+  repository; `data-copy` is a script gesture (without the script the button is absent), `ui.js`
+  passes `node --check`.
+* **The TUI** (WP-177a, WP-177b; `noted-tui/tests/{item,resources,architecture}.rs`): the panel's
+  rows with and without a pin and a clone directory (`Snapshot.clone_dirs`), the empty line, `g`,
+  `r`, `e`, `d`, `p`, `y` with the hash as drawn, `x` and `o` not offered, a refusal keeps the
+  prompt and the typed text, a stale hash reloads and says `changed meanwhile`; `OpRequest::AddRepository`
+  and `EditRepository` are performed by `perform`; `c`, `u` (after its question), `s` produce
+  `Effect::Git`; a second press while a job runs says `git is busy`; `Esc` produces `CancelGit`; the
+  `GitWorker` with a `FakeGit` answers `GitProgress` (at most ten a second) and `GitDone`; **no
+  `Effect::Git` for `Tick`, `Reloaded`, a view change, an item open, a sync result or a paste**;
+  snapshots `item__repository_*` at 160×45 and 120×40 with colour, `NO_COLOR` and `ui.ascii`; 80×24
+  and 40×12 only that every row and key is reachable.
+* **The browser suite** (WP-180; `noted-server/tests/browser.mjs`, `#[ignore]`, Chromium): the
+  `repo.*` cells: add through the pop-over, the card, Copy puts each of the two commands on the
+  clipboard and the toast says so, edit drops the pin (the text on the card), delete, a stale
+  save keeps the typed text, and no network request leaves the origin; at 1280 and 1920 px, light
+  and dark.
+* **What changes in the present tests (M12).** A search of `crates/*/tests` and `crates/*/src` at `bcb8cb4`
+  for `schema = 3`, `max_schema`, `supports schemas`, `NeedsSchema`, `Inconsistent`, `(2, 2)` and
+  `SCHEMA`; WP-171 repeats it before it reports and names any further hit. Each is changed by WP-171,
+  in the wave in which it first fails, with the invariant that holds after it:
+  * `noted-core/tests/schema.rs:105-108` and `item_format.rs:130-142`: they wrote `schema = 3` and
+    expected `supports schemas 1 and 2`. 3 is valid now: they write 4 and expect `supports schemas 1
+    to 3`. Invariant: a schema above the maximum is refused whole, with a plain sentence, and nothing
+    is read or written.
+  * `noted-sync/tests/transport.rs:238` and `noted-sync/tests/schema.rs:188`: a server that answers
+    `schema: 3` is no longer unsupported; they answer 4 (and the fake server of `schema.rs` states a
+    `max_schema` of its own, so the case it shows is named). Invariant: a server whose store is above what
+    the client supports is refused before any transfer.
+  * `noted-sync/src/engine.rs:1435` `info_accepts_only_supported_actual_store_schemas`: `[1, 2]`
+    accepted and `[0, 3]` refused with `supported: 2` become `[1, 2, 3]` and `[0, 4]` with `3`.
+  * `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`: `(info.schema,
+    info.max_schema)` of `(2, 2)` and `(1, 2)` become `(2, 3)` and `(1, 3)`. Invariant: `Info` states the
+    store's schema and the highest this build supports.
+  * Every test that destructures `NeedsSchema { path }` or `Inconsistent { path, server }` gains `..`
+    (`noted-core/src/ops.rs:1687`, `noted-core/tests/schema.rs:255,624`, `noted-sync/tests/sync.rs:988,1743`,
+    `files.rs:455,525`, `schema.rs:231`, `engine/checkpoint.rs:830,834,922,926,1082,1115`): the refused path is
+    still the one asserted; the message of a level-2 doc is the same bytes, so `v12_commands.rs:315`,
+    `noted-server/tests/files.rs:215` and `sync_api.rs:191` do not change.
+  * Unchanged, on purpose: the fixtures and every test that writes `schema = 2` (2 is valid); the
+    v1.1 compatibility cases (`NOTED_V11`); `noted-core/src/ops.rs:1644`, which compares with the constant;
+    every snapshot outside `item__*` resource panels; the three blocks of `item_format.rs`
+    and the two of `config.rs`.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -9583,16 +10042,25 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence, after the orchestrator has run `cargo fetch` (the agents work offline, and neither `multer` nor `spin` is in `Cargo.lock` or the local cache today); Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
 | Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |
 | Q29 | Are the six gaps outside resources of the parity table (`ui-rework-1.md` §10: the TUI cannot set a due date, describe, rename or delete a label that is no column, create a workflow or edit its name and description) closed in M10? | no: they are listed and sized (about 7 agent hours: 1 + 3 + 3) for a later round with the owner; D43 treats them as open defects, not as exceptions | low: each is a prompt and an `OpRequest` of an op that already exists |
-| Q30 | What is a repository resource (M11, D48)? | a reference: an address that `git clone` takes, an optional branch, tag or commit, an optional folder and an optional web address; `noted` never runs `git`, never contacts the address and stores no commit, no local path and no credential in the address's user part (a token typed into the path cannot be told from a path, D49). Asked at preview 1: nothing of it is built before the answer (PLAN M11 "Order") | high if it should talk to the repository (the `git` binary or a library, the network, credentials on the server's machine, a new dependency and a new threat model: a package the size of WP-144 to WP-148 and a design of its own) |
-| Q31 | May the keys `git`, `git_ref`, `git_path` and `git_web` join schema 2 without a schema 3, with an order of upgrade that nothing fences (§4.7 "Git resources" (c))? | yes. The fact: a build before M11, released or a preview, reads such an item as unreadable (the first class), and sync stops at that item in both directions, in every round, until that server or client is upgraded; nothing is lost. The owner runs such builds today (an earlier preview of `noted serve` over schema 2 stores), so "no released build" is not the reason. The rule, as Q10's is: **every `noted serve` and every device that syncs with it runs an M11 build before the first repository is added**; the README says it (WP-162) and the message that hands over the first preview that can add a repository (preview 2; preview 1 asks this question and has no repository code) repeats it. A stuck round clears when the build is upgraded or the repository is removed again (`noted unlink`). Asked at preview 1 with Q30: WP-157a does not start before the answer | high if the owner wants an old build to keep syncing a store that holds a repository: a schema 3 and its raise, refusal and sync rules, a package the size of WP-102a to WP-102c (the stop would be plainer, "server schema", and no shorter); WP-157a stops and reports when the owner says so |
+| Q30 | What is a repository resource (M11, D48; **M12**: D48 again)? | **Answered 2026-12-25 (owner, verbatim in `docs/work/ui-feedback-2.md`): "It's a git-cloneably URI (either HTTP(s), SSH, or GH CLI identifier + possibly a branch -- e.g. `#main`). Please clone it, and keep the reference in case folks want to refer to a different version, etc. So I care about vendoring + easily finding related repos (and resources)."** So a repository is an address that `git clone` takes, an optional branch or tag and a **pin** (the commit that was cloned); the three spellings are `http(s)`, SSH (`ssh://` and scp-like) and `OWNER/REPO` (GitHub over HTTPS, Q43), each with an optional `#BRANCH`. `noted` clones it **on request, on the device, with the `git` on `PATH`** (`noted repo clone`, the TUI's `c`); the clone is the device's own and never travels through `noted sync`; sync, `noted serve`, opening a store and drawing a page never run `git` and never contact the address (D52, D53, R1 to R6). The M11 reading (a reference only, Q30's default) is **not built and is replaced**. Answers on how, 2026-12-25: laptop only; no automatic `git pull` from `sync`; `noted` never moves the pin on its own (`noted repo update` does); whichever `git` is on `PATH`, no library | high if `noted serve` should run `git` too (credentials on the server's machine, a second threat model) or the clone should sync (a store of tens of megabytes per repository, a conflict model for a working tree): not planned |
+| Q31 | May a schema 3 hold repositories? | **Answered 2026-12-25 (owner, verbatim in `docs/work/ui-feedback-2.md`): "New schema is fine if there is a way to migrate an old one. I have started using noted, so migration is a prerequisite for using a new schema. Yet this is early days, so I don't want to be bogged down with schema hacking (that will carry forward technical debt)."** So **yes: schema 3** (D50, §4.7 "Schema 3 and repositories"): a store is raised **in place, by the one mechanism of schema 2**, in the same batch as the first repository written to it, and loses nothing; opening, syncing and `doctor` never raise it by themselves; there is no downgrade and no layer that keeps an older build syncing with a raised store: an older build refuses it whole, with a plain sentence, on open and in sync (§4.7 table). The rule for people, as Q10's is, is the README's "Upgrading to schema 3" (WP-179): every `noted serve` and every device that syncs with it runs an M12 build, and every older process on the store is stopped, before the first repository is added; try `noted repo add` on a copy first. The M11 plan (the same keys as schema 2 content, with an order of upgrade that nothing fences) is **rejected**: it made an item unreadable (the first class) for an older build, and sync stopped at it in both directions | medium: a rise of `SCHEMA` and the levels of the classifier are done once (WP-171); going back to schema 2 content would mean a second format and the M11 stuck-round rule |
 | Q32 | May a todo's stages be saved by one new op (`ops::replace_stages`, D47)? | yes; the alternative, one `edit_stages` call per step, leaves the first k of n steps written when the k+1th is stale or refused, makes n sync changes and n live refreshes, and a second copy of what the op knows | medium: the page would post steps, or the op would become a loop in the page (WP-153, WP-156) |
-| Q33 | An address with a user name, a password or a token (D49) | refused with a plain sentence for `http`, `https` and `git`, a user name alone is allowed for `ssh` and scp-like addresses; a token typed into the path is not detected and the forms say so beside the field; the alternative is to strip it silently, which stores another address than the one typed | low: a rule of `check_address` and its test |
+| Q33 | An address with a user name, a password or a token (D49) | refused with a plain sentence for `http`, `https` and `git`, a user name alone is allowed for `ssh` and scp-like addresses; a token typed into the path is not detected and the forms say so beside the field; the alternative is to strip it silently, which stores another address than the one typed **Holds in M12** (§4.2 rule 2; the two answers of Q30 and Q31 do not change it: the address of a repository is the one value that a clone uses, so nothing secret goes into it, and `noted-git` refuses a stored one that fails the check) | low: a rule of `check_address` and its test |
 | Q34 | The words | "Stages" for a todo's own list and "workflow" for the ready-made lists of the Workflows tab (the owner suggested thinking of the current workflows as "canned workflows" and was unsure about the name, `ui-feedback-2.md:14-16`; "ready-made" is chosen for no reason but taste, and "canned" is a change of strings if the owner prefers it); no tab, flag, route or file is renamed, and the Workflows page's lead sentence says "ready-made" | low: strings only; a rename of the tab, the flags and the routes is a package of its own |
 | Q35 | Where is the stage page reached from? | the item page's Stages section ("Edit stages"), the editor page's details column and the new-item page's "Create and edit stages" | low: links and a second submit button |
 | Q36 | Does the tree browser stay a panel in the side column, with "Wider view" as a page (D46)? | yes, in the flow; no floating wide panel, because it would break the merged pop-over rule; the editor and new-item pages have no "Wider view" while a draft may be unsaved. **Changed 2026-12-24 (the orchestrator's decision, after the owner's "mangled for long titles/deep nesting"; the owner may still overrule it):** from 1280 px the item page's Move panel lies over the main column, `min(30rem, 40vw)` wide, anchored to the side column's right edge (§10.2 "Parent tree"); under 1280 px, and where the browser lacks CSS anchor positioning, it stays in the column, in the flow | medium: a wider panel is a second layout of the pop-over component and of the 900 px rules |
 | Q37 | Save a todo's stages as a ready-made workflow? | not in M11; the pieces exist (`ops::save_workflow`, the page's list) and it is a small package when wanted | low: one button, one op call |
-| Q38 | What does "Open" do for a repository? | it opens the stored web address, else the address itself when it is `http` or `https`; no list of hosts and nothing derived from a host name | low: `Repository::open_url` and its test; a host list is maintained code for a courtesy |
+| Q38 | What does "Open" do for a repository? | **Replaced by Q48 (M12).** There is no web address and no Open: the address is shown as text and a copy button gives the clone command | low: see Q48 |
 | Q39 | A position choice (first, last, before, after) when moving in the browser | no: the "↑" and "↓" buttons stay and a move places the item last, as `POST /items/{id}/move` does | low: a field of a route that already takes `neighbour` |
 | Q40 | The graph as a second focus in the TUI's Stages panel (WP-160) | yes; it can be dropped, with the graph rule of v1.3 kept, without any other package changing; decided at preview 1, and WP-160 is built after it (PLAN M11 "Order") | low |
-| Q41 | A local clone path, "clone from the TUI", the last commit of a repository and a clipboard in the TUI | none of them: a path belongs to a device and not to a synced item, a clone needs the `git` binary, a last commit is stale when written, and a terminal clipboard is not portable | medium each: a device-local file for the path, a worker job for the clone, the network and credentials for the commit |
+| Q41 | A local clone path, "clone from the TUI", the last commit of a repository and a clipboard in the TUI | **Replaced (M12).** The owner asked for a clone, so `noted repo clone` and the TUI's `c` exist (D52); the path of a clone is the device's own, found by `noted repo path` and `Snapshot.clone_dirs` and **never stored** (R2); the pin is the commit that `noted` cloned and the stored "last commit" (D48); a terminal clipboard is OSC 52 through `Effect::Copy`, which exists (`p` and `y`, §9 "Resources (M12)"), and a terminal that ignores it loses only the copy | none: built in M12 |
 | Q42 | May a todo start with no ready-made workflow (D47)? | yes: "Create and edit stages", `noted add --own-stages` and the TUI's chooser make a todo with no `workflow` key and one stage "Done", so that its stage page never says "Started from workflow 'Simple'"; a todo made from a ready-made workflow keeps the slug as its origin. The alternative (every todo starts from the store's default workflow and says so) is today's behaviour. It is built in waves 2 and 3, so it is asked before WP-153 starts | low: one field `NewItem::own_stages`, one branch of `create_item`, one CLI flag, one option in the browser's select and one entry in each of the TUI's two choosers; a store's old todos are untouched and v1.1 reads the file (`workflow` is an `Option` in v1.1 too) |
+| Q43 | `OWNER/REPO` (the GH CLI's form, D48): clone from GitHub over HTTPS always, or run `gh repo clone` when `gh` is on `PATH`? (**M12**; asked at preview 1; the owner named the form and did not say which) | **HTTPS always**: `https://github.com/OWNER/REPO.git`, `gh` is never run (`docs/work/repositories.md` §6.2). One protocol on every device, nothing to find on `PATH`, one `origin` | `gh` path: about 3 hours in WP-175 and a second set of tests that cannot run without the network; the protocol becomes a setting of each device, so two devices can have different `origin`s for one reference |
+| Q44 | Where does a clone live? (M12) | **`STORE/.noted/repos/ITEMID-RID/`** (D51): beside the store, in the hidden directory `noted` already owns, found by `noted repo path`; never synced (`.noted/` is device-local) | A user-data directory (`~/.local/share/noted/repos/STORE-ID/…`): safe from a store that a file-sync tool (iCloud, Dropbox) copies, harder to find, and it needs no change of the store's watcher (Q51); about 2 hours in WP-175 and WP-176. The default costs 1 hour of WP-174a for the watcher and a store folder that a sync tool copies |
+| Q45 | Full history by default? (M12) | **Full clone**; `--depth N` on the CLI for one device (`noted repo clone`) | Shallow or blobless by default: a pin older than the tip cannot be restored on a shallow clone; a blobless clone makes `switch` need the network (it breaks R1's line between local and network calls) |
+| Q46 | When `git` wants a password inside the TUI: copy the command (`y`), or suspend the TUI and give `git` the terminal? (M12) | **Copy**: the child runs in batch mode and never touches the TUI's terminal (§9 "Resources (M12)") | Suspending: about 3 hours in WP-177b (as `Effect::Edit` does for `$EDITOR`); a clone then is a sequence the TUI cannot show progress for |
+| Q47 | Does removing a repository resource remove its clone? (M12) | **No**, as for files (Q23): the reference goes and the clone stays; the confirmations say so, and `doctor` lists a clone that no resource names | Yes: a synced delete from another device would remove work on this one; refused by R1, R2 and R4 unless the owner insists |
+| Q48 | An Open button for the repository's web page? (M12; replaces Q38) | **None**: the address is shown as text and Copy gives the command | `git_web` again, or a page derived for `OWNER/REPO` and `https://github.com/…`: about 3 hours in WP-172b and WP-178, and one more key to merge |
+| Q49 | Do the user's own `filter.*` programs run on a remote repository's content during `clone` and `update`? (M12, from the review of WP-170) | **Yes**, as in their own `git clone`: `noted` does not read `.gitattributes`, and `GIT_LFS_SKIP_SMUDGE=1` keeps git-lfs from downloading | No: read the fresh clone's `.gitattributes` and pass `-c filter.NAME.{smudge,clean,process}=` per name (a two-step clone, a parser in `noted-git`; not designed, about 5 hours in WP-174b and WP-175), or `GIT_CONFIG_GLOBAL=/dev/null` (1 hour, and the user's proxy, credential helper, `insteadOf` and git-lfs configuration are lost: a clone behind a proxy or of a private repository then fails) |
+| Q50 | Is an `http://` address refused, as `git://` is? (M12, from the review of WP-170) | **No**: accepted with one line of notice at every front end that writes one (D49); an intranet mirror or a lab server is `http://` | Yes, refused with `use https://` (one table row, one sentence, three front ends' tests: about half an hour in WP-172a); an intranet mirror without TLS cannot be added, and no pin can come from a man in the middle over plain HTTP |
+| Q51 | May WP-174a change `noted-core/src/store/watch.rs`, closed since M9, so that the store's watcher does not watch `.noted/`? (M12, from the review of WP-170) | **Yes**: the root without recursion and `items/`, `workflows/`, `blobs/` with it, nothing under `.noted/` (§5.3 store, D51); no Linux cost for a clone | No: the file stays closed, a clone costs one inotify watch per directory on Linux (read in notify 8.2.2's source, not measured), a full `fs.inotify.max_user_watches` turns the live refresh into scans every 200 ms, and Q44's default should become the user-data directory (about 2 hours in WP-175 and WP-176) |
