@@ -4770,7 +4770,7 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
 6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
    prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
 7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
-   (`fs4`'s advisory lock, which the kernel drops on exit) keeps two processes off one clone;
+   (`rustix::fs::flock`, an advisory lock taken without waiting, which the kernel drops on exit) keeps two processes off one clone;
    free space of at least `CLONE_MIN_FREE_BYTES` is checked first.
 8. **One write.** An action runs git **outside every lock of the store** and writes to the store
    **at most once**: `ops::pin_repository(store, &t.item, &t.rid, PinChange { address, git_ref, pin }, Expect::Hash(t.hash), ACTOR)`,
@@ -4947,14 +4947,16 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
   more than one column label (§7.3) and every doc of `Store::inconsistent_docs`, `noted.toml`
   itself included (§4.7). It scans first and fixes after the scan, never inside a visitor.
-  `--fix` then raises such an inconsistent store to schema 2 (`ops::raise_schema`, once: one
+  `--fix` then raises such an inconsistent store to schema 2 (**M12:** to the highest level any
+  doc needs, 2 or 3; `ops::raise_schema`, once: one
   hash-checked write of `noted.toml`, in the phases of §5.4 "Planning") and keeps the v1.1
   repair of a derived `todo.state` (an `ops::update_item` with an empty patch and the hash it
   read, for an item whose only problems are `todo.state`). It changes none of the new
   findings, because which edge or label to drop is the user's choice; each is repaired by
   the ordinary op on that todo.
 * `doctor` (text form) prints as its first line the schema that `Store::config` reads before
-  the scan and before any fix: `schema 1` or `schema 2: this store needs noted 1.2 or later`.
+  the scan and before any fix: `schema 1` or `schema 2: this store needs noted 1.2 or later`
+  (**M12:** or `schema 3: this store needs a version of noted that has repositories`).
   The line for schema 1 promises nothing about v1.1: a schema 1 `noted.toml` with schema 2
   content (an empty `[board]` added by hand, say) is one that v1.1 refuses, and the finding
   that follows says so. The problems or `no problems found` follow as in v1.1. `--json` is unchanged,
@@ -4971,7 +4973,10 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   code, the error message and standard output are those of the command. Any command can do
   this, `init`, `board init`, `label define`, `todo needs`, a note of several lines,
   `doctor --fix` and a `sync` that pulled a `noted.toml` of schema 2 among them, also one that
-  fails after the raise; no op returns whether it raised the schema and no op signature
+  fails after the raise; **Changed (M12, D50):** the same observation prints a second sentence
+  when the schema was 1 or 2 and is now 3, on standard error, once: `noted: the store is now
+  schema 3; versions of noted before this one can no longer open it` (`noted repo add` is the
+  command that does it; for a rise from 1 to 3 in one command both lines print, 2 then 3, 2's first); no op returns whether it raised the schema and no op signature
   changes. Nothing is observed, and no store is opened, for a command that opened none before
   it ended, for `init`'s default store (only the directory it creates counts), `clone`,
   `noted` without a command and `noted tui`, `serve`, the server administration commands and
@@ -4986,13 +4991,12 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   and `schema = 2`, the bytes of the schema 2 example of §4.5 (§4.7). A crash between the two
   leaves a valid schema 1 store, which `noted board init` completes.
 
-**M11 commands (D47, D48; WP-153 adds the first block, WP-159 the second).** Both are one line
-of `cli.rs` each and a function of `cmd/todo.rs` and `cmd/items.rs`; neither prints anything
-new on the schema notice above (a repository is schema 2 content and raises as a file does).
+**M11 commands (D47; WP-153).** One line of `cli.rs` and a function of `cmd/todo.rs`; it prints
+nothing new on the schema notice above. (The M11 command `noted repo REF ADDRESS` was never built;
+M12 replaces it, below.)
 
 ```
 noted todo stage add REF NAME [--after STAGE] | rename REF STAGE NAME | mv REF STAGE TO | rm REF STAGE
-noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
 ```
 
 * `todo stage …` closes the gap G7 of §9 "M11" (Parity): a todo's own stages can be added,
@@ -5005,18 +5009,54 @@ noted repo REF ADDRESS [--ref REF] [--folder DIR] [--web URL] [--title TEXT]
   needs at least one stage", `OpError::LastStage`). `ops::replace_stages` has no command: it is the browser's one-write save of a
   draft, and the CLI's steps are single. `todo needs` and `todo note` are the v1.2 commands
   that set needs and a note.
-* `repo` reads the item's hash first (the help of `ADDRESS` says "do not put a password or a token in the address", D49), calls `ops::add_repository` and prints
-  `added RID: TITLE (ADDRESS)`, where `TITLE` is the title given, else the last part of the
-  address without `.git`. It refuses a bad address, ref, folder or web address with the
-  sentence of the check (`noted: error: …`, exit 1) and writes nothing. There is no edit
-  command, as there is none for links; `noted edit` edits the file. `unlink REF RESOURCE`
-  removes a resource of any kind (for a repository it prints only `removed RID`);
-  `archive` skips a repository as it skips a file. `show` lists a repository as
-  `ID repo TITLE ADDRESS [ref REF] [folder DIR]` followed by the line `  clone COMMAND`
-  (`Repository::clone_command()`; when that is `None` the line is `  this address fails its check:
-  SENTENCE` and there is no command, or, when no check failed and a reference has no folder to be
-  checked out in (§5.4), `  no clone command: the address names no folder to check out in`), and with `--json` as an object with `git`, `git_ref`,
-  `git_path`, `git_web` as stored and no `url`; `ls --json` is unchanged.
+
+**Repository commands (M12, D48, D50 to D53; WP-176).** One command with six subcommands, in
+`cli.rs` and `cmd/repo.rs`, the form of `noted label` and `noted workflow`; the only commands of
+the binary that start `git`, through `noted-git` (§5.8). `ITEM` is an item reference; `RID` is the
+resource's six-character id and may be left out when the item has exactly one repository (with
+two the error names both: `item 01J… has 2 repositories; name one: r4m7qa (noted source), k2x9pd (docs)`).
+
+```
+noted repo add ITEM ADDRESS[#BRANCH] [--title TEXT] [--note TEXT]
+noted repo edit ITEM [RID] [--address A] [--branch B | --no-branch] [--title TEXT] [--note TEXT]
+noted repo clone ITEM [RID] [--depth N] [--max-size SIZE] [--batch | --interactive]
+noted repo update ITEM [RID] [--to COMMIT] [--batch | --interactive]
+noted repo status ITEM [RID]
+noted repo path ITEM [RID]
+```
+
+* `add` and `edit` read the item's hash first (as `link` does), call `ops::add_repository` or
+  `ops::edit_repository` and **run no git**. The help of `ADDRESS` says "do not put a password or a
+  token in the address". A bad address or branch is refused with the sentence of its check
+  (`noted: error: …`, exit 1) and nothing is written; `add` prints `added repository RID to item ID`;
+  `edit` of an address or branch prints `the pin was dropped; noted repo update pins again`. `add` is
+  the command that raises a store to schema 3 and so the one that prints the schema notice above.
+* `clone` and `update` are `noted_git::clone_repository` and `update_repository` (§5.8): the
+  CLI reads the item once at the start, builds the `Target` with its hash, passes `RealGit`, and
+  prints the cleaned progress (one rewritten line on a terminal, one line per ten percent and at most
+  one a second otherwise; in interactive mode git writes its own). `--batch` and `--interactive` follow
+  `choose_mode` (interactive when stdin and stderr are terminals, never with `--batch`).
+  `--max-size` takes `500M` or `8G` (up to 64 GiB). `update --to COMMIT` pins a commit of the
+  user's choice, 40 or 64 hex digits, never a name.
+* `status` runs `noted_git::inspect`: local calls only, **never the network**, no git at all when
+  there is no clone. `path` prints the clone's directory and nothing else, runs no git, and exits 1
+  with `no clone on this device (noted repo clone …)` when there is none.
+* **Exit codes:** 0 the command did what it was asked (including `already at the pin`); 1 it failed
+  or refused (`noted: error: …`); 2 a usage error. A script that wants to know whether a clone is at
+  its pin reads `status`.
+* There is no `noted repo remove`: `unlink ITEM RID` removes a resource of any kind and, for a
+  repository, prints `removed repository TITLE; a clone on a device stays there`; **the clone is
+  never deleted by `noted`** (Q47). `archive` skips a repository as it skips a file; `link` stays for
+  `http(s)` addresses (a repository address given to it is refused with `use noted repo add`).
+  `show` lists a repository as `ID repo TITLE ADDRESS [branch REF] [pin SHORT]` followed by the line
+  `  clone COMMAND` (`Repository::clone_command()`; when that is `None` the line is `  this address
+  fails its check: SENTENCE` and there is no command), and with `--json` as an object with `git`,
+  `git_ref` and `git_pin` as stored and no `url`; `ls --json` is unchanged.
+* `doctor` runs no git (R1). It adds a **problem** (the second class, §4.2 rule 3) for a stored
+  address, branch or pin that fails its check (`items/….md: resources[0].git: the address has a user
+  name or password`), the finding `PATH needs schema 3 and noted.toml says 2` for a store that
+  holds a repository under a lower schema, and a **note** for each directory of `.noted/repos/` that
+  no resource names (`may be removed with rm -r`) and for each `.new-*` an interrupted clone left.
 
 ---------------------------------------------------------------------------------------------------
 
