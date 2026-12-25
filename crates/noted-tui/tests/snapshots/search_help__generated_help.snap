@@ -211,6 +211,8 @@ expression: "frames.join(\"\\n\\n\")"
  │          T: add a todo below this one                            │
  │          c: cancel or reopen the todo                            │
  │          n: choose stage needs                                   │
+ │     h Left: Stages graph: go to the previous layer               │
+ │    l Right: Stages graph: go to the next layer                   │
  │          r: rename the selected stage, or edit a link or file    │
  │          f: attach a file (asks for its path)                    │
  │          e: edit body                                            │
@@ -248,8 +250,6 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
- │                                                                  │
  │                                                                  │
  │                                                                  │
  │                                                                  │

@@ -18,7 +18,7 @@ use crate::{
     app::{Message, OpRequest, SizeClass, TextTarget},
     keymap::{self, Action},
     widgets::{
-        graph::draw_graph_with,
+        graph::{draw_graph_with, graph_step},
         markdown,
         panel::{NARROW, Panel},
         prompt::{Answer, Prompt, PromptKind},
@@ -154,65 +154,6 @@ fn drawn(wf: &Workflow) -> Option<(Todo, GraphLayout)> {
     let todo = Todo::new(None, wf.instantiate());
     let layout = graph::layout(&todo.stages, false, 0)?;
     Some((todo, layout))
-}
-
-/// The stage that `action` moves to in Graph: along a layer with `Up` and `Down`, to the
-/// nearest row of the next layer with `Collapse` and `Expand`, to either end with `First` and
-/// `Last`. Past the bound of the graph the keys follow the list.
-fn graph_step(wf: &Workflow, from: usize, action: Action) -> Option<usize> {
-    use Action::*;
-    let count = wf.stages.len();
-    let Some((_, layout)) = drawn(wf) else {
-        return match action {
-            Up => from.checked_sub(1),
-            Down => (from + 1 < count).then_some(from + 1),
-            First => (from > 0).then_some(0),
-            Last => (from + 1 < count).then_some(count - 1),
-            _ => None,
-        };
-    };
-    let stages = |layer: usize| -> Vec<(usize, usize)> {
-        layout.layers[layer]
-            .iter()
-            .enumerate()
-            .filter_map(|(row, node)| match node {
-                Node::Stage(i) => Some((row, *i)),
-                _ => None,
-            })
-            .collect()
-    };
-    let (layer, row) = layout.position(from)?;
-    let all: Vec<usize> = (0..layout.layers.len())
-        .flat_map(|l| stages(l).into_iter().map(|(_, i)| i))
-        .collect();
-    match action {
-        Up | Down => {
-            let column = stages(layer);
-            let at = column.iter().position(|&(_, i)| i == from)?;
-            let to = if action == Up {
-                at.checked_sub(1)?
-            } else {
-                at + 1
-            };
-            column.get(to).map(|&(_, i)| i)
-        }
-        Collapse | Expand => {
-            let layers: Vec<usize> = if action == Collapse {
-                (0..layer).rev().collect()
-            } else {
-                (layer + 1..layout.layers.len()).collect()
-            };
-            layers.into_iter().find_map(|l| {
-                stages(l)
-                    .into_iter()
-                    .min_by_key(|&(r, _)| r.abs_diff(row))
-                    .map(|(_, i)| i)
-            })
-        }
-        First => all.first().copied().filter(|&i| i != from),
-        Last => all.last().copied().filter(|&i| i != from),
-        _ => None,
-    }
 }
 
 /// Whether the current panel can execute this action.

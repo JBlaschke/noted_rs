@@ -1,11 +1,79 @@
 //! The bounded, left-to-right todo tracker.
 
-use crate::theme::Theme;
+use crate::{keymap::Action, theme::Theme};
 use noted_core::{
-    Todo,
+    Todo, Workflow,
     graph::{Layout, Node, TrackerLinks},
 };
 use ratatui::text::{Line, Span};
+
+/// The stage that `action` walks to in a layout, from stage `from`: along a layer with `Up` and
+/// `Down`, to the nearest row of the previous or next layer with `Collapse` and `Expand`, to
+/// either end with `First` and `Last`. Only stage nodes are visited; `None` where there is
+/// nowhere to go.
+pub(crate) fn walk(layout: &Layout, from: usize, action: Action) -> Option<usize> {
+    use Action::*;
+    let stages = |layer: usize| -> Vec<(usize, usize)> {
+        layout.layers[layer]
+            .iter()
+            .enumerate()
+            .filter_map(|(row, node)| match node {
+                Node::Stage(i) => Some((row, *i)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (layer, row) = layout.position(from)?;
+    let all: Vec<usize> = (0..layout.layers.len())
+        .flat_map(|l| stages(l).into_iter().map(|(_, i)| i))
+        .collect();
+    match action {
+        Up | Down => {
+            let column = stages(layer);
+            let at = column.iter().position(|&(_, i)| i == from)?;
+            let to = if action == Up {
+                at.checked_sub(1)?
+            } else {
+                at + 1
+            };
+            column.get(to).map(|&(_, i)| i)
+        }
+        Collapse | Expand => {
+            let layers: Vec<usize> = if action == Collapse {
+                (0..layer).rev().collect()
+            } else {
+                (layer + 1..layout.layers.len()).collect()
+            };
+            layers.into_iter().find_map(|l| {
+                stages(l)
+                    .into_iter()
+                    .min_by_key(|&(r, _)| r.abs_diff(row))
+                    .map(|(_, i)| i)
+            })
+        }
+        First => all.first().copied().filter(|&i| i != from),
+        Last => all.last().copied().filter(|&i| i != from),
+        _ => None,
+    }
+}
+
+/// The stage that `action` moves to in the graph of a workflow. Past the bound of the graph
+/// the keys follow the list.
+pub(crate) fn graph_step(wf: &Workflow, from: usize, action: Action) -> Option<usize> {
+    use Action::*;
+    let count = wf.stages.len();
+    let todo = Todo::new(None, wf.instantiate());
+    let Some(layout) = noted_core::graph::layout(&todo.stages, false, 0) else {
+        return match action {
+            Up => from.checked_sub(1),
+            Down => (from + 1 < count).then_some(from + 1),
+            First => (from > 0).then_some(0),
+            Last => (from + 1 < count).then_some(count - 1),
+            _ => None,
+        };
+    };
+    walk(&layout, from, action)
+}
 
 pub(crate) fn relation(role: &str, entry: &noted_core::index::Entry) -> String {
     format!("{role}: {} {}", entry.title, relation_progress(entry))
@@ -240,4 +308,85 @@ pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'st
         ),
         theme.dim(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noted_core::workflow::StageDef;
+
+    fn workflow(stages: &[(&str, &[&str])]) -> Workflow {
+        Workflow {
+            name: "test".into(),
+            description: None,
+            stages: stages
+                .iter()
+                .map(|(id, needs)| StageDef {
+                    id: Some((*id).into()),
+                    name: (*id).to_uppercase(),
+                    needs: needs.iter().map(|n| (*n).into()).collect(),
+                    description: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_diamond_is_walked_along_layers_and_across_them() {
+        let wf = workflow(&[("a", &[]), ("b", &["a"]), ("c", &["a"]), ("d", &["b", "c"])]);
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(0, Action::Expand), Some(1));
+        assert_eq!(step(1, Action::Down), Some(2));
+        assert_eq!(step(2, Action::Up), Some(1));
+        assert_eq!(step(1, Action::Up), None);
+        assert_eq!(step(2, Action::Down), None);
+        assert_eq!(step(1, Action::Expand), Some(3));
+        assert_eq!(step(3, Action::Collapse), Some(1));
+        assert_eq!(step(0, Action::Collapse), None);
+        assert_eq!(step(3, Action::Expand), None);
+        assert_eq!(step(2, Action::First), Some(0));
+        assert_eq!(step(0, Action::First), None);
+        assert_eq!(step(0, Action::Last), Some(3));
+        assert_eq!(step(3, Action::Last), None);
+        assert_eq!(step(0, Action::Rename), None);
+    }
+
+    #[test]
+    fn stages_without_edges_are_one_layer_and_walk_along_it() {
+        let wf = workflow(&[("a", &[]), ("b", &[]), ("c", &[])]);
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(0, Action::Down), Some(1));
+        assert_eq!(step(0, Action::Up), None);
+        assert_eq!(step(2, Action::Down), None);
+        assert_eq!(step(1, Action::First), Some(0));
+        assert_eq!(step(1, Action::Last), Some(2));
+        assert_eq!(step(1, Action::Expand), None);
+    }
+
+    #[test]
+    fn above_the_node_bound_there_is_no_layout_and_the_keys_follow_the_list() {
+        let count = noted_core::limits::GRAPH_MAX_NODES + 1;
+        let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+        let stages: Vec<(&str, &[&str])> = ids.iter().map(|id| (id.as_str(), &[][..])).collect();
+        let wf = workflow(&stages);
+        let todo = Todo::new(None, wf.instantiate());
+        assert!(noted_core::graph::layout(&todo.stages, false, 0).is_none());
+        let step = |from, action| graph_step(&wf, from, action);
+        assert_eq!(step(5, Action::Up), Some(4));
+        assert_eq!(step(0, Action::Up), None);
+        assert_eq!(step(5, Action::Down), Some(6));
+        assert_eq!(step(count - 1, Action::Down), None);
+        assert_eq!(step(5, Action::First), Some(0));
+        assert_eq!(step(0, Action::First), None);
+        assert_eq!(step(5, Action::Last), Some(count - 1));
+        assert_eq!(step(count - 1, Action::Last), None);
+        assert_eq!(step(5, Action::Expand), None);
+        assert_eq!(step(5, Action::Collapse), None);
+    }
+
+    #[test]
+    fn a_stage_that_is_not_in_the_layout_goes_nowhere() {
+        let wf = workflow(&[("a", &[]), ("b", &["a"])]);
+        assert_eq!(graph_step(&wf, 9, Action::Down), None);
+    }
 }

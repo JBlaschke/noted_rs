@@ -1659,7 +1659,7 @@ fn wide_item_frames() {
     let mut frames = String::new();
     for (name, fixture, prefix, script) in [
         ("linked", "store-v12", T1, ""),
-        ("linked_on_resources", "store-v12", T1, "\t\t"),
+        ("linked_on_resources", "store-v12", T1, "\t\t\t"),
         ("archived", "store-basic", LINKED_BASIC, "\t\t\t"),
         ("without", "store-basic", NOTE, ""),
     ] {
@@ -1826,8 +1826,9 @@ fn offers_is_exactly_what_a_key_does() {
         ("stage, done (UI3-1)", linked((160, 45), "")),
         ("stage, running", linked((160, 45), "j")),
         ("stage, not started", linked((160, 45), "jj")),
-        ("details", linked((160, 45), "\t")),
-        ("link", linked((160, 45), "\t\t")),
+        ("graph", linked((160, 45), "\t")),
+        ("details", linked((160, 45), "\t\t")),
+        ("link", linked((160, 45), "\t\t\t")),
         ("link, compact", linked((80, 24), "\t\t")),
         ("compact, first row", linked((80, 24), "")),
         ("archived link", basic(LINKED_BASIC, (160, 45), "\t\t\t")),
@@ -1837,7 +1838,7 @@ fn offers_is_exactly_what_a_key_does() {
         ("note, the empty panel", basic(NOTE, (160, 45), "\t\t")),
         (
             "file resource",
-            Box::new(|| item_with_file((160, 45), "\t\tj")),
+            Box::new(|| item_with_file((160, 45), "\t\t\tj")),
         ),
         (
             "file, compact",
@@ -2041,7 +2042,7 @@ fn a_stale_link_edit_says_changed_meanwhile_reloads_and_keeps_the_text() {
 #[test]
 fn a_file_resource_is_not_archived_and_asks_by_its_own_words() {
     use noted_tui::keymap::Action;
-    let (mut state, store) = item_with_file((160, 45), "\t\tj");
+    let (mut state, store) = item_with_file((160, 45), "\t\t\tj");
     let id = id_of(&state, T1);
     let file = resources_of(&store, &id)
         .into_iter()
@@ -2330,4 +2331,431 @@ fn a_todo_with_its_own_stages_is_the_last_entry_of_the_chooser() {
     assert_eq!(todo.workflow, None);
     assert_eq!(todo.stages.len(), 1);
     assert_eq!(todo.stages[0].name, "Done");
+}
+
+/// The lines of the Stages column that carry the selection mark.
+fn stage_marks(state: &State, size: (u16, u16)) -> Vec<String> {
+    render_to_string(state, size.0, size.1)
+        .lines()
+        .map(|l| {
+            l.chars()
+                .take(size.0 as usize * 58 / 100)
+                .collect::<String>()
+        })
+        .filter(|l| l.contains('\u{203a}'))
+        .collect()
+}
+
+/// The graph node that holds the mark, when the graph is focused: the one marked line.
+fn marked_node(state: &State) -> Option<String> {
+    let marks = stage_marks(state, (160, 45));
+    let [line] = marks.as_slice() else {
+        return None;
+    };
+    let node = line.split('\u{203a}').nth(1)?;
+    Some(
+        node.chars()
+            .take_while(|c| !"\u{2500}\u{2502}\u{25b6}".contains(*c))
+            .collect::<String>()
+            .trim()
+            .to_owned(),
+    )
+}
+
+fn probe(state: &State) -> (bool, bool, bool) {
+    use noted_tui::{keymap::Action, views::item::offers};
+    (
+        offers(state, Action::Collapse),
+        offers(state, Action::Expand),
+        offers(state, Action::EditNeeds),
+    )
+}
+
+#[test]
+fn stage_graph_tab_moves_the_focus_between_the_list_and_the_graph() {
+    let (mut state, store) = item_scene("store-v12", T1, (160, 45), "");
+    // The list holds the focus: its row and, as before, the graph's node are marked.
+    assert_eq!(stage_marks(&state, (160, 45)).len(), 2);
+    assert_eq!(probe(&state), (false, false, true));
+    keys(&mut state, &store, "\t");
+    // The graph holds it: only the node is marked and the stage is still the selected one.
+    assert_eq!(
+        marked_node(&state).as_deref(),
+        Some("\u{25cf} Request Okta PAM OPA")
+    );
+    assert_eq!(probe(&state), (false, true, true));
+    // Tab goes on to the next region; S-Tab comes back to the stages, on the list.
+    keys(&mut state, &store, "\t");
+    assert_eq!(probe(&state), (false, false, false));
+    assert!(stage_marks(&state, (160, 45)).is_empty());
+    assert!(render_to_string(&state, 160, 45).contains("\u{203a} State"));
+    keys(&mut state, &store, "\u{b}");
+    assert_eq!(stage_marks(&state, (160, 45)).len(), 2);
+    // From the graph, S-Tab gives the focus back to the list of the same stage.
+    keys(&mut state, &store, "\t\u{b}");
+    assert_eq!(stage_marks(&state, (160, 45)).len(), 2);
+    assert_eq!(probe(&state), (false, false, true));
+}
+
+#[test]
+fn stage_graph_arrows_and_hjkl_walk_along_the_edges_as_graph_step_does() {
+    let (mut state, store) = item_scene("store-v12", T1, (160, 45), "\t");
+    let at = |state: &State| marked_node(state).unwrap();
+    assert!(at(&state).contains("Request"));
+    keys(&mut state, &store, "l");
+    assert!(at(&state).contains("Provision"));
+    assert_eq!(probe(&state), (true, true, true));
+    let right = update(
+        &mut state,
+        Msg::Key(noted_tui::keymap::press("Right").unwrap()),
+    );
+    assert!(right.is_empty());
+    assert!(at(&state).contains("Send"));
+    assert_eq!(probe(&state), (true, false, true));
+    keys(&mut state, &store, "l");
+    assert!(
+        at(&state).contains("Send"),
+        "past the last layer nothing moves"
+    );
+    keys(&mut state, &store, "h");
+    update(
+        &mut state,
+        Msg::Key(noted_tui::keymap::press("Left").unwrap()),
+    );
+    assert!(at(&state).contains("Request"));
+    keys(&mut state, &store, "G");
+    assert!(at(&state).contains("Send"));
+    keys(&mut state, &store, "g");
+    assert!(at(&state).contains("Request"));
+    // Request is alone in its layer: Up and Down have nowhere to go.
+    keys(&mut state, &store, "jjkk");
+    assert!(at(&state).contains("Request"));
+}
+
+#[test]
+fn stage_graph_up_and_down_walk_inside_a_layer_and_the_list_cursor_follows() {
+    // Provision and Send need only Request, so they share the second layer.
+    let (mut state, store) = item_scene("store-v12", T1, (160, 45), "");
+    let id = id_of(&state, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    ops::edit_stages(
+        &store,
+        &id,
+        ops::StagesEdit::SetNeeds {
+            stage: "s20003".into(),
+            needs: vec!["s20001".into()],
+        },
+        Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "\tl");
+    let at = |state: &State| marked_node(state).unwrap();
+    assert!(at(&state).contains("Provision"));
+    let before = documents(&store);
+    let walk = |state: &mut State, script: &str| {
+        let mut effects = vec![];
+        for c in script.chars() {
+            effects.extend(update(
+                state,
+                Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+            ));
+        }
+        assert!(effects.is_empty(), "walking is a selection: {effects:?}");
+    };
+    let key = |state: &mut State, name: &str| {
+        let effects = update(state, Msg::Key(noted_tui::keymap::press(name).unwrap()));
+        assert!(effects.is_empty(), "{name}: {effects:?}");
+    };
+    // Up from the first stage of the layer has nowhere to go.
+    walk(&mut state, "k");
+    assert!(at(&state).contains("Provision"));
+    walk(&mut state, "j");
+    assert!(at(&state).contains("Send"));
+    assert_eq!(probe(&state), (true, false, true));
+    // The list cursor is the stage walked to: r renames it.
+    keys(&mut state, &store, "r");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(
+        frame.contains("rename stage") && frame.contains("Send welcome mail"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\x1b");
+    assert!(at(&state).contains("Send"), "the focus survives the prompt");
+    // Down from the last stage of the layer has nowhere to go either.
+    walk(&mut state, "j");
+    assert!(at(&state).contains("Send"));
+    walk(&mut state, "k");
+    assert!(at(&state).contains("Provision"));
+    key(&mut state, "Down");
+    assert!(at(&state).contains("Send"));
+    key(&mut state, "Up");
+    assert!(at(&state).contains("Provision"));
+    keys(&mut state, &store, "r");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(
+        frame.contains("rename stage") && frame.contains("Provision Slurm account"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(documents(&store), before, "walking writes nothing");
+}
+
+#[test]
+fn stage_graph_list_keys_act_on_the_focused_node_with_the_drawn_hash() {
+    use noted_tui::app::OpRequest;
+    let enter =
+        |state: &mut State| update(state, Msg::Key(noted_tui::keymap::press("Enter").unwrap()));
+    let (mut state, store) = item_scene("store-v12", T1, (160, 45), "\tl");
+    let id = id_of(&state, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    let edit = |effects: &[Effect]| match effects {
+        [Effect::Op { request, .. }] => match request.as_ref() {
+            OpRequest::EditStages {
+                id: i,
+                expect,
+                edit,
+            } => {
+                assert_eq!((*i, *expect), (id, Expect::Hash(hash)));
+                edit.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    keys(&mut state, &store, "r");
+    assert!(render_to_string(&state, 160, 45).contains("rename stage"));
+    keys(&mut state, &store, "!");
+    assert_eq!(
+        edit(&enter(&mut state)),
+        ops::StagesEdit::Rename {
+            stage: "s20002".into(),
+            name: "Provision Slurm account!".into()
+        }
+    );
+    assert!(marked_node(&state).unwrap().contains("Provision"));
+    keys(&mut state, &store, "a");
+    keys(&mut state, &store, "Review");
+    assert_eq!(
+        edit(&enter(&mut state)),
+        ops::StagesEdit::Add {
+            name: "Review".into(),
+            after: Some("s20002".into())
+        }
+    );
+    keys(&mut state, &store, "d");
+    assert!(render_to_string(&state, 160, 45).contains("remove stage Provision Slurm account?"));
+    let effects = keys_effects(&mut state, "y");
+    assert_eq!(
+        edit(&effects),
+        ops::StagesEdit::Remove {
+            stage: "s20002".into()
+        }
+    );
+    keys(&mut state, &store, "n");
+    assert!(render_to_string(&state, 160, 45).contains("choose stage needs"));
+    assert!(matches!(
+        edit(&enter(&mut state)),
+        ops::StagesEdit::SetNeeds { stage, .. } if stage == "s20002"
+    ));
+}
+
+#[test]
+fn stage_graph_move_and_status_keys_act_on_the_focused_node_with_the_drawn_hash() {
+    use noted_tui::app::OpRequest;
+    let (mut state, _store) = item_scene("store-v12", T1, (160, 45), "\tl");
+    let id = id_of(&state, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    let press = |state: &mut State, name: &str| {
+        update(state, Msg::Key(noted_tui::keymap::press(name).unwrap()))
+    };
+    let single = |effects: Vec<Effect>| -> OpRequest {
+        match <[Effect; 1]>::try_from(effects) {
+            Ok([Effect::Op { request, .. }]) => *request,
+            other => panic!("{other:?}"),
+        }
+    };
+    let on_graph = |state: &State| {
+        assert!(marked_node(state).unwrap().contains("Provision"));
+        assert!(noted_tui::views::item::offers(
+            state,
+            noted_tui::keymap::Action::Expand
+        ));
+    };
+    for (key, to) in [("J", 2), ("K", 0)] {
+        match single(press(&mut state, key)) {
+            OpRequest::EditStages {
+                id: i,
+                expect,
+                edit: ops::StagesEdit::Move { stage, to: t },
+            } => assert_eq!(
+                (i, expect, stage.as_str(), t),
+                (id, Expect::Hash(hash), "s20002", to),
+                "{key}"
+            ),
+            other => panic!("{key}: {other:?}"),
+        }
+        on_graph(&state);
+    }
+    let set_stage = |request: OpRequest| match request {
+        OpRequest::SetStage {
+            id: i,
+            stage,
+            status,
+            expect,
+        } => (i, stage, status, expect),
+        other => panic!("{other:?}"),
+    };
+    let done = set_stage(single(press(&mut state, "Space")));
+    assert_eq!(
+        done,
+        (
+            id,
+            "s20002".to_owned(),
+            StageStatus::Done,
+            Expect::Hash(hash)
+        )
+    );
+    on_graph(&state);
+    assert!(press(&mut state, "s").is_empty());
+    let chosen = set_stage(single(press(&mut state, "Enter")));
+    assert_eq!(
+        (chosen.0, chosen.1.as_str(), chosen.3),
+        (id, "s20002", Expect::Hash(hash))
+    );
+    on_graph(&state);
+}
+
+fn keys_effects(state: &mut State, script: &str) -> Vec<Effect> {
+    script
+        .chars()
+        .flat_map(|c| {
+            update(
+                state,
+                Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn stage_graph_there_is_no_focus_where_no_graph_is_drawn() {
+    // A todo with no edge to draw: Tab goes to the next region, as before.
+    let (mut state, store) = item_scene("store-basic", TODO, (160, 45), "");
+    assert!(!render_to_string(&state, 160, 45).contains('\u{25b6}'));
+    assert_eq!(probe(&state), (false, false, true));
+    keys(&mut state, &store, "\t");
+    assert_eq!(probe(&state), (false, false, false));
+    // The compact view keeps v1.2's list, with the graph or without it.
+    let (mut state, store) = item_scene("store-v12", T1, (80, 24), "");
+    keys(&mut state, &store, "\t");
+    assert_eq!(probe(&state), (false, false, false));
+    keys(&mut state, &store, "\u{b}l");
+    assert_eq!(probe(&state), (false, false, true));
+}
+
+#[test]
+fn stage_graph_focus_falls_back_to_the_list_when_the_graph_is_not_drawn_any_more() {
+    let (mut state, store) = item_scene("store-v12", T1, (160, 45), "\t");
+    assert_eq!(probe(&state), (false, true, true));
+    // A resize to the compact layout draws no graph focus; back again, the list holds the focus.
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 80,
+            height: 24,
+        }],
+    );
+    assert_eq!(probe(&state), (false, false, true));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 160,
+            height: 45,
+        }],
+    );
+    assert_eq!(probe(&state), (false, false, true));
+    assert_eq!(stage_marks(&state, (160, 45)).len(), 2);
+    // An edit that removes the last edge: Tab leaves the stages, there is no graph to enter.
+    keys(&mut state, &store, "\t");
+    assert_eq!(probe(&state), (false, true, true));
+    let id = id_of(&state, T1);
+    for stage in ["s20002", "s20003"] {
+        let hash = ops::load_item(&store, &id).unwrap().1;
+        ops::edit_stages(
+            &store,
+            &id,
+            ops::StagesEdit::SetNeeds {
+                stage: stage.into(),
+                needs: vec![],
+            },
+            Expect::Hash(hash),
+            "phone",
+        )
+        .unwrap();
+    }
+    drive(&mut state, &store, [reload(&store)]);
+    assert!(!render_to_string(&state, 160, 45).contains('\u{25b6}'));
+    assert_eq!(probe(&state), (false, false, true));
+    keys(&mut state, &store, "\t");
+    assert_eq!(probe(&state), (false, false, false));
+}
+
+#[test]
+fn stage_graph_focus_frames() {
+    let mut frames = String::new();
+    for (w, h) in [(160, 45), (120, 40)] {
+        for mode in ["colour", "plain", "ascii"] {
+            let (mut state, _store) = item_scene("store-v12", T1, (w, h), "\tl");
+            state.shared.theme.ascii = mode == "ascii";
+            state.shared.theme.no_color = mode == "plain";
+            let frame = render_to_string(&state, w, h);
+            let styles = noted_tui::app::render_styled(&state, w, h);
+            let context = format!("graph focus {w}x{h} {mode}");
+            assert!(!styles.contains("REVERSED"), "{context}");
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset")),
+                "{context}: a cell has a background"
+            );
+            assert!(
+                mode != "plain" || styles.lines().all(|l| l.contains("Reset/Reset")),
+                "{context}"
+            );
+            assert!(
+                mode != "ascii" || !frame.contains(|c| "╭╮╯╰│─┬┴┼▶●◐○▰▱›…".contains(c)),
+                "{context}\n{frame}"
+            );
+            // Without colour the mark alone says which node holds the focus: one line of the
+            // Stages column has it, the graph's, and the list row of the stage has none.
+            let mark = if mode == "ascii" { '>' } else { '\u{203a}' };
+            let column = |l: &str| l.chars().take(w as usize * 58 / 100).collect::<String>();
+            let marked: Vec<String> = frame
+                .lines()
+                .map(column)
+                .filter(|l| l.contains(mark) && l.contains("Provision"))
+                .collect();
+            assert_eq!(marked.len(), 1, "{context}\n{frame}");
+            assert!(
+                marked[0].find(mark) < marked[0].find("Provision"),
+                "{context}"
+            );
+            // The mark itself stands between the edge's arrowhead and the node's glyph.
+            let at_node = if mode == "ascii" {
+                ">> [~] Provision"
+            } else {
+                "\u{25b6}\u{203a} \u{25d0} Provision"
+            };
+            assert!(
+                marked[0].contains(at_node),
+                "{context}: no mark on the node\n{frame}"
+            );
+            frames.push_str(&format!("=== {context}\n{frame}\n"));
+        }
+    }
+    insta::assert_snapshot!("stage_graph_focus_frames", frames);
 }
