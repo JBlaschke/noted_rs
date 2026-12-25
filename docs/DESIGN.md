@@ -2102,6 +2102,14 @@ impl Store {
                                                 // v1.2: every doc, noted.toml included, that needs a schema
                                                 // above the one noted.toml states, with the hash read; by
                                                 // path; empty for a schema 2 store (§4.7 "Consistent")
+                                                // (**M12:** empty for a store at `SCHEMA`, 3; at 2 it still
+                                                // scans, for a doc of level 3)
+    pub fn inconsistent_levels(&self) -> Result<Vec<(DocPath, Hash, u32)>, StoreError>;
+                                                // M12 (WP-171): the same docs, in the same order, with the
+                                                // level each needs (`required_schema`: 2 or 3);
+                                                // `inconsistent_docs` is this without the level. Sync and
+                                                // `doctor` print the level, and neither can read it from
+                                                // the hash
     pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
     pub fn feed_info(&self) -> Result<(StoreConfig, u64), StoreError>;

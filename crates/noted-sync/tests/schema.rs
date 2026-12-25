@@ -713,3 +713,304 @@ fn v11_meets_a_file_resource() {
     assert!(ls.out.contains("Cluster operations"), "{}", ls.out);
     untouched(&before, "ls");
 }
+
+// --- schema levels (M12, D50): a store at 3, a server at 3 and a server that supports up to 2 ---
+
+// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug builds).
+const HOOKED: &str = "name = 'Hooked'\n[[stages]]\nname = 'Done'\n# noted-test-hook: level 3\n";
+
+fn hooked() -> DocPath {
+    DocPath::workflow("hooked").unwrap()
+}
+
+fn marker_at(s: &Store, from: u32, to: u32) {
+    let marker = DocPath::config();
+    let (bytes, hash) = s.read(&marker).unwrap().unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(&format!("schema = {from}")));
+    let text = text.replace(&format!("schema = {from}"), &format!("schema = {to}"));
+    s.write(&marker, text.as_bytes(), Expect::Hash(hash), "test")
+        .unwrap();
+}
+
+#[test]
+fn a_store_at_schema_three_clones_and_syncs_with_a_server_that_says_three() {
+    let site = Site::new(Some("store-v12"));
+    marker_at(&site.store, 2, 3);
+    let info = site.remote.info().unwrap();
+    assert_eq!((info.schema, info.max_schema), (3, 3));
+    assert!(site.store.inconsistent_docs().unwrap().is_empty());
+
+    let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
+    assert_eq!(client.config().unwrap().schema, 3);
+    assert_eq!(docs(&client), docs(&site.store));
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+
+    // A change each way; the marker stays at 3 and nothing is raised or lowered.
+    let marker = site.store.read(&DocPath::config()).unwrap().unwrap().0;
+    let renamed = |store: &Store, id: &str, title: &str| {
+        let id: ItemId = id.parse().unwrap();
+        let (_, hash) = ops::load_item(store, &id).unwrap();
+        ops::update_item(
+            store,
+            &id,
+            ops::ItemPatch {
+                title: Some(title.into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            "test",
+        )
+        .unwrap();
+    };
+    renamed(
+        &client,
+        "01M8RQKSEG0000000000000002",
+        "changed on the client",
+    );
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    renamed(
+        &site.store,
+        "01M8RQKZA00000000000000008",
+        "changed on the server",
+    );
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    assert_eq!(docs(&client), docs(&site.store));
+    assert_eq!(
+        site.store.read(&DocPath::config()).unwrap().unwrap().0,
+        marker
+    );
+    assert_eq!(client.config().unwrap().schema, 3);
+
+    // A doc of level 3 goes both ways under a marker that says 3.
+    client
+        .write(&hooked(), HOOKED.as_bytes(), Expect::Absent, "test")
+        .unwrap();
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    assert_eq!(
+        site.store.read(&hooked()).unwrap().unwrap().0,
+        HOOKED.as_bytes()
+    );
+    let second = clone_store(&site.remote, &site.root.path().join("second"), "test").unwrap();
+    assert_eq!(docs(&second), docs(&site.store));
+    assert!(second.inconsistent_docs().unwrap().is_empty());
+}
+
+#[test]
+fn a_level_three_doc_under_a_server_at_schema_two_is_inconsistent_there() {
+    let site = Site::new(Some("store-v12"));
+    let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
+    fs::write(site.store.dir().join(hooked().as_str()), HOOKED).unwrap();
+    site.store.reconcile().unwrap();
+    let before = docs(&client);
+    let message =
+        "workflows/hooked.toml needs schema 3; run `noted doctor --fix` on the server store";
+
+    let dir = site.root.path().join("second");
+    let error = clone_store(&site.remote, &dir, "test").unwrap_err();
+    assert!(
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == hooked()),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), message);
+    assert!(!dir.exists());
+
+    let error = sync(&client, &site.remote, &opts()).unwrap_err();
+    assert!(
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == hooked()),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), message);
+    assert_eq!(docs(&client), before);
+
+    // `noted doctor --fix` on the server store raises it, and the next round carries the doc.
+    ops::raise_schema(&site.store, "test").unwrap().unwrap();
+    assert_eq!(site.store.config().unwrap().schema, 3);
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    assert_eq!(client.config().unwrap().schema, 3);
+    assert_eq!(docs(&client), docs(&site.store));
+    assert_eq!(
+        client.read(&hooked()).unwrap().unwrap().0,
+        HOOKED.as_bytes()
+    );
+}
+
+#[test]
+fn a_level_three_doc_under_a_local_store_at_schema_two_is_inconsistent_here() {
+    let site = Site::new(Some("store-v12"));
+    let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
+    fs::write(client.dir().join(hooked().as_str()), HOOKED).unwrap();
+    client.reconcile().unwrap();
+    let before = docs(&site.store);
+    let message =
+        "workflows/hooked.toml needs schema 3; run `noted doctor --fix` on the local store";
+
+    let error = sync(&client, &site.remote, &opts()).unwrap_err();
+    assert!(
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: false } if *path == hooked()),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), message);
+    assert_eq!(docs(&site.store), before);
+
+    ops::raise_schema(&client, "test").unwrap().unwrap();
+    assert_eq!(client.config().unwrap().schema, 3);
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    assert_eq!(site.store.config().unwrap().schema, 3);
+    assert_eq!(
+        site.store.read(&hooked()).unwrap().unwrap().0,
+        HOOKED.as_bytes()
+    );
+    assert_eq!(docs(&client), docs(&site.store));
+}
+
+struct Served {
+    requests: Vec<String>,
+    headers: Vec<String>,
+}
+
+// A server that answers every request with `body` as its `/api/v1/info` and records what it was
+// sent: the request lines and the header lines (lower-cased).
+fn with_info_server<T>(body: &str, run: impl FnOnce(String) -> T) -> (T, Served) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let served = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let out = thread::scope(|scope| {
+        let (flag, record) = (stop.clone(), served.clone());
+        scope.spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                let Ok((conn, _)) = listener.accept() else {
+                    thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                };
+                conn.set_nonblocking(false).unwrap();
+                let mut conn = BufReader::new(conn);
+                let mut line = String::new();
+                if conn.read_line(&mut line).unwrap() == 0 {
+                    continue;
+                }
+                record.lock().unwrap().0.push(line.trim_end().to_string());
+                loop {
+                    line.clear();
+                    assert!(conn.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    record.lock().unwrap().1.push(line.trim_end().to_lowercase());
+                }
+                write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let _stop = Stop(stop.clone());
+        run(format!("http://{addr}"))
+    });
+    let (requests, headers) = served.lock().unwrap().clone();
+    (out, Served { requests, headers })
+}
+
+#[test]
+fn an_m12_client_at_schema_three_stops_against_a_server_that_supports_up_to_two() {
+    let site = Site::new(Some("store-v12"));
+    let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    // The first level-3 doc raises the local store to 3 in the batch that writes it.
+    let tagged = noted_core::Workflow::parse(
+        b"name = 'Tagged # noted-test-hook: level 3'\n[[stages]]\nname = 'Done'\n",
+    )
+    .unwrap();
+    ops::save_workflow(&client, "tagged", &tagged, Expect::Absent, "test").unwrap();
+    assert_eq!(client.config().unwrap().schema, 3);
+    let body = serde_json::json!({
+        "protocol": 1,
+        "schema": 2,
+        "max_schema": 2,
+        "store_id": client.config().unwrap().id,
+        "name": "test",
+        "seq": 0,
+        "version": "test",
+    })
+    .to_string();
+    let local = files(client.dir());
+    let remote = docs(&site.store);
+
+    let (result, served) = with_info_server(&body, |url| {
+        sync(&client, &HttpRemote::new(&url, None).unwrap(), &opts())
+    });
+    let error = result.unwrap_err();
+    assert!(matches!(
+        error,
+        SyncError::Unsupported {
+            what: "server schema",
+            found: 3,
+            supported: 2
+        }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "the local store has schema 3; the server supports up to 2; update the server"
+    );
+    // One request, the one for `info`: nothing was pulled or pushed, and the cursor, the bases
+    // and every other byte of the local store are as they were.
+    assert_eq!(served.requests, ["GET /api/v1/info HTTP/1.1"]);
+    assert!(served.headers.contains(&"noted-schema: 3".to_string()));
+    assert_eq!(files(client.dir()), local);
+    assert_eq!(docs(&site.store), remote);
+
+    // A server so old that it states no `max_schema` counts as one.
+    let mut old: serde_json::Value = serde_json::from_str(&body).unwrap();
+    old.as_object_mut().unwrap().remove("max_schema");
+    let (result, served) = with_info_server(&old.to_string(), |url| {
+        sync(&client, &HttpRemote::new(&url, None).unwrap(), &opts())
+    });
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "the local store has schema 3; the server supports up to 1; update the server"
+    );
+    assert_eq!(served.requests, ["GET /api/v1/info HTTP/1.1"]);
+    assert_eq!(files(client.dir()), local);
+}

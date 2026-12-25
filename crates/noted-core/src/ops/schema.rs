@@ -501,4 +501,104 @@ mod tests {
         );
         assert_eq!(store.preview_snapshot().unwrap(), before);
     }
+
+    // A workflow of the given level; level 3 is the test-only hook of the classifier.
+    fn workflow_of(level: u32) -> BatchDoc {
+        let text = match level {
+            1 => "name='x'\n[[stages]]\nname='s'\n",
+            2 => "name='x'\n[[stages]]\nname='s'\nneeds=[]\n",
+            _ => "name='x'\n[[stages]]\nname='s'\n# noted-test-hook: level 3\n",
+        };
+        let doc = write_doc(
+            DocPath::workflow(&format!("level{level}")).unwrap(),
+            None,
+            text.as_bytes().to_vec(),
+        )
+        .unwrap();
+        let BatchAction::Write(bytes) = &doc.action else {
+            unreachable!()
+        };
+        assert_eq!(required_schema(&doc.path, bytes), level);
+        doc
+    }
+
+    fn store_at(schema: u32) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let (mut config, hash) = load_config(&store).unwrap();
+        config.schema = schema;
+        store
+            .write(
+                &DocPath::config(),
+                &config.to_bytes(),
+                Expect::Hash(hash),
+                "setup",
+            )
+            .unwrap();
+        (dir, store)
+    }
+
+    // The schema that the planned marker states, or None when the plan leaves it alone.
+    fn planned(store: &Store, mut docs: Vec<BatchDoc>) -> Option<u32> {
+        plan_raise(store, &mut docs, None).unwrap();
+        docs.iter()
+            .find(|d| d.path == DocPath::config())
+            .and_then(|d| match &d.action {
+                BatchAction::Write(bytes) => Some(parse_config(bytes).unwrap().schema),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn a_batch_raises_to_the_highest_level_it_writes_and_never_down() {
+        // (schema of the store, levels of the batch, schema planned or None for no change)
+        let cases: [(u32, &[u32], Option<u32>); 15] = [
+            (1, &[1], None),
+            (1, &[2], Some(2)),
+            (1, &[3], Some(3)),
+            (1, &[2, 3], Some(3)),
+            (1, &[3, 2], Some(3)),
+            (1, &[1, 2, 3], Some(3)),
+            (1, &[3, 1], Some(3)),
+            (2, &[1], None),
+            (2, &[2], None),
+            (2, &[2, 3], Some(3)),
+            (2, &[3], Some(3)),
+            (3, &[1], None),
+            (3, &[2], None),
+            (3, &[3], None),
+            (3, &[3, 2, 1], None),
+        ];
+        for (schema, levels, wanted) in cases {
+            let (_dir, store) = store_at(schema);
+            let docs = levels.iter().map(|l| workflow_of(*l)).collect();
+            assert_eq!(planned(&store, docs), wanted, "{schema} {levels:?}");
+        }
+    }
+
+    #[test]
+    fn a_marker_of_the_batch_is_raised_to_the_highest_level_and_left_when_it_states_enough() {
+        for (states, level, wanted) in [
+            (1, 3, 3),
+            (2, 3, 3),
+            (1, 2, 2),
+            (2, 2, 2),
+            (3, 3, 3),
+            (3, 2, 3),
+        ] {
+            let (_dir, store) = store_at(1);
+            let (mut config, hash) = load_config(&store).unwrap();
+            config.schema = states;
+            config.name = "edited".into();
+            let marker = write_doc(DocPath::config(), Some(hash), config.to_bytes()).unwrap();
+            let mut docs = vec![workflow_of(level), marker];
+            raise(&store, &mut docs, None).unwrap();
+            let BatchAction::Write(bytes) = &docs[1].action else {
+                panic!("the marker stays a write");
+            };
+            let written = parse_config(bytes).unwrap();
+            assert_eq!(written.schema, wanted, "{states} {level}");
+            assert_eq!(written.name, "edited");
+        }
+    }
 }

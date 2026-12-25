@@ -524,7 +524,7 @@ fn every_http_remote_request_carries_one_decimal_schema_header() {
                 head.lines()
                     .filter(|l| l.starts_with("noted-schema:"))
                     .collect::<Vec<_>>(),
-                ["noted-schema: 2"]
+                ["noted-schema: 3"]
             );
             socket
                 .write_all(
