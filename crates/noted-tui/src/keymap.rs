@@ -301,6 +301,18 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(&[ViewId::Workflows]),
         "Graph: go to the next layer",
     ),
+    bind(
+        "h Left",
+        Action::Collapse,
+        Scope::Views(ITEM),
+        "Stages graph: go to the previous layer",
+    ),
+    bind(
+        "l Right",
+        Action::Expand,
+        Scope::Views(ITEM),
+        "Stages graph: go to the next layer",
+    ),
     bind("r", Action::Rename, Scope::Views(LIST), "rename"),
     bind(
         "r",

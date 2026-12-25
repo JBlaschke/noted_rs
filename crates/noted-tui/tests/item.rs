@@ -1659,7 +1659,7 @@ fn wide_item_frames() {
     let mut frames = String::new();
     for (name, fixture, prefix, script) in [
         ("linked", "store-v12", T1, ""),
-        ("linked_on_resources", "store-v12", T1, "\t\t"),
+        ("linked_on_resources", "store-v12", T1, "\t\t\t"),
         ("archived", "store-basic", LINKED_BASIC, "\t\t\t"),
         ("without", "store-basic", NOTE, ""),
     ] {
@@ -1826,8 +1826,9 @@ fn offers_is_exactly_what_a_key_does() {
         ("stage, done (UI3-1)", linked((160, 45), "")),
         ("stage, running", linked((160, 45), "j")),
         ("stage, not started", linked((160, 45), "jj")),
-        ("details", linked((160, 45), "\t")),
-        ("link", linked((160, 45), "\t\t")),
+        ("graph", linked((160, 45), "\t")),
+        ("details", linked((160, 45), "\t\t")),
+        ("link", linked((160, 45), "\t\t\t")),
         ("link, compact", linked((80, 24), "\t\t")),
         ("compact, first row", linked((80, 24), "")),
         ("archived link", basic(LINKED_BASIC, (160, 45), "\t\t\t")),
@@ -1837,7 +1838,7 @@ fn offers_is_exactly_what_a_key_does() {
         ("note, the empty panel", basic(NOTE, (160, 45), "\t\t")),
         (
             "file resource",
-            Box::new(|| item_with_file((160, 45), "\t\tj")),
+            Box::new(|| item_with_file((160, 45), "\t\t\tj")),
         ),
         (
             "file, compact",
@@ -2041,7 +2042,7 @@ fn a_stale_link_edit_says_changed_meanwhile_reloads_and_keeps_the_text() {
 #[test]
 fn a_file_resource_is_not_archived_and_asks_by_its_own_words() {
     use noted_tui::keymap::Action;
-    let (mut state, store) = item_with_file((160, 45), "\t\tj");
+    let (mut state, store) = item_with_file((160, 45), "\t\t\tj");
     let id = id_of(&state, T1);
     let file = resources_of(&store, &id)
         .into_iter()

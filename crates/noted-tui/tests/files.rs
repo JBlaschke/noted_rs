@@ -176,7 +176,7 @@ fn open_job(effects: Vec<Effect>) -> Job {
 
 #[test]
 fn f_asks_the_path_then_the_title_and_sends_the_typed_path_and_the_drawn_hash() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     let before = documents(&scene.store);
     let drawn = hash_of(&scene);
     // The item changes after the view drew it; the request keeps what the view saw.
@@ -213,7 +213,7 @@ fn f_asks_the_path_then_the_title_and_sends_the_typed_path_and_the_drawn_hash() 
 
 #[test]
 fn an_empty_title_is_sent_as_none_and_an_empty_path_is_refused() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     keys(&mut scene, "f\n");
     assert_eq!(message(&scene), (true, "type the path of the file".into()));
     assert!(text(&scene).contains("path of the file"));
@@ -226,7 +226,7 @@ fn an_empty_title_is_sent_as_none_and_an_empty_path_is_refused() {
 
 #[test]
 fn the_worker_expands_home_relative_paths_quotes_and_escaped_spaces() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     let home = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("x.txt"), TEXT).unwrap();
@@ -272,7 +272,7 @@ fn the_worker_expands_home_relative_paths_quotes_and_escaped_spaces() {
 
 #[test]
 fn without_a_home_a_tilde_path_is_no_such_file() {
-    let scene = scene(&[], (160, 45), "\t\t");
+    let scene = scene(&[], (160, 45), "\t\t\t");
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("x.txt"), TEXT).unwrap();
     let before = documents(&scene.store);
@@ -290,7 +290,7 @@ fn without_a_home_a_tilde_path_is_no_such_file() {
 
 #[test]
 fn a_missing_file_a_directory_an_empty_file_and_one_over_64_mib_are_answered_in_words() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("Downloads")).unwrap();
     std::fs::write(home.path().join("empty.txt"), b"").unwrap();
@@ -326,7 +326,7 @@ fn a_missing_file_a_directory_an_empty_file_and_one_over_64_mib_are_answered_in_
 
 #[test]
 fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("plan.txt"), b"the plan\n").unwrap();
     let (mut worker, _) = jobs(&scene.store, Some(home.path()), None);
@@ -404,7 +404,7 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
             noted_tui::app::snapshot(&scene.store).unwrap(),
         ))],
     );
-    keys(&mut scene, "\t\tf");
+    keys(&mut scene, "\t\t\tf");
     let frame = text(&scene);
     assert!(frame.contains("path of the file"), "{frame}");
     assert!(!frame.contains("plan.txt"), "{frame}");
@@ -412,7 +412,7 @@ fn a_stale_hash_stores_the_file_says_so_and_f_again_attaches_the_same_blob() {
 
 #[test]
 fn the_kept_text_of_a_stale_f_is_forgotten_when_the_view_opens_another_item() {
-    let mut scene = scene(&[], (160, 45), "\t\t");
+    let mut scene = scene(&[], (160, 45), "\t\t\t");
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("plan.txt"), b"the plan\n").unwrap();
     let (mut worker, _) = jobs(&scene.store, Some(home.path()), None);
@@ -446,7 +446,7 @@ fn the_kept_text_of_a_stale_f_is_forgotten_when_the_view_opens_another_item() {
     );
     drive(&mut scene.state, &scene.store, [Msg::OpenItem(other)]);
     drive(&mut scene.state, &scene.store, [Msg::OpenItem(scene.id)]);
-    keys(&mut scene, "\t\tf");
+    keys(&mut scene, "\t\t\tf");
     let frame = text(&scene);
     assert!(frame.contains("path of the file"), "{frame}");
     assert!(!frame.contains("plan.txt"), "{frame}");
@@ -457,7 +457,7 @@ fn the_row_of_a_new_file_shows_kind_title_type_and_size() {
     let scene = scene(
         &[("report.pdf", PDF), ("notes.txt", TEXT)],
         (160, 45),
-        "\t\tj",
+        "\t\t\tj",
     );
     let frame = text(&scene);
     assert!(
@@ -495,7 +495,7 @@ fn a_long_file_row_and_a_long_link_row_are_cut_with_a_mark_inside_their_room() {
                 noted_tui::app::snapshot(&scene.store).unwrap(),
             ))],
         );
-        keys(&mut scene, "\t\t");
+        keys(&mut scene, "\t\t\t");
         let frame = render_to_string(&scene.state, width, height);
         assert!(!frame.contains("ZZEND"), "{frame}");
         let tail = format!("PDF {} bytes", PDF.len());
@@ -526,7 +526,7 @@ fn a_long_file_row_and_a_long_link_row_are_cut_with_a_mark_inside_their_room() {
 
 #[test]
 fn o_opens_a_verified_safe_type_through_a_private_copy_and_the_copy_goes_with_the_worker() {
-    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj");
     let blob = blob_of(&scene, "report.pdf");
     let job = open_job(keys(&mut scene, "O"));
     assert!(matches!(job, Job::OpenFile { hash, .. } if hash == blob));
@@ -580,7 +580,7 @@ fn o_opens_a_verified_safe_type_through_a_private_copy_and_the_copy_goes_with_th
 
 #[test]
 fn o_says_so_for_bytes_that_do_not_verify_and_starts_nothing() {
-    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj");
     let blob = blob_of(&scene, "report.pdf");
     let job = open_job(keys(&mut scene, "O"));
     let path = blob_file(&scene.store, &blob);
@@ -722,7 +722,7 @@ fn a_type_outside_the_safe_list_is_not_offered_for_o_and_the_worker_refuses_it_t
             noted_tui::app::snapshot(&scene.store).unwrap(),
         ))],
     );
-    keys(&mut scene, "\t\t");
+    keys(&mut scene, "\t\t\t");
     let (mut worker, launches) = jobs(&scene.store, None, None);
     for (name, bytes, media, label) in unsafe_types {
         keys(&mut scene, "j");
@@ -784,7 +784,7 @@ fn a_type_outside_the_safe_list_is_not_offered_for_o_and_the_worker_refuses_it_t
 
 #[test]
 fn s_prefills_the_cleaned_name_and_refuses_a_path_that_exists() {
-    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj");
     let blob = blob_of(&scene, "report.pdf");
     keys(&mut scene, "s");
     assert!(text(&scene).contains("./report.pdf"), "{}", text(&scene));
@@ -820,7 +820,7 @@ fn saved(worker: &mut StoreJobs, blob: Hash, typed: &str) -> Result<(), String> 
 
 #[test]
 fn r_on_a_file_asks_for_its_title_and_refuses_an_empty_one_in_words_before_sending() {
-    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj");
     assert!(keys(&mut scene, "r").is_empty());
     let frame = text(&scene);
     assert!(frame.contains("file title"), "{frame}");
@@ -954,7 +954,7 @@ fn s_on_a_name_with_a_path_in_it_prefills_only_the_cleaned_name() {
             noted_tui::app::snapshot(&scene.store).unwrap(),
         ))],
     );
-    keys(&mut scene, "\t\tjs");
+    keys(&mut scene, "\t\t\tjs");
     let frame = text(&scene);
     assert!(frame.contains("./idrsa.pdf"), "{frame}");
     assert!(!frame.contains(".ssh"), "{frame}");
@@ -962,7 +962,7 @@ fn s_on_a_name_with_a_path_in_it_prefills_only_the_cleaned_name() {
 
 #[test]
 fn s_saves_the_typed_path_as_a_job_with_the_hash_of_the_row() {
-    let mut scene = scene(&[("notes.txt", TEXT)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("notes.txt", TEXT)], (160, 45), "\t\t\tj");
     let blob = blob_of(&scene, "notes.txt");
     keys(&mut scene, "s");
     let effects = keys(&mut scene, "\n");
@@ -980,7 +980,7 @@ fn o_shows_the_verified_preview_of_a_text_and_a_message_for_a_pdf() {
     let mut scene = scene(
         &[("report.pdf", PDF), ("notes.txt", TEXT)],
         (160, 45),
-        "\t\tj",
+        "\t\t\tj",
     );
     let effects = keys(&mut scene, "o");
     assert!(effects.is_empty());
@@ -1005,7 +1005,7 @@ fn o_shows_the_verified_preview_of_a_text_and_a_message_for_a_pdf() {
 
 #[test]
 fn d_asks_by_the_files_own_words_and_the_blob_stays() {
-    let mut scene = scene(&[("notes.txt", TEXT)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("notes.txt", TEXT)], (160, 45), "\t\t\tj");
     let blob = blob_of(&scene, "notes.txt");
     keys(&mut scene, "d");
     assert!(text(&scene).contains("remove file notes.txt? The file stays in the store."));
@@ -1026,7 +1026,7 @@ fn missing_bytes_scene(size: (u16, u16)) -> (Scene, Hash) {
             noted_tui::app::snapshot(&scene.store).unwrap(),
         ))],
     );
-    keys(&mut scene, "\t\tj");
+    keys(&mut scene, "\t\t\tj");
     (scene, blob)
 }
 
@@ -1130,16 +1130,16 @@ fn offers_is_exactly_what_a_key_does_on_every_kind_of_file() {
         Box::new(move || scene(&[(name, bytes)], (160, 45), script))
     };
     let scenes: Vec<(&str, Build)> = vec![
-        ("pdf", one("report.pdf", PDF, "\t\tj")),
-        ("text", one("notes.txt", TEXT, "\t\tj")),
-        ("image", one("pic.png", b"\x89PNG\r\n\x1a\nxx", "\t\tj")),
-        ("octet-stream", one("blob.bin", b"\x00\x01", "\t\tj")),
-        ("html", one("page.html", b"<p>x</p>", "\t\tj")),
+        ("pdf", one("report.pdf", PDF, "\t\t\tj")),
+        ("text", one("notes.txt", TEXT, "\t\t\tj")),
+        ("image", one("pic.png", b"\x89PNG\r\n\x1a\nxx", "\t\t\tj")),
+        ("octet-stream", one("blob.bin", b"\x00\x01", "\t\t\tj")),
+        ("html", one("page.html", b"<p>x</p>", "\t\t\tj")),
         (
             "pdf, compact",
             Box::new(|| scene(&[("a.pdf", PDF)], (80, 24), "\t\tj")),
         ),
-        ("no file, link row", one("a.pdf", PDF, "\t\t")),
+        ("no file, link row", one("a.pdf", PDF, "\t\t\t")),
         ("no file, stages", one("a.pdf", PDF, "")),
         (
             "not here yet",
@@ -1201,7 +1201,7 @@ fn the_footer_of_every_resource_row_lists_what_acts_there_and_nothing_else() {
     let cases: [(&str, Scene, &[&str]); 2] = [
         (
             "file row",
-            scene(&[("report.pdf", PDF)], (160, 45), "\t\tj"),
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj"),
             &[
                 "f attach",
                 "a add link",
@@ -1215,7 +1215,7 @@ fn the_footer_of_every_resource_row_lists_what_acts_there_and_nothing_else() {
         ),
         (
             "link row",
-            scene(&[("report.pdf", PDF)], (160, 45), "\t\t"),
+            scene(&[("report.pdf", PDF)], (160, 45), "\t\t\t"),
             &[
                 "a add", "f attach", "r edit", "d remove", "e note", "o open",
             ],
@@ -1250,7 +1250,7 @@ fn the_footer_of_every_resource_row_lists_what_acts_there_and_nothing_else() {
 
 #[test]
 fn update_does_not_touch_the_file_system_for_f_o_or_s() {
-    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\tj");
+    let mut scene = scene(&[("report.pdf", PDF)], (160, 45), "\t\t\tj");
     let before = documents(&scene.store);
     let home_before: Vec<_> = std::fs::read_dir(scene.sources.path())
         .unwrap()
@@ -1333,19 +1333,19 @@ fn item_files_frames() {
         ("blob.bin", b"\x00\x01\x02"),
     ];
     let mut out = String::new();
-    frames("resources", files, "\t\tj", &mut out);
-    frames("text row", files, "\t\tjj", &mut out);
+    frames("resources", files, "\t\t\tj", &mut out);
+    frames("text row", files, "\t\t\tjj", &mut out);
     frames(
         "path prompt",
         files,
-        "\t\tjf~/Downloads/Budget 2028.pdf",
+        "\t\t\tjf~/Downloads/Budget 2028.pdf",
         &mut out,
     );
-    frames("title prompt", files, "\t\tjf~/Downloads/a.pdf\n", &mut out);
-    frames("save prompt", files, "\t\tjs", &mut out);
-    frames("remove prompt", files, "\t\tjd", &mut out);
-    frames("pdf message", files, "\t\tjo", &mut out);
-    frames("binary message", files, "\t\tjjjo", &mut out);
+    frames("title prompt", files, "\t\t\tjf~/Downloads/a.pdf\n", &mut out);
+    frames("save prompt", files, "\t\t\tjs", &mut out);
+    frames("remove prompt", files, "\t\t\tjd", &mut out);
+    frames("pdf message", files, "\t\t\tjo", &mut out);
+    frames("binary message", files, "\t\t\tjjjo", &mut out);
     insta::assert_snapshot!("item_files_frames", out);
 }
 

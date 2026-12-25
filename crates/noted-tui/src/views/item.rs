@@ -242,6 +242,16 @@ impl ItemState {
     }
 
     pub(crate) fn hint_actions(&self) -> &'static [(Action, &'static str)] {
+        if self.graph_focus {
+            return &[
+                (Action::Tick, "tick"),
+                (Action::SetStatus, "status"),
+                (Action::EditNeeds, "needs"),
+                (Action::Collapse, "previous layer"),
+                (Action::Expand, "next layer"),
+                (Action::NextTab, "region"),
+            ];
+        }
         if matches!(self.target(), Some(Target::Stage(_))) {
             return &[
                 (Action::Tick, "tick"),
@@ -865,6 +875,8 @@ fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
 }
 
 fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    let graph_focus = state.item.graph_focus;
+    let has_graph = graph_layout(state).is_some();
     let item = &mut state.item;
     let detail = item.detail.as_ref()?;
     let id = detail.item.id;
@@ -873,8 +885,24 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         | Action::Up
         | Action::First
         | Action::Last
+        | Action::Collapse
+        | Action::Expand
+            if graph_focus =>
+        {
+            if let Some(stage) = graph_walk(state, action) {
+                select_stage(state, stage);
+            }
+        }
+        Action::Collapse | Action::Expand => return None,
+        Action::NextTab if !graph_focus && has_graph => item.graph_focus = true,
+        Action::PrevTab if graph_focus => item.graph_focus = false,
+        Action::Down
+        | Action::Up
+        | Action::First
+        | Action::Last
         | Action::NextTab
         | Action::PrevTab => {
+            item.graph_focus = false;
             if let Some(i) = item.next_row(action) {
                 item.cursor = i;
                 rebuild(state);
@@ -1245,6 +1273,60 @@ fn answer_stage(pending: StagePrompt, tag: &str, answer: &Answer) -> Option<OpRe
     Some(OpRequest::EditStages { id, expect, edit })
 }
 
+/// The layout that the Stages panel draws, with the selected stage; the one rule by which keys
+/// and draw agree on the graph. Only where the wide layout draws a graph (the rows say so) and
+/// the cursor is on a stage; the compact layout keeps v1.2's list.
+fn graph_layout(state: &State) -> Option<(noted_core::graph::Layout, usize)> {
+    if !is_wide(state) || !state.item.rows.iter().any(|r| r.part == Part::Graph) {
+        return None;
+    }
+    let detail = state.item.detail.as_ref()?;
+    let todo = detail.item.todo.as_ref()?;
+    let Some(Target::Stage(id)) = state.item.target() else {
+        return None;
+    };
+    let stage = todo.stages.iter().position(|s| &s.id == id)?;
+    let links = noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
+    let layout = noted_core::graph::layout(&todo.stages, links.parent.is_some(), links.child_count)?;
+    layout.position(stage)?;
+    Some((layout, stage))
+}
+
+/// The stage that a graph key walks to from the selected one.
+fn graph_walk(state: &State, action: Action) -> Option<usize> {
+    let (layout, stage) = graph_layout(state)?;
+    crate::widgets::graph::walk(&layout, stage, action)
+}
+
+/// The line of the graph that holds the selected stage.
+fn graph_node_row(state: &State) -> Option<usize> {
+    let (layout, stage) = graph_layout(state)?;
+    layout.position(stage).map(|(_, row)| row)
+}
+
+/// Moves the cursor to the row of a stage.
+fn select_stage(state: &mut State, stage: usize) -> Option<()> {
+    let id = state
+        .item
+        .detail
+        .as_ref()?
+        .item
+        .todo
+        .as_ref()?
+        .stages
+        .get(stage)?
+        .id
+        .clone();
+    let target = Target::Stage(id);
+    state.item.cursor = state
+        .item
+        .rows
+        .iter()
+        .position(|r| r.target.as_ref() == Some(&target))?;
+    rebuild(state);
+    Some(())
+}
+
 fn rebuild(state: &mut State) {
     let Some(detail) = &state.item.detail else {
         return;
@@ -1278,6 +1360,11 @@ fn rebuild(state: &mut State) {
     state.item.return_to = None;
     state.item.rows = rows;
     state.item.cursor = cursor;
+    // The focus falls back to the list when the graph is no longer drawn (a resize, an edit that
+    // removed the last edge) or the cursor left the stages.
+    if state.item.graph_focus && graph_layout(state).is_none() {
+        state.item.graph_focus = false;
+    }
 }
 
 /// Whether the two-column layout is drawn (§9 "Item"); the compact one is v1.2's.
@@ -2004,8 +2091,22 @@ impl Column<'_> {
             let selected = rows
                 .get(cursor)
                 .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
+            // With the graph focused the selected node is marked in the graph and the list row
+            // is not; the view scrolls to the line of the node.
+            let graph_node = if name == "Stages" && state.item.graph_focus {
+                group
+                    .iter()
+                    .position(|r| r.part == Part::Graph)
+                    .zip(graph_node_row(state))
+                    .map(|(first, row)| first + row)
+            } else {
+                None
+            };
+            let marked = if graph_node.is_some() { None } else { selected };
             let height = usize::from(inner.height);
-            let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
+            let mut skip = graph_node
+                .or(selected)
+                .map_or(0, |i| (i + 1).saturating_sub(height));
             let mut compact = None;
             if let Some(i) = selected
                 && let Some(Target::Relation(id)) = group[i].target
@@ -2042,7 +2143,7 @@ impl Column<'_> {
                         .as_ref()
                         .and_then(|lines| lines.get(i - skip))
                         .unwrap_or(&r.line);
-                    theme.row(selected == Some(i), line.clone())
+                    theme.row(marked == Some(i), line.clone())
                 })
                 .collect::<Vec<_>>();
             frame.render_widget(Paragraph::new(lines), inner);
@@ -2111,6 +2212,20 @@ pub fn offers(state: &State, action: Action) -> bool {
             Some(Target::Overflow) => action == Action::Open,
             _ => false,
         },
+        Action::Down
+        | Action::Up
+        | Action::First
+        | Action::Last
+        | Action::Collapse
+        | Action::Expand
+            if state.item.graph_focus =>
+        {
+            graph_walk(state, action).is_some()
+        }
+        Action::Collapse | Action::Expand => false,
+        Action::NextTab if state.item.graph_focus => true,
+        Action::NextTab if graph_layout(state).is_some() => true,
+        Action::PrevTab if state.item.graph_focus => true,
         Action::Down
         | Action::Up
         | Action::First
