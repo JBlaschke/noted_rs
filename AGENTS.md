@@ -295,18 +295,17 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     now holds, every environment skipped, the browser or terminal looked at, and for a package
     that adds a hook, route or file, where it is declared.
 * **M11 (WP-151 … WP-162).** `docs/PLAN.md` M11 has the milestone's rules, `docs/work/ui-rework-2.md`
-  the design, and the contract is D46–D49, Q30–Q42 and the parts of `DESIGN.md` marked "M11" or
-  "**Changed (M11)**". For these WPs the bullet "M10" holds, with the changes below; "M9" and
-  "Frozen declarations" do not apply.
+  the design, and the contract is D46 and D47, Q32–Q42 and the parts of `DESIGN.md` marked "M11" or
+  "**Changed (M11)**" (D48, D49, Q30 and Q31 were written for repositories that were never built
+  and are replaced by M12, below). For these WPs the bullet "M10" holds, with the changes below;
+  "M9" and "Frozen declarations" do not apply.
   * **Unfrozen, and only this** (`DESIGN.md` §3 "Changed (M11): what M11 unfreezes and lifts"
-    lists it). Five routes (`GET /items/{id}/move`, `GET` and `POST /items/{id}/workflow`,
-    `POST /items/{id}/workflow/preview`, `POST /items/{id}/repositories`) and the field `then` of
-    `POST /items`; the value `-` of its field `workflow`; the fields `was`, `drop` and `git*`;
-    the modules `pages/{parent_tree,stage_edit,repositories}.rs` and
-    `noted-core/src/repository.rs`; `css/parents.css` and `js/parents.js` with their lines in
-    `ASSETS` and the two `concat!`; the hooks of §10.3 "Hooks of M11"; the
-    TUI's `OpRequest::AddRepository`, the repository fields of `OpRequest::EditResource`, the keys of
-    §9 "M11" and the entry "None, my own stages" of the two workflow choosers; `noted repo`,
+    lists it). Four routes (`GET /items/{id}/move`, `GET` and `POST /items/{id}/workflow`,
+    `POST /items/{id}/workflow/preview`) and the field `then` of
+    `POST /items`; the value `-` of its field `workflow`; the fields `was` and `drop`;
+    the modules `pages/{parent_tree,stage_edit}.rs`; `css/parents.css` and `js/parents.js` with
+    their lines in `ASSETS` and the two `concat!`; the hooks of §10.3 "Hooks of M11"; the
+    TUI's keys of §9 "M11" and the entry "None, my own stages" of the two workflow choosers;
     `noted todo stage` and the flag `--own-stages` of `noted add`; the value `parent` of `data-pick` is
     gone. Each page WP adds its `pub mod` line, its route lines and, for WP-154, its asset
     lines in the first commit and changes nothing else of `lib.rs`, `app.rs` and `assets.rs`.
@@ -314,31 +313,75 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `js/core.js` stays frozen, and the CodeMirror bundle is not rebuilt.
   * **Lifted, item by item** (the pattern of D43 to D45; the owner of each is the WP named):
     (WP-153) `ops::replace_stages` and `StageDraft`, and `NewItem::own_stages` with the lines of
-    `create_item` that read it (Q42); (WP-157a) the keys `git`, `git_ref`, `git_path` and
-    `git_web` of `[[resources]]` (a stored format), `Item::needs_schema_2` and the
-    classifier of `store::required_schema`, the merge of the four keys, `Resource`'s fields,
-    `ResourceKind` and `repository.rs` as an empty stub; (WP-157b) `repository.rs`, three
-    constants of `limits`, `ops::add_repository` and `ResourcePatch::repository`; the one bullet "Git resources (M11, D48)" of §4.7, which WP-150
-    wrote and no package edits again; (WP-153, WP-155, WP-159, WP-160) the TUI request, keys and
-    chooser entry, the two CLI commands and the flag `--own-stages`. `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited otherwise,
-    and the three example blocks that `item_format.rs` and `config.rs` read from §4 keep their
-    marker lines. A package that needs more than its list stops and reports it.
+    `create_item` that read it (Q42); (WP-153, WP-155, WP-160) the TUI request, keys and
+    chooser entry, `noted todo stage` and the flag `--own-stages`. `DESIGN.md` §4.7 and "Vim and
+    input" of §10.3 are not edited by a package of M11, and the example blocks that
+    `item_format.rs` and `config.rs` read from §4 keep their marker lines. (The repositories of
+    the first plan of M11, WP-157a to WP-159, were never built; M12 builds them anew.) A package
+    that needs more than its list stops and reports it.
   * **What stays.** What M10 says stays, and: a stale save keeps the typed text and the stage
     page and the Parent pop-over redraw with it (409, 422, `data-unsaved`); every write carries
     the version its author saw (an item's `hash`; for the stage page also the item's `hash` with
     one `was` per stage drawn); a script only adds a gesture to a form; no front end gets a
-    second path to the store; a repository is a reference, `noted` never runs `git` and never
-    contacts its address (Q30), and no address starts with `-`; readable damage is never a
-    reason to refuse a write or a transfer; every `noted serve` and syncing device runs an M11
-    build before the first repository is added (Q31; a build before M11 stops sync at that item
-    and nothing fences it); "Stages" is a todo's own list and "workflow" the
-    ready-made ones (Q34).
+    second path to the store; readable damage is never a reason to refuse a write or a
+    transfer; "Stages" is a todo's own list and "workflow" the ready-made ones (Q34).
   * **Look at it and report.** As M10: the browser at 1280 and 1920 px (and 900 and 1100) with
     the pop-overs and the new page's controls open, and the terminal at 160×45 and 120×40, on a
     copy of `store-v12`; the phone and 80×24 only still work; Safari and Firefox are not run
     (Q13). The report adds the old and the new invariant of every test of `DESIGN.md` §11
     "What changes in the present tests (M11)" that the package changed, and says which step it
     could not run.
+* **M12 (WP-171 … WP-180).** `docs/PLAN.md` M12 has the milestone's rules, `docs/work/repositories.md`
+  the design (read it first: what was tried with `git`, the threats, the packages), and the contract
+  is D48–D53, Q30, Q31, Q43–Q48 and the parts of `DESIGN.md` marked "M12" or "**Changed (M12)**".
+  For these WPs the bullet "M11" holds (and through it "M10"), with the changes below; "M9" and
+  "Frozen declarations" do not apply.
+  * **Unfrozen and lifted, and only this** (`DESIGN.md` §3 "Changed (M12): what M12 unfreezes and
+    lifts" lists it item by item, `repositories.md` §14 with the package that declares each).
+    Unfrozen: the crate `noted-git` and one dependency line for it in each of
+    `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` (WP-174a); `noted-core/src/repository.rs`
+    and eleven constants of `limits` (WP-172a); `Resource::{git, git_ref, git_pin, kind,
+    repository}`, `ResourceKind`, `Item::needs_schema_3` and `config::SCHEMA = 3` (WP-171,
+    WP-172b); `ops::{add_repository, edit_repository, pin_repository}` (WP-173); two routes under
+    `/items/{id}/repositories`, `pages/repositories.rs` and the hooks of §10.3 "Hooks of M12"
+    (WP-178); `noted repo` (WP-176); the TUI's `OpRequest::{AddRepository, EditRepository}`,
+    `Effect::{Git, CancelGit}`, `Msg::{GitProgress, GitDone}` and the keys of §9 "Resources (M12)"
+    (WP-177a, WP-177b). Lifted: the keys `git`, `git_ref`, `git_pin` of `[[resources]]` (a stored
+    format, WP-172b); the classifier of `store::required_schema`, `ops::schema` and the sites of
+    `noted-sync` that name "schema 2" (WP-171); §4.7, which WP-170 has written ("Schema 3 and
+    repositories (M12, D50)") and no package edits again. **Not lifted:** no external
+    dependency, no fixture, nothing of `js/core.js`, no bundle rebuild, no other route, hook,
+    `Cargo.toml` or `Cargo.lock` line. A package that needs more than its list stops and reports it.
+  * **What stays** (`repositories.md` §1, R1 to R6: a review attacks these first). `git` runs only
+    on an explicit command or key, never from sync, opening a store, starting the TUI, drawing a
+    page or `noted serve`; a clone is device-local and is not store data (only the reference and
+    the pin are stored and synced); an address, a branch and a pin are untrusted wherever they are
+    used and never become an option of `git`; `noted` deletes, resets or cleans nothing in a clone
+    except its own `.new-ITEMID-RID` and never runs `push`, `commit`, `merge`, `rebase`, `pull`,
+    `reset`, `clean`, `stash`, `gc` or a `config` write; the pin moves only when a person asks and
+    is written once, by `ops::pin_repository` with the item's hash as read; the browser shows
+    what is stored, runs no `git` and cannot know whether a clone exists. Only `noted-git` starts
+    `git` (`noted-core`, `noted-sync`, `noted-archive`, `noted-server` and `noted-highlight` do
+    not depend on it; a test reads the manifests). From WP-171 on `SCHEMA` is 3 and `MIN_SCHEMA`
+    1, and the bullet "Stored data and schema 2" holds for schema 2 content as before. Schema 3
+    is raised in place by the first repository, in the same batch; an older build refuses such a
+    store with one sentence;
+    nothing fences an older process that is already running (the order of upgrade is in PLAN.md
+    M12 and in the README). Readable damage is never a reason to refuse a write or a transfer: a
+    stored address that fails its check is read, shown, written back byte for byte and listed by
+    `doctor`.
+  * **`git` in tests.** The tests of `noted-git` that show the hardening run a real `git` (2.30 or
+    newer) against a repository that they make in a temporary directory, with a temporary `HOME`
+    and no network; where `git` is missing they fail with a sentence, they are not ignored. Two
+    cases are `#[ignore]`d with their reason (`network_clone`, and the compatibility case with
+    the older binary). A test never runs `git` against a real host, never reads the developer's
+    `~/.gitconfig`, never leaves a child process, and never uses `killall` or `pkill`.
+  * **Look at it and report.** As M11 (browser first at 1280 and 1920 px, terminal first at
+    160×45 and 120×40, on a copy of `store-v12`; phone and 80×24 only still work; Safari and
+    Firefox are not run, Q13). A package that runs `git` names the commands it ran against which
+    local repository and what they printed; the report adds the `git` version of its real-`git`
+    tests and the old and the new invariant of every test of `DESIGN.md` §11 "What changes in the
+    present tests (M12)" that WP-171 changed, and says which step it could not run.
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use
