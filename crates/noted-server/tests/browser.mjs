@@ -1359,7 +1359,9 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
             }
             bad.ok(['auto', 'scroll'].includes(listOverflow), `the tree's list of "${p.name}" does not scroll: overflow-y is ${j(listOverflow)}`);
             bad.ok(p.tree.listHeight <= listMax + 1, `the tree's list of "${p.name}" is ${Math.round(p.tree.listHeight)}px high, more than its max-height ${Math.round(listMax)}px`);
-            bad.eq([scroll.open.docY, scroll.open.mainY], [scroll.closed.docY, scroll.closed.mainY], `opening "${p.name}" scrolls the page (the document's and main's scrollTop)`);
+            // The page itself does not scroll. (`main` may: parents.js brings the opened form into view with
+            // `scrollIntoView({block: 'nearest'})`; the contract does not forbid that below 1280 px, so the NOTE prints it.)
+            bad.eq(scroll.open.docY, scroll.closed.docY, `opening "${p.name}" scrolls the page (document.scrollingElement.scrollTop)`);
             // "A row is highlighted over its whole width, from the left edge of the list to the right": each row shown
             // spans the list's inner box. (The contract says nothing of the Find field's or the list's width in the
             // panel; that is printed as a NOTE, not asserted.)
@@ -1370,7 +1372,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math
             bad.ok(p.tree.rows.length > 0, `the list of "${p.name}" shows no row`);
             const widthOf = what => parts.find(x => x.what === what);
             const [findBox, listBox] = [widthOf('Find'), widthOf('the list')];
-            console.log(`NOTE sidebar ${width}x${t.height} ${variant(touch)}: panel content ${Math.round(p.tree.content.left)}..${Math.round(p.tree.content.right)}, Find ${findBox ? `${Math.round(findBox.x)}..${Math.round(findBox.right)}` : 'hidden'}, list ${listBox ? `${Math.round(listBox.x)}..${Math.round(listBox.right)}` : 'none'}, panel ${Math.round(p.height)}px high, list ${Math.round(p.tree.listHeight)}px of max ${Math.round(listMax)}px`);
+            console.log(`NOTE sidebar ${width}x${t.height} ${variant(touch)}: panel content ${Math.round(p.tree.content.left)}..${Math.round(p.tree.content.right)}, Find ${findBox ? `${Math.round(findBox.x)}..${Math.round(findBox.right)}` : 'hidden'}, list ${listBox ? `${Math.round(listBox.x)}..${Math.round(listBox.right)}` : 'none'}, panel ${Math.round(p.height)}px high, list ${Math.round(p.tree.listHeight)}px of max ${Math.round(listMax)}px, main scrolled by ${Math.round(scroll.open.mainY - scroll.closed.mainY)}px on opening`);
           }
         } else if (want) {
           bad.ok(p.width >= 259 && p.width <= 361, `the panel of "${p.name}" is ${Math.round(p.width)}px wide, not 260 to 360 px`);
