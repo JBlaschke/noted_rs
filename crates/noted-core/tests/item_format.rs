@@ -127,7 +127,7 @@ fn store_schema_range_is_independent_of_blob_metadata_schema() {
         source.as_bytes(),
         StoreConfig::new(config.id, "test").to_bytes()
     );
-    for n in [0, 3] {
+    for n in [0, 4] {
         let unsupported = source.replace("schema = 1", &format!("schema = {n}"));
         assert!(
             matches!(StoreConfig::parse(unsupported.as_bytes()), Err(FormatError::Field { key, .. }) if key == "schema")
@@ -139,7 +139,7 @@ fn store_schema_range_is_independent_of_blob_metadata_schema() {
         assert_eq!(found, n);
         assert_eq!(
             (StoreError::Schema { found }).to_string(),
-            format!("the store has schema {n}; this version of noted supports schemas 1 and 2")
+            format!("the store has schema {n}; this version of noted supports schemas 1 to 3")
         );
     }
     let mut meta = noted_core::BlobMeta {

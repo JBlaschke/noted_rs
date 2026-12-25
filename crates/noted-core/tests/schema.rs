@@ -102,10 +102,10 @@ fn open_read_index_and_schema_one_operations_keep_legacy_documents() {
             assert_eq!(BlobMeta::parse(&raw).unwrap().schema, 1);
             assert_eq!(required_schema(&DocPath::blob_meta(&blob), &raw), 1);
         }
-        hand(&store, &DocPath::config(), "schema = 3\n");
+        hand(&store, &DocPath::config(), "schema = 4\n");
         assert_eq!(
             Store::open(dir.path()).unwrap_err().to_string(),
-            "the store has schema 3; this version of noted supports schemas 1 and 2"
+            "the store has schema 4; this version of noted supports schemas 1 to 3"
         );
     }
     let dir = tempfile::tempdir().unwrap();
@@ -252,7 +252,9 @@ fn every_install_refuses_before_any_doc_journal_intent_or_pull_slot_changes() {
             (&item, raw.clone()),
             (&marker, format!("{original}\n[labels]\n")),
         ] {
-            assert!(matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path} if path == *p));
+            assert!(
+                matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path, ..} if path == *p)
+            );
         }
         assert!(matches!(
             refuse(&item, b"invalid"),
@@ -621,7 +623,7 @@ fn a_file_item_under_a_schema_one_noted_toml_is_refused_by_every_install() {
                 .unwrap_err(),
         };
         assert!(
-            matches!(&error, StoreError::NeedsSchema { path: p } if *p == path),
+            matches!(&error, StoreError::NeedsSchema { path: p, .. } if *p == path),
             "{api}: {error}"
         );
         assert_eq!(files(s.dir()), snapshot, "{api}: a refusal wrote files");

@@ -169,7 +169,13 @@ fn clone_and_repair_one_finding_of_four() {
 
 #[test]
 fn clone_refuses_unknown_protocol_or_actual_schema_at_info() {
-    for (protocol, schema, field) in [(2, 1, "protocol"), (1, 0, "schema"), (1, 3, "schema")] {
+    // The last case is a newer server: its store has schema 4 and it supports 4, which this
+    // client does not read. The other two state a `max_schema` of 2 that they never reach.
+    for (protocol, schema, max_schema, field) in [
+        (2, 1, 2, "protocol"),
+        (1, 0, 2, "schema"),
+        (1, 4, 4, "schema"),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -185,7 +191,7 @@ fn clone_refuses_unknown_protocol_or_actual_schema_at_info() {
                     break;
                 }
             }
-            let body = serde_json::json!({"protocol": protocol, "schema": schema, "max_schema": 2, "store_id": ItemId::generate(), "name": "test", "seq": 0, "version": "test"}).to_string();
+            let body = serde_json::json!({"protocol": protocol, "schema": schema, "max_schema": max_schema, "store_id": ItemId::generate(), "name": "test", "seq": 0, "version": "test"}).to_string();
             write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         });
         let result = clone_store(
@@ -228,7 +234,7 @@ fn inconsistent_clone_names_server_and_leaves_destination_as_found() {
             }
             let error = clone_store(&site.remote, &dir, "test").unwrap_err();
             assert!(
-                matches!(&error, SyncError::Inconsistent { path: p, server: true } if *p == path),
+                matches!(&error, SyncError::Inconsistent { path: p, server: true, .. } if *p == path),
                 "{error}"
             );
             assert_eq!(dir.exists(), empty);

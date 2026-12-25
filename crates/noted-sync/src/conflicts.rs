@@ -241,7 +241,11 @@ fn check_restore_schema(
         return Ok(());
     };
     if required > schema {
-        return Err(StoreError::NeedsSchema { path: path.clone() });
+        return Err(StoreError::NeedsSchema {
+            path: path.clone(),
+            needs: required,
+            states: schema,
+        });
     }
     Ok(())
 }

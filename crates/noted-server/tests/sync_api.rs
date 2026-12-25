@@ -73,7 +73,7 @@ async fn schema_header_is_checked_after_auth_on_every_raised_api_route() {
         || request("GET", "/api/v1/info").header("authorization", "Bearer fake-other-token");
     send(&app, bad_token(), "", 401).await;
     let info: Info = json(send(&app, auth("GET", "/api/v1/info"), "", 200).await).await;
-    assert_eq!((info.schema, info.max_schema), (1, 2));
+    assert_eq!((info.schema, info.max_schema), (1, 3));
     for values in [&["1"][..], &["two"], &["0", "0"]] {
         let mut req = auth("GET", "/api/v1/info");
         for value in values {
@@ -158,7 +158,7 @@ async fn schema_header_is_checked_after_auth_on_every_raised_api_route() {
             .await,
         )
         .await;
-        assert_eq!((info.schema, info.max_schema), (2, 2));
+        assert_eq!((info.schema, info.max_schema), (2, 3));
     }
     assert_eq!(store.preview_snapshot().unwrap(), before);
     assert!(!store.has_blob(&Hash::of(b"new")));

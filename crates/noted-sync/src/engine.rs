@@ -102,8 +102,15 @@ pub struct SyncStatus {
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     /// A document needs a newer schema than its store declares.
-    #[error("{path} needs schema 2; run `noted doctor --fix` on the {} store", if *.server {"server"} else {"local"})]
-    Inconsistent { path: DocPath, server: bool },
+    #[error("{path} needs schema {needs}; run `noted doctor --fix` on the {} store", if *.server {"server"} else {"local"})]
+    Inconsistent {
+        /// The doc.
+        path: DocPath,
+        /// The lowest schema that can hold it.
+        needs: u32,
+        /// Whether the server's store is the inconsistent one.
+        server: bool,
+    },
     /// The store has no remote.
     #[error("this store has no remote; set one with `noted remote set URL`")]
     NoRemote,
@@ -325,9 +332,10 @@ fn check_capacity(schema: u32, supported: u32) -> Result<(), SyncError> {
 }
 
 fn check_consistency(store: &Store) -> Result<(), SyncError> {
-    if let Some((path, _)) = store.inconsistent_docs()?.into_iter().next() {
+    if let Some((path, _, needs)) = store.inconsistent_levels()?.into_iter().next() {
         return Err(SyncError::Inconsistent {
             path,
+            needs,
             server: false,
         });
     }
@@ -353,8 +361,13 @@ fn marker_schema(bytes: &[u8]) -> Result<u32, SyncError> {
 fn server_marker_schema(bytes: &[u8]) -> Result<u32, SyncError> {
     let schema = marker_schema(bytes)?;
     let path = DocPath::config();
-    if required_schema(&path, bytes) > schema {
-        return Err(SyncError::Inconsistent { path, server: true });
+    let needs = required_schema(&path, bytes);
+    if needs > schema {
+        return Err(SyncError::Inconsistent {
+            path,
+            needs,
+            server: true,
+        });
     }
     Ok(schema)
 }
@@ -775,9 +788,11 @@ impl Run<'_> {
             refusal,
             Err(SyncError::Store(StoreError::NeedsSchema { .. }))
         ) {
-            if required_schema(p, fetched) > server_schema {
+            let needs = required_schema(p, fetched);
+            if needs > server_schema {
                 return Err(SyncError::Inconsistent {
                     path: p.clone(),
+                    needs,
                     server: true,
                 });
             }
@@ -792,24 +807,25 @@ impl Run<'_> {
         }
         let schema = self.local_schema()?;
         if schema < config::SCHEMA {
-            let mut paths: BTreeSet<_> = self
+            let mut paths: BTreeMap<_, _> = self
                 .store
-                .inconsistent_docs()?
+                .inconsistent_levels()?
                 .into_iter()
-                .map(|(path, _)| path)
+                .map(|(path, _, needs)| (path, needs))
                 .collect();
             for (path, doc) in &self.projected {
                 paths.remove(path);
-                if doc
-                    .as_ref()
-                    .is_some_and(|(b, _)| required_schema(path, b) > schema)
-                {
-                    paths.insert(path.clone());
+                if let Some((b, _)) = doc {
+                    let needs = required_schema(path, b);
+                    if needs > schema {
+                        paths.insert(path.clone(), needs);
+                    }
                 }
             }
-            if let Some(path) = paths.pop_first() {
+            if let Some((path, needs)) = paths.pop_first() {
                 return Err(SyncError::Inconsistent {
                     path,
+                    needs,
                     server: false,
                 });
             }
@@ -834,7 +850,12 @@ impl Run<'_> {
             return Ok(());
         };
         if required > schema {
-            return Err(StoreError::NeedsSchema { path: p.clone() }.into());
+            return Err(StoreError::NeedsSchema {
+                path: p.clone(),
+                needs: required,
+                states: schema,
+            }
+            .into());
         }
         Ok(())
     }
@@ -1200,11 +1221,11 @@ impl Run<'_> {
                 && let Some((bytes, h)) = self.local(p)?
                 && h == *expected
             {
-                if required_schema(p, &bytes) > config::MIN_SCHEMA
-                    && self.local_schema()? < config::SCHEMA
-                {
+                let needs = required_schema(p, &bytes);
+                if needs > config::MIN_SCHEMA && needs > self.local_schema()? {
                     return Err(SyncError::Inconsistent {
                         path: p.clone(),
+                        needs,
                         server: false,
                     });
                 }
@@ -1273,10 +1294,13 @@ impl Run<'_> {
         if let Some(bytes) = bytes {
             validate(p, bytes, self.state.store_id)?;
             self.preflight(p, &local, bytes).map_err(|err| match err {
-                SyncError::Store(StoreError::NeedsSchema { path }) => SyncError::Inconsistent {
-                    path,
-                    server: false,
-                },
+                SyncError::Store(StoreError::NeedsSchema { path, needs, .. }) => {
+                    SyncError::Inconsistent {
+                        path,
+                        needs,
+                        server: false,
+                    }
+                }
                 other => other,
             })?;
         } else if p.kind() == DocKind::Config {
@@ -1442,14 +1466,14 @@ mod tests {
             seq: 0,
             version: "test".into(),
         };
-        for schema in [1, 2] {
+        for schema in [1, 2, 3] {
             info.schema = schema;
             assert!(check_info(&info, Some((info.store_id, schema))).is_ok());
         }
-        for schema in [0, 3] {
+        for schema in [0, 4] {
             info.schema = schema;
             assert!(
-                matches!(check_info(&info, None), Err(SyncError::Unsupported {what:"schema",found,supported:2}) if found == schema)
+                matches!(check_info(&info, None), Err(SyncError::Unsupported {what:"schema",found,supported:3}) if found == schema)
             );
         }
     }

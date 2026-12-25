@@ -954,8 +954,8 @@ impl Store {
             .collect())
     }
 
-    /// The same documents with the level each of them needs.
-    pub(crate) fn inconsistent_levels(&self) -> Result<Vec<(DocPath, Hash, u32)>, StoreError> {
+    /// The same documents with the schema level each of them needs (`required_schema`).
+    pub fn inconsistent_levels(&self) -> Result<Vec<(DocPath, Hash, u32)>, StoreError> {
         self.observe(|| {
             let marker = DocPath::config();
             let (bytes, hash) = self
