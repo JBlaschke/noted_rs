@@ -3206,7 +3206,8 @@ second review with WP-174b (the two make one reviewed unit) · wave 2 · After: 
   and watches what is new. No public item changes; the failure fallback (periodic scans) stays. It
   is merged before WP-175, the first package that makes a clone.
 * Accept: the cases "`noted-git`, with `FakeGit`" of §11 that need no real process, each line by
-  a test: the argument vectors as lists, in order; the environment (`GIT_DIR` of the test
+  a test: the argument vectors as lists, in order, and that every recorded call is one of C0 to
+  C10 (the subcommand is on the list of §11; the one `config` call is C6, a read); the environment (`GIT_DIR` of the test
   process is not passed); the mode and the timeout of each call; `GitArg::value`; `clean_line`;
   `choose_mode`; every failure sentence; `boundary.rs`: `noted-git` is a dependency of `noted`
   and `noted-tui` only, and `noted-core`, `noted-sync`, `noted-archive`, `noted-server` and

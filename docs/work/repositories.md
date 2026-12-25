@@ -76,7 +76,8 @@ M12 adds six rules of its own, and every package states which of them it can bre
   reaches `git`, and `git` is told, again, what it may do (§6).
 * **R4. `noted` never deletes, resets, cleans or overwrites anything in a clone** except a
   directory it made a moment ago and has not finished (`.new-*`, §5.3). It never runs `git push`,
-  `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc` or `config`.
+  `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc` or `config` **with a write**
+  (C6 runs `config --local --get remote.origin.url`, a read of one key, §6.4; R170-5).
 * **R5. The pin moves only by an explicit request** (`noted repo update` or `--to COMMIT`, the
   TUI's `u`), never by clone, status, sync or an edit of another key; an edit of the address or
   the branch drops it (§3.4).
@@ -1060,7 +1061,7 @@ It runs only the calls of §6.4. None of them writes a branch, a tag, the config
 hook, a stash or the working tree **except** `clone` (which makes a new clone), `fetch`
 (objects, and `refs/noted/tip`) and `switch` (HEAD and the working tree, only under the rule of
 §7.2.4, and **never over an ignored or untracked file**: `--no-overwrite-ignore`, §7.3a). It never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`,
-`gc`, `prune`, `config` (a write), `remote`, `submodule` or `lfs`, never edits a file in a clone,
+`gc`, `prune`, `config` (a write; C6 reads one key), `remote`, `submodule` or `lfs`, never edits a file in a clone,
 never deletes anything in it, and never removes `D` (only `N`, which it made, §5.3).
 
 ### 7.7 Deleting the resource
@@ -1414,7 +1415,12 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    queue of answers and records every `GitCall`. They assert **the argument vectors as lists**
    (§6.4 C0 to C10, in order, with `--`, with the `HARDEN` list), the environment (§6.3, and
    that a variable of the caller such as `GIT_DIR`, `GIT_SSH` or `GIT_EXEC_PATH` is **not**
-   passed), the mode (batch or interactive), the timeout of each call, the order of actions
+   passed), the mode (batch or interactive), the timeout of each call, **that every call recorded by any
+   action is one of C0 to C10 and nothing else: the subcommand is one of `--version`, `clone`,
+   `rev-parse`, `fetch`, `switch`, `status`, `config`, `for-each-ref`, `merge-base`, `rev-list`,
+   and a `config` call has exactly the vector of C6 (`--local --get -z remote.origin.url`), so a
+   later change that adds a write of the configuration or a `push` fails here (R4 says "`config`
+   with a write", and C6 is not one)**, the order of actions
    (§7.2, §7.3), the one `pin_repository` call and its `Expect::Hash`, a stale write, a failure
    of each call with the sentence of §6.9, the cleaning of a line (§6.7: ESC, OSC, 8-bit CSI,
    bidi controls, `\r` progress, over-long), `choose_mode`, `GitArg::value` refusing a leading
