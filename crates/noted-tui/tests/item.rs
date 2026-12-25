@@ -2759,11 +2759,3 @@ fn stage_graph_focus_frames() {
     }
     insta::assert_snapshot!("stage_graph_focus_frames", frames);
 }
-
-#[test]
-fn zz_explore() {
-    let (state, _store) = item_scene("store-v12", T1, (160, 45), "\t\t");
-    let f = render_to_string(&state, 160, 45);
-    println!("{}", f.lines().take(18).collect::<Vec<_>>().join("\n"));
-    println!("{}", f.lines().rev().take(3).collect::<Vec<_>>().join("\n"));
-}
