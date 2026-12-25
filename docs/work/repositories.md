@@ -1685,7 +1685,13 @@ store with a repository by hand edit shows it as a repository in the core and as
 address in the front ends (a window in which no preview is cut). Total **82 hours**; with three
 workers about 41 hours of waves (35 to preview 1). WP-174a carries the watcher (1 of its 6 hours)
 rather than WP-171, which gates WP-172b on the critical path: 172a → 174a → 174b is 6 + 6 + 7 = 19
-hours, as 172a → 172b → 173 is 6 + 7 + 6, so the path stays 33 hours.
+hours, as 172a → 172b → 173 is 6 + 7 + 6, so the path stays 33 hours. **The other changes of fix
+round 1 are inside the sizes, not added to them:** the flag for an operation in progress (R170-6:
+six `symlink_metadata` calls and a sentence, about half an hour of WP-175), the `http://` notice
+(R170-8: one constant and one line in each of WP-176, WP-177a and WP-178, about half an hour
+between them), the stray-key diagnostic of `doctor` (R170-9: a scan of `extra` in WP-176), the
+four patterns of C7 and `--no-overwrite-ignore` and `--refmap=` (R170-1, R170-2, R170-10: argument
+vectors that WP-174a and WP-175 write anyway). This is an estimate, not a measurement.
 
 **Shared files, in order** (`PLAN.md` M12 has the full table): `noted-core/src/{item,store/mod}.rs`
 WP-171 (the schema lines) → WP-172b (the classifier's level 3, the format); `noted-core/src/ops.rs`

@@ -2855,7 +2855,7 @@ schema 2, no `git`: WP-157a, WP-157b, WP-158, WP-159) was never built and is **r
 milestone; M11 keeps the packages that were built (WP-151 … WP-156, WP-160 … WP-162). The design,
 with what was tried with `git`, the threat table, the wireframes and the cost of each package, is
 `docs/work/repositories.md`: **read it first**. The contract is D48–D53 and the parts of §3, §4.2,
-§4.7 (one bullet), §5, §6, §9, §10, §11 and §12 (Q30, Q31, Q43–Q48) marked "M12" or "**Changed
+§4.7 (one bullet), §5, §6, §9, §10, §11 and §12 (Q30, Q31, Q43–Q51) marked "M12" or "**Changed
 (M12)**". The rules of §2 hold, and the rules of M10 and M11 hold unless this section lifts them,
 item by item (below). These hold for every WP of this milestone:
 
@@ -2995,7 +2995,7 @@ with the upgrade rule above. The owner can **add a repository and clone and upda
 command line**: `noted repo add | edit | clone | update | status | path`, `noted show`, `noted
 unlink`, `noted doctor`, schema 3, and whatever of the browser card (WP-178) and the TUI panel
 (WP-177a) is merged; the TUI's `c`, `u` and `s` (WP-177b) come in the same wave and are in the
-preview if merged. The message also asks Q43 to Q47 (each has a default and none blocks) and says
+preview if merged. The message also asks Q43 to Q47 (each has a default and none blocks; Q48 to Q51 were sent earlier, below) and says
 that `noted repo add` is the step that raises his store. The critical path to it is WP-172a (6)
 + WP-172b (7) + WP-173 (6) + WP-175 (8) + WP-176 (6) = **33 agent hours** after the design, with
 WP-171, WP-174a and WP-174b beside it (about 35 with the longer package of each wave), plus the
@@ -3007,10 +3007,13 @@ for that window, and no preview is made inside it.
 
 **Preview 2** (after WP-180) is everything and the README. Wave 6 is the last look and the
 suite. If the owner answers a question of the list against its default, the cost is in the table
-of questions below. **Q48 is the one that changes the stored format** (a key in WP-172b), so the
-orchestrator sends it with the merge of this design, before wave 2 starts; Q43 to Q47 touch only
+of questions below. **Q48 to Q51 change a package that has not started when the design merges**, so
+the orchestrator sends them with the merge of this design: **Q50** (an `http://` address: one row of
+WP-172a, wave 1), **Q48** (the one that changes the stored format, a key in WP-172b), **Q51**
+(the store's watcher, WP-174a) and **Q49** (the user's own filters, WP-174b and WP-175), each with
+its default, so that a "no" costs the hours of the table and not a rework. Q43 to Q47 touch only
 WP-175, WP-176 and WP-177b (Q44 also the one function `clone_dirs` of WP-172a, which reads the
-directory) and are asked with preview 1, and none blocks.
+directory, and the watcher of Q51) and are asked with preview 1, and none blocks.
 
 **Second review.** WP-171, WP-172a, WP-172b, WP-174b (with WP-174a), WP-175 and WP-178 are
 reviewed by a second model, in the way of M10 and M11: **WP-172a** for an address that must never
@@ -3484,7 +3487,7 @@ sets the time: wave 1 6, wave 2 7, wave 3 7, wave 4 8, wave 5 7, wave 6 6, so **
 waves**, and **preview 1 comes after about 35**, plus the orchestrator's review between waves.
 Phone and small terminal are not in it.
 
-**Questions for the owner** (`DESIGN.md` §12, Q43 to Q48; most important first; each has a
+**Questions for the owner** (`DESIGN.md` §12, Q43 to Q51; most important first; each has a
 default so that no package waits):
 
 | # | Question | Default | The other answer costs |

@@ -333,7 +333,7 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     could not run.
 * **M12 (WP-171 … WP-180).** `docs/PLAN.md` M12 has the milestone's rules, `docs/work/repositories.md`
   the design (read it first: what was tried with `git`, the threats, the packages), and the contract
-  is D48–D53, Q30, Q31, Q43–Q48 and the parts of `DESIGN.md` marked "M12" or "**Changed (M12)**".
+  is D48–D53, Q30, Q31, Q43–Q51 and the parts of `DESIGN.md` marked "M12" or "**Changed (M12)**".
   For these WPs the bullet "M11" holds (and through it "M10"), with the changes below; "M9" and
   "Frozen declarations" do not apply.
   * **Unfrozen and lifted, and only this** (`DESIGN.md` §3 "Changed (M12): what M12 unfreezes and
