@@ -3261,7 +3261,9 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   waiting), checks free space, clones into `.new-ITEMID-RID`, brings it to the pin (`switch
   --detach`) when there is one, renames it into `ITEMID-RID`, **removes its own `.new-…` on a
   failure, a cancel and a timeout** (the one deletion of R4), and for an existing clone brings it
-  to the pin only when nothing is lost (no tracked changes; HEAD on a branch or a ref; **C4 carries
+  to the pin only when nothing is lost (no tracked changes; **no rebase, merge, cherry-pick, revert
+  or bisect in progress**, which `inspect` reads from six names in `.git` without a git call;
+  HEAD on a branch or a ref; **C4 carries
   `--no-overwrite-ignore`**, so git refuses to overwrite an ignored or untracked file and the answer
   is `nothing was moved` with git's line; text on C5's standard error is read as tracked changes:
   `repositories.md` §7.3a; **C7 counts only `refs/heads`, `refs/tags`, `refs/remotes` and
@@ -3281,7 +3283,8 @@ review (processes; hostile repositories) · wave 3 · After: WP-174a merged
   `RealGit::for_tests`** a clone at the tip and at an older pin, `update` with a new commit in the
   source (the pin moves, HEAD moves), an annotated tag, a branch and a tag of one name (the
   branch wins), a missing ref (the pin stays), a killed clone (`.new-ITEMID-RID` removed), a
-  dirty tree (`update` pins and does not move), a detached HEAD on no ref (does not move, **also
+  dirty tree (`update` pins and does not move), **a bisect, a stopped rebase and a merge in progress
+  (`update` pins, HEAD stays, the operation is named, no C4 is run)**, a detached HEAD on no ref (does not move, **also
   when only `refs/stash` or `refs/bisect/*` holds it**, and a second `update` and a `clone` whose pin
   came by C3b move `noted`'s own detached HEAD**), **an
   ignored file and an ignored directory that the target commit tracks (still there after `update` and

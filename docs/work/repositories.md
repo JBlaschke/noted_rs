@@ -908,7 +908,13 @@ that showed it would have to run `git` on every draw (R1). Its steps: the final 
 is a real directory (`symlink_metadata`) with a `.git` directory, else `no clone` (absent) or
 `broken`; C6 (the origin) against `clone_address()`; C5 (commit, branch or detached, tracked
 changes, as one answer, X2; **any text on C5's stderr, with an empty answer and exit code 0, is read as `tracked changes`** and git's line is added to the sentence: §7.3a, row 10); with a pin, C2 on it, then C8 both ways and C9 for the counts; with
-a detached HEAD C7; C10.
+a detached HEAD C7; C10. **And one read of the file system, no `git` call (R170-6):** whether an
+**operation of the user's own is in progress**, by `symlink_metadata` of `D/.git/rebase-merge`,
+`rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` and `BISECT_LOG` (present: yes; the
+first that exists, in that order, names it: `a rebase`, `a merge`, `a cherry-pick`, `a revert` or
+`a bisect`). Any other answer than "not there" (an error that is not `NotFound`) counts as present,
+as an unreadable C5 does. It is a flag, like `shallow`: it does not change which of the states
+below is seen.
 
 | State | Seen when | `noted repo status` says |
 |---|---|---|
@@ -923,7 +929,8 @@ a detached HEAD C7; C10.
 | pin missing | the pin is not in the clone | `the pin 4f0b6a5 is not in this clone; noted repo clone fetches it` |
 
 Flags added to a state: `tracked changes`, `HEAD on no branch or tag (commits would be
-lost by moving)`, `shallow`. A state is a sentence for a person and a value of an enum for the
+lost by moving)`, `shallow`, and `a rebase (a merge, a cherry-pick, a revert, a bisect) is in
+progress` (R170-6: `at the pin 4f0b6a5 (detached), a bisect is in progress`). A state is a sentence for a person and a value of an enum for the
 code (`CloneState`, with `Display` writing the sentence), so the CLI, the TUI and the tests share
 it.
 
@@ -944,9 +951,11 @@ its sentence and nothing later runs:
 4. **`D` exists:** `inspect`. `broken` and `elsewhere` stop here (§7.4). `no pin`: nothing is
    changed, the sentence says `noted repo update`. `at the pin`: nothing to do. `pin missing`:
    C3 (the tip), and C3b if still absent, then a state again. `behind`, `ahead`, `elsewhere in
-   history`: **move HEAD to the pin (C4) only if it loses nothing**: no tracked changes, and
-   HEAD is on a branch, or detached with C7 naming a ref. Otherwise stop with
-   `the clone has tracked changes (or commits on no branch); nothing was moved`. **A C4 that
+   history`: **move HEAD to the pin (C4) only if it loses nothing**: no tracked changes, **no operation
+   in progress (§7.1)**, and HEAD is on a branch, or detached with C7 naming a ref. Otherwise stop
+   with `the clone has tracked changes (or commits on no branch); nothing was moved`, or, for an
+   operation, `a rebase is in progress in the clone; finish or abort it first; nothing was moved`
+   (the noun is the flag's). **A C4 that
    git itself refuses** (exit code 1 or 128: an ignored or untracked file in the way, §7.3a) is
    the same answer with git's first line, cleaned (§6.7): `nothing was moved: git said …`. The
    clone is as it was; `clone` writes nothing then (R5).
@@ -966,7 +975,7 @@ its sentence and nothing later runs:
    item changed while git was running; nothing was written; run it again` (the objects fetched
    stay; the second run is fast).
 4. **Move HEAD to `TIP` (C4) only if it loses nothing** (the rule of §7.2.4). Otherwise
-   `pinned 4f0b6a5; the clone was not moved (tracked changes)`, or, when git refused C4,
+   `pinned 4f0b6a5; the clone was not moved (tracked changes)`, or `(a bisect is in progress)`, or, when git refused C4,
    `pinned 4f0b6a5; the clone was not moved (git said: …)`: the pin is a statement about
    the repository, the clone is the user's, and the two may differ; `status` says so. The pin of
    step 3 **stays written** in both cases: a refused move is not a reason to forget that the
@@ -1030,6 +1039,20 @@ own `clean` filter on a file whose timestamp changed: §6.5, the row on filters)
 file that another process writes during C4 (the window is one `git` call, and the checks inside C4
 are the only guard), a `git` other than 2.54.0. The table lists what I thought of, not what can
 exist. A real-`git` case of §12 shows rows 1 and 2.
+
+**An operation in progress (R170-6).** A rebase, a merge, a cherry-pick or a revert that the user
+stopped half way leaves a clean or conflicted tree and, for a rebase, a detached HEAD that no ref
+holds. Lab (`f6.sh` and `f7.sh`, git 2.54.0, C4 of §6.4 against each, the tree clean or conflicted
+as the operation leaves it): **git refused C4 itself with exit code 128 in all four** (`fatal:
+cannot switch branch while rebasing` / `merging` / `cherry-picking` / `reverting`) and changed
+nothing, so nothing was lost; but the design had no sentence for it, and the answer would have been
+git's raw line. **During a bisect with a clean tree C4 succeeded** (exit code 0, `warning: you are
+switching branch while bisecting`) and moved HEAD in the middle of the user's bisect: no file was
+lost, the user's bisect was. So `inspect` reads the operation (§7.1, six `symlink_metadata` calls,
+no git call) and `clone` and `update` treat it **like tracked changes: the pin is written, HEAD
+stays, the sentence names the operation and C4 is not run**. `git am` keeps its state in `rebase-apply` too and would be named `a rebase`
+(**not tried**); **`sequencer/`, a `worktree` the user added, `REBASE_HEAD` and a `stash apply` in
+progress were not tried** and are not named.
 
 ### 7.4 When the origin is not the address
 
@@ -1449,7 +1472,9 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    the text that `noted` returns has none), a killed clone (E17: `.new-ITEMID-RID` is removed
    and no `git` child is left, checked by the process group), a timeout of 1 s against a
    `uploadpack` that sleeps (the same), a cancel, a clone that grows past a size limit of a few
-   KiB, a dirty tree (`update` pins and does not move), a detached HEAD on no ref (does not
+   KiB, a dirty tree (`update` pins and does not move), **a bisect (`BISECT_LOG`), a stopped rebase
+   (`rebase-merge/`) and a merge in progress (`MERGE_HEAD`): `update` pins, HEAD stays, the sentence
+   names the operation, and no C4 is among the recorded calls (§7.3a, R170-6)**, a detached HEAD on no ref (does not
    move, **also when only `refs/stash` or `refs/bisect/*` holds the commit**, §6.4; a second
    `update` and a `clone` whose pin came by C3b **do** move `noted`'s own detached HEAD, and a
    commit made on top of it is refused), **an ignored file and an ignored directory that the
