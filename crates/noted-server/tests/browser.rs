@@ -8,7 +8,7 @@
 //! for a flake; the names then end in ` #1`, ` #2`, …).
 use std::{fs, path::Path, process::Command};
 
-use noted_core::{Index, Kind, Store, ops};
+use noted_core::{Expect, Index, Kind, StageStatus, Store, ops};
 use noted_server::{ServeConfig, ServerConfig};
 use serde_json::json;
 
@@ -139,6 +139,63 @@ async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
 /// number when the matrix grows.
 const CSP_NOTES: usize = 900;
 
+/// The items of the `parent.tree.*` and `stages.page.*` checks (WP-161), on a copy of `store-v12`
+/// with no repository: a chain "Tree root A" › "Tree branch B" › "Tree twig C" › "Tree leaf D"
+/// (a closed branch for every item outside it), and for every run of a check (`BROWSER_REPEAT`)
+/// items that a check moves or saves once: "Tree mover NN" at the top level, "Stage todo NN"
+/// from `onboarding`, "History todo NN" whose first stage is in progress, and "One stage todo
+/// NN" with its own stages (the one stage "Done").
+fn m11_store(store: &Store, repeat: usize) {
+    let create = |new: ops::NewItem| {
+        ops::create_item(store, &Index::build(store).unwrap(), new, "test")
+            .unwrap()
+            .0
+    };
+    let mut parent = None;
+    for title in ["Tree root A", "Tree branch B", "Tree twig C", "Tree leaf D"] {
+        parent = Some(create(ops::NewItem {
+            kind: Kind::Note,
+            title: title.into(),
+            place: ops::Placement::Last(parent),
+            ..ops::NewItem::default()
+        }));
+    }
+    for i in 1..=10 * repeat {
+        create(ops::NewItem {
+            kind: Kind::Note,
+            title: format!("Tree mover {i:02}"),
+            ..ops::NewItem::default()
+        });
+    }
+    let todo = |title: String, own_stages: bool| ops::NewItem {
+        kind: Kind::Todo,
+        title,
+        workflow: (!own_stages).then(|| "onboarding".into()),
+        own_stages,
+        ..ops::NewItem::default()
+    };
+    for i in 1..=10 * repeat {
+        create(todo(format!("Stage todo {i:02}"), false));
+    }
+    for i in 1..=2 * repeat {
+        let id = create(todo(format!("History todo {i:02}"), false));
+        let (item, hash) = ops::load_item(store, &id).unwrap();
+        let first = item.todo.unwrap().stages[0].id.clone();
+        ops::set_stage(
+            store,
+            &id,
+            &first,
+            StageStatus::InProgress,
+            Expect::Hash(hash),
+            "test",
+        )
+        .unwrap();
+    }
+    for i in 1..=2 * repeat {
+        create(todo(format!("One stage todo {i:02}"), true));
+    }
+}
+
 /// Every check of `DESIGN.md` §11 "Browser" on copies of `store-v12` and `store-basic`.
 #[tokio::test]
 #[ignore = "requires locally installed headless Chrome and Node with ES modules"]
@@ -162,7 +219,7 @@ async fn browser_m9() {
     let mut servers = Vec::new();
     // One server per group of checks: each has its own store, cookies and `localStorage`.
     for name in [
-        "layout", "editor", "preview", "board", "item", "nojs", "flow", "csp", "m10",
+        "layout", "editor", "preview", "board", "item", "nojs", "flow", "csp", "m10", "m11",
     ] {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&fixtures.join("store-v12"), dir.path());
@@ -216,6 +273,9 @@ async fn browser_m9() {
                 };
                 ops::create_item(&store, &Index::build(&store).unwrap(), note, "test").unwrap();
             }
+        }
+        if name == "m11" {
+            m11_store(&store, repeat);
         }
         servers.push(start(name, dir, store).await);
     }
