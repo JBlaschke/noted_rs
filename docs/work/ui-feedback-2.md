@@ -74,3 +74,23 @@ The orchestrator's reading, to be confirmed by the owner:
   as planned are not built (`PLAN.md` M11 "Order") and repositories get a design round of their own.
 * **Q31:** a schema 3 is allowed, under one condition: the owner's present stores are raised in
   place and lose nothing. No layer that keeps an older build syncing with a raised store is wanted.
+
+## The owner's answers on how a repository is cloned (2026-12-25, verbatim)
+
+The orchestrator asked: (1) where does the clone live, and does it sync: per device and not synced
+(recommended), or vendored into the store and synced; (2) who runs `git`: the laptop only
+(recommended), or also `noted serve`; (3) what "a different version" means: `noted` records the
+commit it cloned and never moves it on its own, and `noted repo update` fetches and pins again on
+request; (4) the installed `git` and `gh`, or a library.
+
+> 1. Sure, let's only grab the contents of the repo on the device -- `sync` shouldn't even trigger an automatic `git pull`
+> 2. Laptop only;
+> 3. Yep! Make sense
+> 4. Yep! Just use whichever git is on the `$PATH`
+
+The orchestrator's reading: the clone is the device's own and never travels through `noted sync`;
+sync never runs `git`; `noted serve` never runs `git`; the reference and the pinned commit are what
+is stored and synced; `git` is the one found on `$PATH`, and no library is added. Not answered in
+words: `gh` for the form `OWNER/REPO` (default: `gh` when it is on `$PATH`, else the GitHub HTTPS
+address), and the reading of Q31 (a schema 3 that raises the present stores in place, and an older
+build refuses a raised store).
