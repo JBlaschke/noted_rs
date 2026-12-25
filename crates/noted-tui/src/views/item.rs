@@ -45,11 +45,21 @@ enum Target {
     Backlink(ItemId),
 }
 
+/// What a row of the Stages panel is as to the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Not a line of the graph.
+    Text,
+    /// A line of the graph.
+    Graph,
+}
+
 #[derive(Debug, Clone)]
 struct Row {
     line: Line<'static>,
     target: Option<Target>,
     section: &'static str,
+    part: Part,
 }
 
 #[derive(Debug, Clone)]
@@ -150,6 +160,9 @@ pub struct ItemState {
     needs_key: Option<(Hash, bool)>,
     needs: Vec<Option<Span<'static>>>,
     cursor: usize,
+    /// The graph of the Stages panel holds its focus: the keys walk its nodes, and the cursor row
+    /// is the selected node's. Only while the wide layout draws a graph (see [`rebuild`]).
+    graph_focus: bool,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
@@ -1342,11 +1355,13 @@ fn rows(
             .unwrap_or_else(|| format!("broken link: noted:{id}"))
     };
     let mut rows = Vec::new();
+    let part = std::cell::Cell::new(Part::Text);
     let mut push = |section, target: Option<Target>, line| {
         rows.push(Row {
             section,
             target,
             line,
+            part: part.get(),
         })
     };
     push(
@@ -1484,9 +1499,11 @@ fn rows(
                         curved,
                     )
                 {
+                    part.set(Part::Graph);
                     for line in lines {
                         push("Stages", None, line);
                     }
+                    part.set(Part::Text);
                     graph_drawn = true;
                 }
                 for edge in layout.edges.iter().filter(|e| e.broken) {
@@ -1791,6 +1808,7 @@ fn details(state: &State, detail: &ItemDetail, path: &str, side: u16, rows: &mut
                 section: "Details",
                 target: Some(Target::Details),
                 line,
+                part: Part::Text,
             });
         }
     };

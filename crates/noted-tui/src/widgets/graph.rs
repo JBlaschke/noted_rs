@@ -1,11 +1,79 @@
 //! The bounded, left-to-right todo tracker.
 
-use crate::theme::Theme;
+use crate::{keymap::Action, theme::Theme};
 use noted_core::{
-    Todo,
+    Todo, Workflow,
     graph::{Layout, Node, TrackerLinks},
 };
 use ratatui::text::{Line, Span};
+
+/// The stage that `action` walks to in a layout, from stage `from`: along a layer with `Up` and
+/// `Down`, to the nearest row of the previous or next layer with `Collapse` and `Expand`, to
+/// either end with `First` and `Last`. Only stage nodes are visited; `None` where there is
+/// nowhere to go.
+pub(crate) fn walk(layout: &Layout, from: usize, action: Action) -> Option<usize> {
+    use Action::*;
+    let stages = |layer: usize| -> Vec<(usize, usize)> {
+        layout.layers[layer]
+            .iter()
+            .enumerate()
+            .filter_map(|(row, node)| match node {
+                Node::Stage(i) => Some((row, *i)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (layer, row) = layout.position(from)?;
+    let all: Vec<usize> = (0..layout.layers.len())
+        .flat_map(|l| stages(l).into_iter().map(|(_, i)| i))
+        .collect();
+    match action {
+        Up | Down => {
+            let column = stages(layer);
+            let at = column.iter().position(|&(_, i)| i == from)?;
+            let to = if action == Up {
+                at.checked_sub(1)?
+            } else {
+                at + 1
+            };
+            column.get(to).map(|&(_, i)| i)
+        }
+        Collapse | Expand => {
+            let layers: Vec<usize> = if action == Collapse {
+                (0..layer).rev().collect()
+            } else {
+                (layer + 1..layout.layers.len()).collect()
+            };
+            layers.into_iter().find_map(|l| {
+                stages(l)
+                    .into_iter()
+                    .min_by_key(|&(r, _)| r.abs_diff(row))
+                    .map(|(_, i)| i)
+            })
+        }
+        First => all.first().copied().filter(|&i| i != from),
+        Last => all.last().copied().filter(|&i| i != from),
+        _ => None,
+    }
+}
+
+/// The stage that `action` moves to in the graph of a workflow. Past the bound of the graph
+/// the keys follow the list.
+pub(crate) fn graph_step(wf: &Workflow, from: usize, action: Action) -> Option<usize> {
+    use Action::*;
+    let count = wf.stages.len();
+    let todo = Todo::new(None, wf.instantiate());
+    let Some(layout) = noted_core::graph::layout(&todo.stages, false, 0) else {
+        return match action {
+            Up => from.checked_sub(1),
+            Down => (from + 1 < count).then_some(from + 1),
+            First => (from > 0).then_some(0),
+            Last => (from + 1 < count).then_some(count - 1),
+            _ => None,
+        };
+    };
+    walk(&layout, from, action)
+}
 
 pub(crate) fn relation(role: &str, entry: &noted_core::index::Entry) -> String {
     format!("{role}: {} {}", entry.title, relation_progress(entry))
