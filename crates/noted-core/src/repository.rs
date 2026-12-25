@@ -105,17 +105,17 @@ pub fn check_ref(git_ref: &str) -> Result<(), RepoError> {
             "write the branch or tag name, not the full ref",
         ));
     }
+    if git_ref == "@" || git_ref == "HEAD" {
+        return Err(RepoError::new(
+            "a branch or tag cannot be named @ or HEAD; write the name of a branch or a tag",
+        ));
+    }
     if !git_ref
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'+' | b'-'))
     {
         return Err(RepoError::new(
             "a branch or tag name has only letters, digits and . _ / + -; write the name",
-        ));
-    }
-    if git_ref == "@" || git_ref == "HEAD" {
-        return Err(RepoError::new(
-            "a branch or tag cannot be named @ or HEAD; write the name of a branch or a tag",
         ));
     }
     if git_ref.starts_with(['.', '/'])
@@ -609,10 +609,10 @@ fn check_url_path(path: &str) -> Result<(), RepoError> {
     let mut i = 0;
     while let Some(offset) = bytes[i..].iter().position(|&b| b == b'%') {
         let at = i + offset;
-        let digits = bytes.get(at + 1..at + 3).and_then(|pair| {
-            let text = std::str::from_utf8(pair).ok()?;
-            u8::from_str_radix(text, 16).ok()
-        });
+        let digits = bytes
+            .get(at + 1..at + 3)
+            .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok());
         match digits {
             None => {
                 return Err(RepoError::new(
