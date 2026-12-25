@@ -650,11 +650,11 @@ as lists):
 | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | **yes** |
 | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` (rc 0 and the id; rc 1: absent, Y1) | no |
 | C3 | fetch tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if its text says `couldn't find remote ref`: the same with `+refs/tags/REF:…`; with no `REF`: `+HEAD:refs/noted/tip`. Then C2 with `refs/noted/tip` | **yes** |
-| C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin PIN` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
+| C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +PIN:refs/noted/pin` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
 | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT` (the flag makes git **refuse** to overwrite an ignored file or directory that the target tracks; without it git overwrote: §7.3a, rows 1 and 2) | no |
 | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
 | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` (rc 1: none) | no |
-| C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname)` (empty: HEAD is on no ref) | no |
+| C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` (the four patterns are constants; empty: no ref that a person or `noted` keeps holds HEAD) | no |
 | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` (rc 0 yes, 1 no) | no |
 | C9 | count | `G(X) HARDEN rev-list --count PIN..HEAD` and `HEAD..PIN` (`status`'s "ahead by N") | no |
 | C10 | shallow | `G(X) HARDEN rev-parse --is-shallow-repository` | no |
@@ -673,6 +673,23 @@ it was (a user who works in the clone runs their own `git fetch`; one more fetch
 a second network call for a result nobody asked for). *Rejected:* `git pull` and `git fetch`
 with `--tags --force` (it moves the user's local tags: E12), `--prune` (deletes refs), a
 `git remote set-head` (a ref write and a call).
+
+*Why C7 names four patterns, and why C3b writes a ref:* with no pattern `--contains=HEAD` also
+names `refs/stash` and `refs/bisect/*`, which are not places that keep work. A person commits on
+a detached HEAD (nothing holds the commit) and stashes an edit: the stash holds the commit as its
+parent, C7 said `refs/stash`, HEAD looked safe to leave, and after `git stash pop` nothing held it
+(lab `f2.sh`; the reviewer's e4 and e8 agree). `refs/bisect/bad` did the same during a bisect. So
+C7 counts only the refs from which a person finds a commit again, **branches, tags and
+remote-tracking refs**, and the two refs that `noted` itself writes with commits that came from the
+remote, `refs/noted/tip` and `refs/noted/pin`. The last two are needed: C3 does not move
+`refs/remotes/origin/*` (§6.4, below), so after one `update` that detached HEAD at the tip, the
+next `inspect` finds HEAD held by no branch and no remote-tracking ref, and `noted` would refuse
+to move its own detached HEAD (lab `f9.sh`: the three patterns say nothing, with `refs/noted` the answer
+is `refs/noted/tip`). The same for a pin fetched by C3b, which a plain `fetch -- origin PIN` leaves in
+`FETCH_HEAD` only; `+PIN:refs/noted/pin` keeps it. A commit that the user makes on top of either ref
+is **not** contained by it, so it stays guarded (same lab: the answer is empty). *Not tried:* a
+server that refuses `+PIN:refs/noted/pin` and serves a bare `PIN` (the case of C3b today: both are
+a fetch by id).
 
 **The clone is `--origin=origin`** (so a configured `clone.defaultRemoteName` does not rename
 it), **with `--template=`** (E4: no hooks directory at all), **full history** (§6.6), **all

@@ -4750,11 +4750,11 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
    | C1 | clone | `HARDEN clone --no-recurse-submodules --template= --origin=origin --progress [--branch=REF] [--depth=N] -- ADDR N` | yes |
    | C2 | has commit | `G(X) HARDEN rev-parse --verify --quiet --end-of-options COMMIT^{commit}` | no |
    | C3 | fetch the tip | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +refs/heads/REF:refs/noted/tip`; if the branch is missing `+refs/tags/REF:…`; with no reference `+HEAD:refs/noted/tip` | yes |
-   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin PIN` | yes |
+   | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --progress -- origin +PIN:refs/noted/pin` | yes |
    | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT` | no |
    | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
    | C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` | no |
-   | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname)` | no |
+   | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` | no |
    | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` | no |
    | C9 | count | `G(X) HARDEN rev-list --count A..B` | no |
    | C10 | shallow | `G(X) HARDEN rev-parse --is-shallow-repository` | no |
@@ -4784,7 +4784,9 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
    the same rule. C4 carries `--no-overwrite-ignore` (without it git overwrote an ignored file or
    directory that the target tracks), so a C4 that git refuses is `nothing was moved` with git's
    first line and the pin of `update` stays written; any text on C5's standard error is read as
-   tracked changes (`repositories.md` §7.3a).
+   tracked changes (`repositories.md` §7.3a). C7 counts only branches, tags, remote-tracking refs and
+   `noted`'s own `refs/noted/tip` and `refs/noted/pin` (not `refs/stash` or `refs/bisect/*`, which
+   do not keep work; `repositories.md` §6.4), so C3b writes `refs/noted/pin`.
 10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write;
     `tests/real_git.rs` runs `RealGit::for_tests` against a local repository in a temporary
     directory, with no network, and needs `git` 2.30 or newer; `network_clone` is `#[ignore]`d.
@@ -9872,7 +9874,10 @@ a later package may extend it, never weaken it.
   returned has none); a killed clone and a timeout of one second against a `uploadpack` that sleeps
   (`.new-ITEMID-RID` removed and **no `git` child left**, checked by the process group); a cancel; a
   clone past a size limit of a few KiB; a dirty tree (`update` pins and does not move); a detached HEAD
-  on no ref (does not move); **an ignored file and an ignored directory that the target commit tracks
+  on no ref (does not move; **also when only `refs/stash` or `refs/bisect/*` holds the commit**);
+  **a second `update` moves the HEAD that the first one detached at the tip, and a `clone` that
+  fetched its pin by id leaves a clone that a later `update` can move (C7 names `refs/noted/*`); a
+  commit made on top of it is refused**; **an ignored file and an ignored directory that the target commit tracks
   are still there after `update` and after `clone` of an existing clone, the answer is `nothing was
   moved` with git's line, and the pin of `update` is written** (`repositories.md` §7.3a, rows 1 and 2),
   an untracked file in the way gives the same answer, and a clone whose `sub/` is unreadable (C5 prints
