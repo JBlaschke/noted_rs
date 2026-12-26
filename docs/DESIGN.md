@@ -1467,11 +1467,7 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   `noted.toml` (§7.2 step 3 "Retry") is attributed by evidence, not by the refusal. When the
   server's own `noted.toml` does not allow the fetched bytes, the server's store is
   inconsistent: sync stops with `SyncError::Inconsistent { path, server: true }`, whose
-  message names the doc and says to run `noted doctor --fix` on the server's store; for a doc
-  that needs schema 3 or more it is "PATH needs schema 3; the server store needs a version of
-  noted that has repositories before `noted doctor --fix` can raise it" (and "the local store" on
-  the local side), because the build that runs the server is not known and may not know level 3
-  (M12, WP-171). When it
+  message names the doc and says to run `noted doctor --fix` on the server's store. When it
   allows them, the refusal came from the local side (a local `noted.toml` lowered or changed
   during the sync): the client checks its own store again and stops with
   `Inconsistent { path, server: false }` or `NeedsSchema`, adopting nothing. A clone
@@ -3375,7 +3371,12 @@ Rules:
   server's `noted.toml` was taken stops the sync with `Inconsistent { path, server: true }`
   only when that `noted.toml` does not allow the fetched bytes; otherwise the local store is
   checked again and the sync stops with `Inconsistent { path, server: false }` or
-  `NeedsSchema` (§7.2 "Retry"). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
+  `NeedsSchema` (§7.2 "Retry"). The message of `Inconsistent` for a doc of level 2 is "PATH needs
+  schema 2; run `noted doctor --fix` on the server store" (the local store on the local side); for a doc that
+  needs schema 3 or more it is "PATH needs schema 3; the server store needs a version of noted
+  that has repositories before `noted doctor --fix` can raise it" (the local store on the local
+  side), because the build that runs that store is not known and may not know level 3 (M12,
+  WP-171). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
   and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
   `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays; it
   checks the install rules on the parked bytes before it writes `restore.before` or
