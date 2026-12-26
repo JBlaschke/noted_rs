@@ -716,11 +716,15 @@ fn v11_meets_a_file_resource() {
 
 // --- schema levels (M12, D50): a store at 3, a server at 3 and a server that supports up to 2 ---
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug builds).
-const HOOKED: &str = "name = 'Hooked'\n[[stages]]\nname = 'Done'\n# noted-test-hook: level 3\n";
+// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
+// builds) is a path: the item with this id, which `ItemId::generate` does not make. No op creates
+// it, so a test places it by hand, as an old process or a person with an editor would.
+const RESERVED: &str = "0000000000TESTSCHEMA300000";
+const LEVEL_THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
+const LEVEL_3_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
 
-fn hooked() -> DocPath {
-    DocPath::workflow("hooked").unwrap()
+fn level_three() -> DocPath {
+    DocPath::item(&RESERVED.parse().unwrap())
 }
 
 fn marker_at(s: &Store, from: u32, to: u32) {
@@ -799,7 +803,12 @@ fn a_store_at_schema_three_clones_and_syncs_with_a_server_that_says_three() {
 
     // A doc of level 3 goes both ways under a marker that says 3.
     client
-        .write(&hooked(), HOOKED.as_bytes(), Expect::Absent, "test")
+        .write(
+            &level_three(),
+            LEVEL_THREE.as_bytes(),
+            Expect::Absent,
+            "test",
+        )
         .unwrap();
     assert!(
         sync(&client, &site.remote, &opts())
@@ -808,8 +817,8 @@ fn a_store_at_schema_three_clones_and_syncs_with_a_server_that_says_three() {
             .is_empty()
     );
     assert_eq!(
-        site.store.read(&hooked()).unwrap().unwrap().0,
-        HOOKED.as_bytes()
+        site.store.read(&level_three()).unwrap().unwrap().0,
+        LEVEL_THREE.as_bytes()
     );
     let second = clone_store(&site.remote, &site.root.path().join("second"), "test").unwrap();
     assert_eq!(docs(&second), docs(&site.store));
@@ -820,16 +829,17 @@ fn a_store_at_schema_three_clones_and_syncs_with_a_server_that_says_three() {
 fn a_level_three_doc_under_a_server_at_schema_two_is_inconsistent_there() {
     let site = Site::new(Some("store-v12"));
     let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
-    fs::write(site.store.dir().join(hooked().as_str()), HOOKED).unwrap();
+    fs::write(site.store.dir().join(level_three().as_str()), LEVEL_THREE).unwrap();
     site.store.reconcile().unwrap();
     let before = docs(&client);
-    let message =
-        "workflows/hooked.toml needs schema 3; run `noted doctor --fix` on the server store";
+    let message = format!(
+        "{LEVEL_3_PATH} needs schema 3; the server store needs a version of noted that has repositories before `noted doctor --fix` can raise it"
+    );
 
     let dir = site.root.path().join("second");
     let error = clone_store(&site.remote, &dir, "test").unwrap_err();
     assert!(
-        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == hooked()),
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == level_three()),
         "{error}"
     );
     assert_eq!(error.to_string(), message);
@@ -837,7 +847,7 @@ fn a_level_three_doc_under_a_server_at_schema_two_is_inconsistent_there() {
 
     let error = sync(&client, &site.remote, &opts()).unwrap_err();
     assert!(
-        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == hooked()),
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: true } if *path == level_three()),
         "{error}"
     );
     assert_eq!(error.to_string(), message);
@@ -855,8 +865,8 @@ fn a_level_three_doc_under_a_server_at_schema_two_is_inconsistent_there() {
     assert_eq!(client.config().unwrap().schema, 3);
     assert_eq!(docs(&client), docs(&site.store));
     assert_eq!(
-        client.read(&hooked()).unwrap().unwrap().0,
-        HOOKED.as_bytes()
+        client.read(&level_three()).unwrap().unwrap().0,
+        LEVEL_THREE.as_bytes()
     );
 }
 
@@ -864,15 +874,16 @@ fn a_level_three_doc_under_a_server_at_schema_two_is_inconsistent_there() {
 fn a_level_three_doc_under_a_local_store_at_schema_two_is_inconsistent_here() {
     let site = Site::new(Some("store-v12"));
     let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
-    fs::write(client.dir().join(hooked().as_str()), HOOKED).unwrap();
+    fs::write(client.dir().join(level_three().as_str()), LEVEL_THREE).unwrap();
     client.reconcile().unwrap();
     let before = docs(&site.store);
-    let message =
-        "workflows/hooked.toml needs schema 3; run `noted doctor --fix` on the local store";
+    let message = format!(
+        "{LEVEL_3_PATH} needs schema 3; the local store needs a version of noted that has repositories before `noted doctor --fix` can raise it"
+    );
 
     let error = sync(&client, &site.remote, &opts()).unwrap_err();
     assert!(
-        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: false } if *path == hooked()),
+        matches!(&error, SyncError::Inconsistent { path, needs: 3, server: false } if *path == level_three()),
         "{error}"
     );
     assert_eq!(error.to_string(), message);
@@ -888,8 +899,8 @@ fn a_level_three_doc_under_a_local_store_at_schema_two_is_inconsistent_here() {
     );
     assert_eq!(site.store.config().unwrap().schema, 3);
     assert_eq!(
-        site.store.read(&hooked()).unwrap().unwrap().0,
-        HOOKED.as_bytes()
+        site.store.read(&level_three()).unwrap().unwrap().0,
+        LEVEL_THREE.as_bytes()
     );
     assert_eq!(docs(&client), docs(&site.store));
 }
@@ -958,12 +969,10 @@ fn an_m12_client_at_schema_three_stops_against_a_server_that_supports_up_to_two(
             .pending
             .is_empty()
     );
-    // The first level-3 doc raises the local store to 3 in the batch that writes it.
-    let tagged = noted_core::Workflow::parse(
-        b"name = 'Tagged # noted-test-hook: level 3'\n[[stages]]\nname = 'Done'\n",
-    )
-    .unwrap();
-    ops::save_workflow(&client, "tagged", &tagged, Expect::Absent, "test").unwrap();
+    // A level-3 doc that is already on disk, and `noted doctor --fix`, raise the local store to 3.
+    fs::write(client.dir().join(level_three().as_str()), LEVEL_THREE).unwrap();
+    client.reconcile().unwrap();
+    ops::raise_schema(&client, "test").unwrap().unwrap();
     assert_eq!(client.config().unwrap().schema, 3);
     let body = serde_json::json!({
         "protocol": 1,

@@ -551,15 +551,19 @@ async fn streamed_limits_mismatch_and_disconnect_leave_no_files() {
     send(&app, request("GET", LOG), "", 404).await;
 }
 
-// A level-3 doc stands in for the first key of schema 3 through the classifier's test-only hook.
-const LEVEL_3: &str = "# noted-test-hook: level 3\n";
+// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
+// builds) is a path: the item with this id, which `ItemId::generate` does not make. No op creates
+// it, so a test places it by hand.
+const LEVEL_3_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
+const LEVEL_3: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
 
 fn raise_to_three(store: &Store) {
-    let tagged = noted_core::Workflow::parse(
-        b"name = 'Tagged # noted-test-hook: level 3'\n[[stages]]\nname = 'Done'\n",
-    )
-    .unwrap();
-    noted_core::ops::save_workflow(store, "tagged", &tagged, noted_core::Expect::Absent, "test")
+    let path = store.dir().join(LEVEL_3_PATH);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, LEVEL_3).unwrap();
+    store.reconcile().unwrap();
+    noted_core::ops::raise_schema(store, "test")
+        .unwrap()
         .unwrap();
     assert_eq!(store.config().unwrap().schema, 3);
 }
@@ -657,22 +661,18 @@ async fn put_of_a_level_three_doc_is_refused_under_schema_two_and_accepted_under
     )
     .unwrap();
     assert_eq!(store.config().unwrap().schema, 2);
-    let path = noted_core::DocPath::workflow("hooked").unwrap();
-    let hooked = format!(
-        "{}{LEVEL_3}",
-        String::from_utf8(noted_core::Workflow::simple().to_bytes()).unwrap()
-    );
+    let path = noted_core::DocPath::parse(LEVEL_3_PATH).unwrap();
     let put = || {
-        request("PUT", "/api/v1/docs/workflows/hooked.toml")
+        request("PUT", &format!("/api/v1/docs/{LEVEL_3_PATH}"))
             .header("Noted-Schema", "3")
             .header("if-none-match", "*")
     };
     let before = store.preview_snapshot().unwrap();
-    let denied: ErrorBody = json(send(&app, put(), hooked.clone(), 422).await).await;
+    let denied: ErrorBody = json(send(&app, put(), LEVEL_3, 422).await).await;
     assert_eq!(denied.error.code, "needs_schema");
     assert_eq!(
         denied.error.message,
-        "workflows/hooked.toml needs schema 3 and noted.toml states 2"
+        format!("{LEVEL_3_PATH} needs schema 3 and noted.toml states 2")
     );
     assert_eq!(store.preview_snapshot().unwrap(), before);
 
@@ -689,7 +689,7 @@ async fn put_of_a_level_three_doc_is_refused_under_schema_two_and_accepted_under
             "test",
         )
         .unwrap();
-    send(&app, put(), hooked.clone(), 200).await;
-    assert_eq!(store.read(&path).unwrap().unwrap().0, hooked.as_bytes());
+    send(&app, put(), LEVEL_3, 200).await;
+    assert_eq!(store.read(&path).unwrap().unwrap().0, LEVEL_3.as_bytes());
     assert_eq!(store.config().unwrap().schema, 3);
 }

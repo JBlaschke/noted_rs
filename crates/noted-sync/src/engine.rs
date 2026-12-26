@@ -102,7 +102,14 @@ pub struct SyncStatus {
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     /// A document needs a newer schema than its store declares.
-    #[error("{path} needs schema {needs}; run `noted doctor --fix` on the {} store", if *.server {"server"} else {"local"})]
+    #[error("{}", {
+        let side = if *.server { "server" } else { "local" };
+        if *.needs > 2 {
+            format!("{path} needs schema {needs}; the {side} store needs a version of noted that has repositories before `noted doctor --fix` can raise it")
+        } else {
+            format!("{path} needs schema {needs}; run `noted doctor --fix` on the {side} store")
+        }
+    })]
     Inconsistent {
         /// The doc.
         path: DocPath,
