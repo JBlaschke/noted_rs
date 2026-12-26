@@ -847,33 +847,11 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
     Ok(None)
 }
 
-// v1.3 adapter: WP-172b replaces this stand-in for the classifier's first level-3 key and
-// removes the constant, the function and the line of `required_schema` that calls it.
-// Debug builds only, so that tests of every crate reach it and no release build does.
-//
-// It is keyed on a path and never on content, so that no text typed into a field of any front
-// end and no doc that an honest device syncs is of level 3 before WP-172b. The path is the item
-// `0000000000TESTSCHEMA300000`: `ItemId::generate` makes an id from the clock and 80 random
-// bits, so it would need a clock before 1970 and then one draw in 2^80, and no op or front end
-// takes an item id from a person to create one. Only a doc that somebody places at that path by
-// hand (or puts to a server) in a debug build is of level 3.
-#[cfg(debug_assertions)]
-const TEST_LEVEL_3: &str = "items/0000000000TESTSCHEMA300000.md";
-
-#[cfg(debug_assertions)]
-fn test_level_3(path: &DocPath) -> bool {
-    path.as_str() == TEST_LEVEL_3
-}
-
 /// The lowest schema that can hold the document: its level, from 1 to [`crate::config::SCHEMA`].
 pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
     use crate::config::MIN_SCHEMA;
     if bytes.len() as u64 > MAX_DOC_BYTES {
         return MIN_SCHEMA;
-    }
-    #[cfg(debug_assertions)]
-    if test_level_3(path) {
-        return 3;
     }
     let table = || {
         crate::workflow::utf8_text(bytes)
@@ -896,20 +874,32 @@ pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
                         })
                 })
         }),
-        DocKind::Item => {
-            std::str::from_utf8(bytes)
-                .ok()
-                .and_then(|s| crate::frontmatter::split(s).ok())
-                .is_some_and(|(front, _)| {
-                    ["needs", "file", "\"\"\"", "'''", "\\"]
-                        .iter()
-                        .any(|s| front.contains(s))
-                })
-                && Item::parse(bytes).is_ok_and(|item| item.needs_schema_2())
-        }
+        DocKind::Item => return item_level(bytes),
         DocKind::Events | DocKind::BlobMeta => false,
     };
     if needs_two { 2 } else { MIN_SCHEMA }
+}
+
+// The pre-filters look at the front matter only, as text: a key can be quoted, in an inline table
+// or spelled with an escape, so that a test of a line that starts with `git =` would miss it.
+// `Item::parse` decides. A title that says `git` or `github` only costs one parse.
+fn item_level(bytes: &[u8]) -> u32 {
+    use crate::config::MIN_SCHEMA;
+    let Some((front, _)) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| crate::frontmatter::split(s).ok())
+    else {
+        return MIN_SCHEMA;
+    };
+    let mentions = |words: &[&str]| words.iter().any(|word| front.contains(word));
+    if !mentions(&["needs", "file", "git", "\"\"\"", "'''", "\\"]) {
+        return MIN_SCHEMA;
+    }
+    match Item::parse(bytes) {
+        Ok(item) if item.needs_schema_3() => 3,
+        Ok(item) if item.needs_schema_2() => 2,
+        _ => MIN_SCHEMA,
+    }
 }
 impl Store {
     // Called after all preconditions hold, before staging any mutations, under the writer lock.

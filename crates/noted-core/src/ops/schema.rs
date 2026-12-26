@@ -502,12 +502,12 @@ mod tests {
         assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 
-    // A doc of the given level: a workflow for 1 and 2; level 3 is the test-only stand-in of the
-    // classifier, the item at one reserved path (`store::required_schema`, debug builds).
+    // A doc of the given level: a workflow for 1 and 2; level 3 is a note with a repository
+    // resource, written by hand.
     fn doc_of(level: u32) -> BatchDoc {
-        let reserved = "0000000000TESTSCHEMA300000";
+        let reserved = "01JF3Z8K4T9XQ2M7N5P6R8S0VW";
         let item = format!(
-            "+++\nid = \"{reserved}\"\nkind = \"note\"\ntitle = \"x\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n"
+            "+++\nid = \"{reserved}\"\nkind = \"note\"\ntitle = \"x\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\n+++\n"
         );
         let (path, text) = match level {
             1 => (

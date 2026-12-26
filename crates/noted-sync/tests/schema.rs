@@ -716,15 +716,14 @@ fn v11_meets_a_file_resource() {
 
 // --- schema levels (M12, D50): a store at 3, a server at 3 and a server that supports up to 2 ---
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No op creates
-// it, so a test places it by hand, as an old process or a person with an editor would.
-const RESERVED: &str = "0000000000TESTSCHEMA300000";
-const LEVEL_THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
-const LEVEL_3_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
+// An item of level 3 is a note with a repository resource (`git`). No op creates one yet, so a
+// test places it by hand, as an old process or a person with an editor would.
+const REPO_ID: &str = "01JF3Z8K4T9XQ2M7N5P6R8S0VW";
+const LEVEL_THREE: &str = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n+++\n\nA note.\n";
+const LEVEL_3_PATH: &str = "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md";
 
 fn level_three() -> DocPath {
-    DocPath::item(&RESERVED.parse().unwrap())
+    DocPath::item(&REPO_ID.parse().unwrap())
 }
 
 fn marker_at(s: &Store, from: u32, to: u32) {

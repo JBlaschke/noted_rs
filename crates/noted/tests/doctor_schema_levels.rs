@@ -3,11 +3,10 @@
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No text is a
-// key, and no command makes this item, so a test places it by hand.
-const THREE_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
-const THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"zy\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
+// An item of level 3 is a note with a repository resource (`git`). No command makes one yet, so a
+// test places it by hand.
+const THREE_PATH: &str = "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md";
+const THREE: &str = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"zy\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ntitle = \"noted source\"\n+++\n\nA note.\n";
 const TWO_PATH: &str = "workflows/two.toml";
 const TWO: &str = "name = 'Two'\n[[stages]]\nname = 'Done'\nneeds = []\n";
 
@@ -113,13 +112,13 @@ fn doctor_names_a_level_three_doc_and_fix_raises_to_the_highest_level() {
         ),
         (
             vec![(THREE_PATH, THREE)],
-            vec!["items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml says 1"],
+            vec!["items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md needs schema 3 and noted.toml says 1"],
             3,
         ),
         (
             vec![(TWO_PATH, TWO), (THREE_PATH, THREE)],
             vec![
-                "items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml says 1",
+                "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md needs schema 3 and noted.toml says 1",
                 "workflows/two.toml needs schema 2 and noted.toml says 1",
             ],
             3,
@@ -160,7 +159,7 @@ fn doctor_fix_raises_a_schema_two_store_to_three_and_only_the_marker() {
     let found = findings(d, &["doctor", "--json"]);
     assert_eq!(found.len(), before.len() + 1, "{found:?}");
     assert!(found.contains(
-        &"items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml says 2".to_string()
+        &"items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md needs schema 3 and noted.toml says 2".to_string()
     ));
     assert_eq!(findings(d, &["doctor", "--fix", "--json"]), found);
     assert_eq!(marker(d), original.replace("schema = 2", "schema = 3"));

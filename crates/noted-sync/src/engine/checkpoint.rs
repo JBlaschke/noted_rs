@@ -1885,10 +1885,10 @@ mod tests {
         }
     }
 
-    // The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-    // builds) is the path of one item that no op makes, so the test puts it on disk by hand.
-    const LEVEL_THREE_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
-    const LEVEL_THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
+    // An item of level 3 is a note with a repository resource (`git`); no op makes one yet, so
+    // the test puts it on disk by hand.
+    const LEVEL_THREE_PATH: &str = "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md";
+    const LEVEL_THREE: &str = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\n+++\n\nA note.\n";
 
     // `sync` checks the store once at its start. A doc of level 3 that appears after that check
     // is in the plan of the push and is refused there, as a doc of level 2 is (`Race`). Three

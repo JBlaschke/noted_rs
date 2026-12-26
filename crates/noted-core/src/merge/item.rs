@@ -197,6 +197,7 @@ fn same_resource(a: &Resource, b: &Resource) -> bool {
     a.id == b.id
         && a.url == b.url
         && a.file == b.file
+        && repository_triple(a) == repository_triple(b)
         && a.title == b.title
         && a.note == b.note
         && a.archive == b.archive
@@ -239,13 +240,43 @@ fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
     }
 }
 
+// The three keys of a repository, which merge as one value: a pin belongs to the address and the
+// branch it was made from, so a key-by-key merge could write a pair that nobody wrote.
+type Triple<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
+
+fn repository_triple(r: &Resource) -> Triple<'_> {
+    (r.git.as_deref(), r.git_ref.as_deref(), r.git_pin.as_deref())
+}
+
+// The conflict record of the triple: the keys that it has, one per line; `None` when it has none.
+fn triple_text((git, git_ref, git_pin): Triple<'_>) -> Option<String> {
+    let lines: Vec<_> = [("git", git), ("git_ref", git_ref), ("git_pin", git_pin)]
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let value = ::toml::Value::String(value?.to_owned());
+            Some(format!("{key} = {value}"))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
+    // An ancestor without the resource has no repository, as it has no optional key.
+    let triple = Versions {
+        base: Some(v.base.map_or((None, None, None), repository_triple)),
+        local: repository_triple(v.local),
+        remote: repository_triple(v.remote),
+    };
+    let (git, git_ref, git_pin) = f.formatted("git", triple, triple_text);
     Resource {
         id: v.remote.id.clone(),
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
         file: f.formatted("file", v.map(|r| r.file).with_absence(), |h| {
             h.map(|h| format!("sha256:{h}"))
         }),
+        git: git.map(str::to_owned),
+        git_ref: git_ref.map(str::to_owned),
+        git_pin: git_pin.map(str::to_owned),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
         note: f.text("note", v.map(|r| r.note.as_deref()), super::note_lines),
         archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {

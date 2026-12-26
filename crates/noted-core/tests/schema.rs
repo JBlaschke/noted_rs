@@ -465,6 +465,9 @@ fn file_resource(blob: Hash) -> noted_core::Resource {
         id: "f1le00".into(),
         url: String::new(),
         file: Some(blob),
+        git: None,
+        git_ref: None,
+        git_pin: None,
         title: Some("a file".into()),
         note: None,
         archive: None,
@@ -743,20 +746,27 @@ fn the_documents_of_store_v12_have_the_bytes_they_had_and_no_file_resource() {
 
 // --- schema levels (M12, D50): 3 is a number, and the classifier answers with a level ---
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No text is.
-const RESERVED: &str = "0000000000TESTSCHEMA300000";
+// The item of level 3, written by hand: a note with one repository resource (`DESIGN.md` §4.2,
+// "Repository resources"). Level 3 is exactly "a resource has `git`" (D50).
+const REPO_ID: &str = "01JF3Z8K4T9XQ2M7N5P6R8S0VW";
 
-// What the stand-in was in the first round of WP-171: a line of text. It is an ordinary line now.
+// What a stand-in of the first rounds of WP-171 was: a line of text. It is an ordinary line.
 const OLD_MARKER: &str = "# noted-test-hook: level 3";
 
 fn level_three_path() -> DocPath {
-    DocPath::item(&RESERVED.parse().unwrap())
+    DocPath::item(&REPO_ID.parse().unwrap())
+}
+
+fn repository_item(id: &str, resource: &str) -> String {
+    format!(
+        "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\n{resource}+++\n\nA note.\n"
+    )
 }
 
 fn level_three_item() -> String {
-    format!(
-        "+++\nid = \"{RESERVED}\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n"
+    repository_item(
+        REPO_ID,
+        "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n",
     )
 }
 
@@ -973,27 +983,29 @@ fn required_schema_of_every_doc_of_the_three_fixtures_is_what_it_was() {
 }
 
 #[test]
-fn the_level_three_stand_in_is_one_item_path_and_never_a_text() {
+fn a_repository_resource_is_level_three_by_its_content_at_any_item_path() {
     let (_dir, s) = basic();
     let path = level_three_path();
-    assert_eq!(path.as_str(), format!("items/{RESERVED}.md"));
+    assert_eq!(path.as_str(), format!("items/{REPO_ID}.md"));
     assert_eq!(required_schema(&path, level_three_item().as_bytes()), 3);
 
-    // `ItemId::generate` makes ids from the clock, which are never zero, and the reserved id
-    // has a zero time part: no op, which takes its ids from `generate`, writes this path.
-    let id: ItemId = RESERVED.parse().unwrap();
-    assert_eq!(id.timestamp_ms(), 0);
-    assert!(ItemId::generate().timestamp_ms() > 0);
-    assert_ne!(ItemId::generate(), id);
-
-    // The same bytes at an ordinary path, and the other docs at the reserved id, are not of level 3.
+    // The level is a property of the bytes: no path is special, and a doc of another kind that
+    // holds the same text is not an item.
     let ordinary = item_path();
-    assert_eq!(required_schema(&ordinary, level_three_item().as_bytes()), 1);
+    assert_eq!(required_schema(&ordinary, level_three_item().as_bytes()), 3);
     assert_eq!(
         required_schema(&ordinary, text(&s, &ordinary).as_bytes()),
         1
     );
-    assert_eq!(required_schema(&DocPath::events(&id), b"{}\n"), 1);
+    let id: ItemId = REPO_ID.parse().unwrap();
+    assert_eq!(
+        required_schema(&DocPath::events(&id), level_three_item().as_bytes()),
+        1
+    );
+    assert_eq!(
+        required_schema(&DocPath::config(), level_three_item().as_bytes()),
+        1
+    );
     assert_eq!(required_schema(&DocPath::config(), b"schema = 1\n"), 1);
 
     // No text is a key: the old marker line, in a workflow or an item, at any path.
@@ -1032,10 +1044,14 @@ fn the_level_three_stand_in_is_one_item_path_and_never_a_text() {
 }
 
 #[test]
-fn the_reserved_item_is_a_valid_note_that_the_op_layer_reads() {
+fn the_hand_written_repository_item_is_valid_and_the_op_layer_reads_it() {
     let (_dir, s) = basic();
-    let item = Item::parse(level_three_item().as_bytes()).unwrap();
-    assert_eq!(item.id.to_string(), RESERVED);
+    let text = level_three_item();
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(item.id.to_string(), REPO_ID);
+    assert_eq!(item.validate(), []);
+    assert!(item.needs_schema_3());
+    assert_eq!(item.to_bytes(), text.as_bytes());
     assert_eq!(
         DocPath::parse(level_three_path().as_str()).unwrap(),
         level_three_path()
@@ -1046,12 +1062,12 @@ fn the_reserved_item_is_a_valid_note_that_the_op_layer_reads() {
 }
 
 #[test]
-fn the_old_marker_line_and_the_reserved_names_as_text_are_not_a_level() {
-    // Everything that a person can type, with the line of the first round and the reserved
-    // names in it: a title, a body (as a line of its own and inside a code block), a workflow
-    // name, a stage name and a stage description, at the slug that the first review proposed.
+fn the_old_marker_line_and_text_that_says_git_as_text_are_not_a_level() {
+    // Everything that a person can type, with the line of the first round and the words of the
+    // format in it: a title, a body (as a line of its own and inside a code block), a workflow
+    // name, a stage name and a stage description, and a link to GitHub.
     let noise = format!(
-        "{OLD_MARKER} {RESERVED} {} noted-test-level-3",
+        "{OLD_MARKER} git = \"git@example.org:team/noted_rs.git\" git_ref = \"main\" https://github.com/example/noted_rs {} noted-test-level-3",
         level_three_path()
     );
     let body = format!("{OLD_MARKER}\n\n```\n{OLD_MARKER}\n```\n\n{noise}\n");
@@ -1114,7 +1130,6 @@ fn the_old_marker_line_and_the_reserved_names_as_text_are_not_a_level() {
             "{raw}"
         );
         assert_eq!(required_schema(&item, &bytes), 1);
-        assert_ne!(id.to_string(), RESERVED);
         assert_eq!(text(&s, &marker), original);
 
         // A note, and an edit of the title and the body, the same way.
@@ -1182,9 +1197,10 @@ fn an_op_raises_to_the_level_of_its_doc_in_the_same_batch_and_never_down() {
         let marker = DocPath::config();
         let from = s.config().unwrap().schema;
         let original = text(&s, &marker);
-        // No op makes the reserved item, so it is placed by hand; the op that edits it writes it.
+        // No op makes a repository yet (WP-173), so it is placed by hand; the op that edits it
+        // writes it.
         let item = level_three_path();
-        let id: ItemId = RESERVED.parse().unwrap();
+        let id: ItemId = REPO_ID.parse().unwrap();
         hand(&s, &item, level_three_item());
         let (_, hash) = ops::load_item(&s, &id).unwrap();
         let mut before = s.preview_snapshot().unwrap().docs;
@@ -1261,7 +1277,7 @@ fn every_install_refuses_a_level_three_doc_under_schema_two_and_accepts_it_under
         );
         assert_eq!(
             error.to_string(),
-            "items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml states 2"
+            "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md needs schema 3 and noted.toml states 2"
         );
         assert_eq!(files(s.dir()), snapshot, "{api}");
 
