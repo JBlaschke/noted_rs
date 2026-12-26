@@ -1884,4 +1884,52 @@ mod tests {
             assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
         }
     }
+
+    // The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
+    // builds) is the path of one item that no op makes, so the test puts it on disk by hand.
+    const LEVEL_THREE_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
+    const LEVEL_THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
+
+    // `sync` checks the store once at its start. A doc of level 3 that appears after that check
+    // is in the plan of the push and is refused there, as a doc of level 2 is (`Race`). Three
+    // layers stop it (the entry scan of `push`, its check of the local schema before any blob is
+    // sent, and the `preflight` of `push_path`) and all give this same error, so the test does not
+    // tell them apart: removing any one of them leaves it passing.
+    #[test]
+    fn a_level_three_item_that_appears_during_a_sync_is_refused_and_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+        let (_, seen) = peer.0.read(&DocPath::config()).unwrap().unwrap();
+        noted_core::ops::set_columns(&peer.0, &["work".into()], Expect::Hash(seen), "test")
+            .unwrap();
+        let mut item = sample_todo();
+        let path = DocPath::item(&item.id);
+        peer.0
+            .write(&path, &item.to_bytes(), Expect::Absent, "test")
+            .unwrap();
+        let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+        assert_eq!(client.config().unwrap().schema, 2);
+        // The server changes the item, so that the pull fetches it: the hook runs there.
+        item.title = "remote title".into();
+        peer.0
+            .write(&path, &item.to_bytes(), Expect::Any, "test")
+            .unwrap();
+        let reserved = DocPath::parse(LEVEL_THREE_PATH).unwrap();
+        let live = client.dir().join(LEVEL_THREE_PATH);
+        on(Point::ItemGet, move || {
+            fs::write(live, LEVEL_THREE).unwrap()
+        });
+        let server = peer.0.list().unwrap();
+
+        let error = sync(&client, &peer, &options()).unwrap_err();
+
+        assert!(HOOK.take().is_none(), "the hook did not run");
+        assert!(
+            matches!(&error, SyncError::Inconsistent { path, needs: 3, server: false } if *path == reserved),
+            "{error}"
+        );
+        assert_eq!(client.config().unwrap().schema, 2);
+        assert_eq!(peer.0.read(&reserved).unwrap(), None);
+        assert_eq!(peer.0.list().unwrap(), server);
+    }
 }
