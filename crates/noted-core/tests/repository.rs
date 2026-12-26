@@ -2328,3 +2328,75 @@ fn a_real_git_runs_a_helper_for_what_the_check_refuses_and_decodes_what_it_refus
         );
     }
 }
+
+/// R172a-3: a branch of the clone that is named like the pin takes the plain name; the shown
+/// command ends in `PIN^{commit}`, which git reads as an object id.
+#[test]
+fn a_real_git_lands_on_the_pin_and_not_on_a_branch_named_like_it() {
+    let lab = lab();
+    let work = lab.dir.path().join("work");
+    let run = |dir: &Path, args: &[&str]| -> String {
+        let output = lab
+            .command()
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect(GIT_NEEDED);
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let source = work.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    run(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("a"), "one\n").unwrap();
+    run(&source, &["add", "a"]);
+    run(&source, &["commit", "-q", "-m", "pinned"]);
+    let pin = run(&source, &["rev-parse", "HEAD"]);
+    std::fs::write(source.join("a"), "two\n").unwrap();
+    run(&source, &["commit", "-q", "-a", "-m", "other"]);
+    let other = run(&source, &["rev-parse", "HEAD"]);
+    assert_ne!(pin, other);
+    // The default branch of the source is named like the pin and points at a newer commit.
+    run(&source, &["branch", "-m", &pin]);
+
+    let shown = Repository {
+        address: "https://example.org/team/repo.git",
+        git_ref: None,
+        pin: Some(&pin),
+    }
+    .git_command()
+    .unwrap();
+    assert!(
+        shown.ends_with(&format!(" -- '{pin}^{{commit}}'")),
+        "{shown}"
+    );
+
+    for (name, suffix, expect_pin) in [("plain", "", false), ("shown", "^{commit}", true)] {
+        let clone = work.join(name);
+        let url = format!("file://{}", source.display());
+        run(&work, &["clone", "-q", "--template=", "--", &url, name]);
+        assert_eq!(run(&clone, &["symbolic-ref", "--short", "HEAD"]), pin);
+        run(
+            &clone,
+            &["switch", "--detach", "--", &format!("{pin}{suffix}")],
+        );
+        let head = run(&clone, &["rev-parse", "HEAD"]);
+        if expect_pin {
+            assert_eq!(head, pin, "the shown command moves to the pin");
+        } else {
+            assert_eq!(
+                head, other,
+                "the plain name is the branch: git reads it before the object id"
+            );
+        }
+    }
+}
