@@ -89,6 +89,8 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     if !args.json {
         if config.schema == 2 {
             println!("schema 2: this store needs noted 1.2 or later");
+        } else if config.schema == 3 {
+            println!("schema 3: this store needs a version of noted that has repositories");
         } else {
             println!("schema {}", config.schema);
         }
@@ -160,9 +162,12 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
         }
     }
     let notes = file_findings(&store, &files, &mut problems)?;
-    let inconsistent = store.inconsistent_docs()?;
-    for (path, _) in &inconsistent {
-        problems.push(format!("{path} needs schema 2 and noted.toml says 1"));
+    let inconsistent = store.inconsistent_levels()?;
+    let says = store.config()?.schema;
+    for (path, _, needs) in &inconsistent {
+        problems.push(format!(
+            "{path} needs schema {needs} and noted.toml says {says}"
+        ));
     }
     if args.fix && !inconsistent.is_empty() {
         ops::raise_schema(&store, &ctx.actor(&store)?)?;

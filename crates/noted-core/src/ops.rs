@@ -1641,7 +1641,7 @@ mod tests {
         item.todo.as_mut().unwrap().stages[0].note = Some("line\nnext".into());
         save_edited_item(&store, &id, &item.to_bytes(), hash, "editor").unwrap();
         let mut config = store.config().unwrap();
-        assert_eq!(config.schema, crate::config::SCHEMA);
+        assert_eq!(config.schema, 2);
         let marker = DocPath::config();
         let path = DocPath::item(&id);
         let edit_title = |title: &str, hash| {
@@ -1684,7 +1684,7 @@ mod tests {
         expected.docs.insert(marker, Hash::of(&lowered));
         interleave(move || std::fs::write(file, lowered).unwrap());
         assert!(
-            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path})) if path==DocPath::item(&id))
+            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path, needs: 2, states: 1})) if path==DocPath::item(&id))
         );
         assert_eq!(store.preview_snapshot().unwrap(), expected);
     }

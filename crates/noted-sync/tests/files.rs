@@ -452,7 +452,7 @@ fn file_item(site: &Site) -> (ItemId, StoredFile, Vec<u8>, Vec<u8>) {
 
 fn assert_inconsistent(error: SyncError, path: &DocPath, on_server: bool) {
     assert!(
-        matches!(&error, SyncError::Inconsistent { path: p, server } if p == path && *server == on_server),
+        matches!(&error, SyncError::Inconsistent { path: p, needs: 2, server } if p == path && *server == on_server),
         "{error:?}"
     );
     assert!(error.to_string().contains("noted doctor --fix"));
@@ -522,8 +522,8 @@ fn a_file_item_that_the_server_holds_under_a_schema_one_marker_is_refused_by_syn
     assert!(
         matches!(
             &error,
-            SyncError::Inconsistent { path: p, server: true }
-                | SyncError::Store(StoreError::NeedsSchema { path: p })
+            SyncError::Inconsistent { path: p, needs: 2, server: true }
+                | SyncError::Store(StoreError::NeedsSchema { path: p, needs: 2, states: 1 })
                 if *p == path
         ),
         "{error:?}"

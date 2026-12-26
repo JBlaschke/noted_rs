@@ -102,10 +102,10 @@ fn open_read_index_and_schema_one_operations_keep_legacy_documents() {
             assert_eq!(BlobMeta::parse(&raw).unwrap().schema, 1);
             assert_eq!(required_schema(&DocPath::blob_meta(&blob), &raw), 1);
         }
-        hand(&store, &DocPath::config(), "schema = 3\n");
+        hand(&store, &DocPath::config(), "schema = 4\n");
         assert_eq!(
             Store::open(dir.path()).unwrap_err().to_string(),
-            "the store has schema 3; this version of noted supports schemas 1 and 2"
+            "the store has schema 4; this version of noted supports schemas 1 to 3"
         );
     }
     let dir = tempfile::tempdir().unwrap();
@@ -252,7 +252,9 @@ fn every_install_refuses_before_any_doc_journal_intent_or_pull_slot_changes() {
             (&item, raw.clone()),
             (&marker, format!("{original}\n[labels]\n")),
         ] {
-            assert!(matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path} if path == *p));
+            assert!(
+                matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path, needs: 2, states: 1} if path == *p)
+            );
         }
         assert!(matches!(
             refuse(&item, b"invalid"),
@@ -621,7 +623,7 @@ fn a_file_item_under_a_schema_one_noted_toml_is_refused_by_every_install() {
                 .unwrap_err(),
         };
         assert!(
-            matches!(&error, StoreError::NeedsSchema { path: p } if *p == path),
+            matches!(&error, StoreError::NeedsSchema { path: p, needs: 2, states: 1 } if *p == path),
             "{api}: {error}"
         );
         assert_eq!(files(s.dir()), snapshot, "{api}: a refusal wrote files");
@@ -737,4 +739,648 @@ fn the_documents_of_store_v12_have_the_bytes_they_had_and_no_file_resource() {
             assert_eq!(item.to_bytes(), bytes, "{path} is canonical");
         }
     }
+}
+
+// --- schema levels (M12, D50): 3 is a number, and the classifier answers with a level ---
+
+// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
+// builds) is a path: the item with this id, which `ItemId::generate` does not make. No text is.
+const RESERVED: &str = "0000000000TESTSCHEMA300000";
+
+// What the stand-in was in the first round of WP-171: a line of text. It is an ordinary line now.
+const OLD_MARKER: &str = "# noted-test-hook: level 3";
+
+fn level_three_path() -> DocPath {
+    DocPath::item(&RESERVED.parse().unwrap())
+}
+
+fn level_three_item() -> String {
+    format!(
+        "+++\nid = \"{RESERVED}\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n"
+    )
+}
+
+fn with_schema(text: &str, from: u32, to: u32) -> String {
+    let from = format!("schema = {from}");
+    assert!(text.contains(&from), "{text}");
+    text.replace(&from, &format!("schema = {to}"))
+}
+
+#[test]
+fn the_schema_constants_are_three_and_one() {
+    assert_eq!(noted_core::config::SCHEMA, 3);
+    assert_eq!(noted_core::config::MIN_SCHEMA, 1);
+}
+
+#[test]
+fn a_store_at_schema_three_opens_and_one_at_four_is_refused_whole() {
+    let dir = copy_fixture("store-v12");
+    let marker = dir.path().join("noted.toml");
+    let original = fs::read_to_string(&marker).unwrap();
+    fs::write(&marker, with_schema(&original, 2, 3)).unwrap();
+    let before = files(dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.config().unwrap().schema, 3);
+    assert!(store.inconsistent_docs().unwrap().is_empty());
+    assert!(store.inconsistent_levels().unwrap().is_empty());
+    Index::build(&store).unwrap();
+    drop(store);
+    let mut after = files(dir.path());
+    after.retain(|path, _| !path.starts_with(".noted"));
+    assert_eq!(after, before);
+
+    fs::write(&marker, with_schema(&original, 2, 4)).unwrap();
+    let before = files(dir.path());
+    for opened in [
+        Store::open(dir.path()).map(drop),
+        Store::open_for_preview(dir.path()).map(drop),
+    ] {
+        let error = opened.unwrap_err();
+        assert!(matches!(error, StoreError::Schema { found: 4 }));
+        assert_eq!(
+            error.to_string(),
+            "the store has schema 4; this version of noted supports schemas 1 to 3"
+        );
+    }
+    assert_eq!(files(dir.path()), before);
+}
+
+// `required_schema` of every doc of the three fixtures, as the classifier answered before schema 3
+// (taken on main at 1f978b5): a new line of the classifier must not change an old answer.
+const FIXTURE_LEVELS: &[(&str, &str, u32)] = &[
+    (
+        "store-basic",
+        "blobs/4c/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78.json",
+        1,
+    ),
+    ("store-basic", "items/01M6DN6WYECRE402J5P3RY7C9J.md", 1),
+    ("store-basic", "items/01M6DPMPN23TA05G041K85P5Y0.md", 1),
+    ("store-basic", "items/01M6PD0RJ70EK3SYPVGNVCN2C5.md", 1),
+    ("store-basic", "items/01M6PDA7KKGRYA73KWT64FVA0J.md", 1),
+    (
+        "store-basic",
+        "items/01M6PDACVJXRW5NF17ZW1HRZZ7.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M6PDACVJXRW5NF17ZW1HRZZ7.md", 1),
+    (
+        "store-basic",
+        "items/01M7Q2QA2TPJ05ZW666J0EXH48.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M7Q2QA2TPJ05ZW666J0EXH48.md", 1),
+    (
+        "store-basic",
+        "items/01M8S1XAQ5Y1WSVDHG0MDZ67K9.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M8S1XAQ5Y1WSVDHG0MDZ67K9.md", 1),
+    (
+        "store-basic",
+        "items/01M8XTP8BSYMGJHS4EQ884F7XP.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M8XTP8BSYMGJHS4EQ884F7XP.md", 1),
+    (
+        "store-basic",
+        "items/01M9DEGG4QG0EKP3YK12384400.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M9DEGG4QG0EKP3YK12384400.md", 1),
+    (
+        "store-basic",
+        "items/01M9FFQXW3BXVFA0N05TY65W3N.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M9FFQXW3BXVFA0N05TY65W3N.md", 1),
+    (
+        "store-basic",
+        "items/01M9SY6DNVZS8JAG15ZS5YMNRZ.events.jsonl",
+        1,
+    ),
+    ("store-basic", "items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md", 1),
+    ("store-basic", "items/01M9SZEPVB79946KQNSEW3Y8Y4.md", 1),
+    ("store-basic", "noted.toml", 1),
+    ("store-basic", "workflows/new-user-account.toml", 1),
+    ("store-basic", "workflows/simple.toml", 1),
+    ("store-damaged", "items/01M7W37D0YW87APZXF4CKGN2K7.md", 1),
+    (
+        "store-damaged",
+        "items/01M7W4N5KC22H31HE5DX1YX394.events.jsonl",
+        1,
+    ),
+    ("store-damaged", "items/01M7W4N5KC22H31HE5DX1YX394.md", 1),
+    ("store-damaged", "items/01M7YRRV47SC3MYP5G1W8HS6JR.md", 1),
+    ("store-damaged", "items/01M7YTFRPJT2ZXBPQ4XYC395A2.md", 1),
+    ("store-damaged", "items/01M81EKCZ9AKA6Y2JTV8AHBPF4.md", 1),
+    ("store-damaged", "items/01M81GWN9J12GPXZGBRCBVC9KW.md", 1),
+    ("store-damaged", "items/01M81K5WSDABTP67NVX016Q3J2.md", 1),
+    ("store-damaged", "items/01M83PPHJ9HDZ4CG6V8A1ZM9H1.md", 1),
+    ("store-damaged", "items/01M86CH475WS82F6HSV6HBKX8E.md", 1),
+    ("store-damaged", "items/01M86FYZEZZYRDGC1GDS7YZ8FH.md", 1),
+    ("store-damaged", "items/01M86KCVBVEJ0RN37ZG6V611JF.md", 1),
+    ("store-damaged", "items/01M88YXV21851WMYKXC891E99C.md", 1),
+    ("store-damaged", "items/01M892BPMG5YP8XKTT2J4QC5W6.md", 1),
+    ("store-damaged", "noted.toml", 1),
+    ("store-damaged", "workflows/simple.toml", 1),
+    ("store-v12", "items/01M8RQKRF80000000000000001.md", 1),
+    (
+        "store-v12",
+        "items/01M8RQKSEG0000000000000002.events.jsonl",
+        1,
+    ),
+    ("store-v12", "items/01M8RQKSEG0000000000000002.md", 2),
+    ("store-v12", "items/01M8RQKTDR0000000000000003.md", 2),
+    (
+        "store-v12",
+        "items/01M8RQKVD00000000000000004.events.jsonl",
+        1,
+    ),
+    ("store-v12", "items/01M8RQKVD00000000000000004.md", 2),
+    ("store-v12", "items/01M8RQKWC80000000000000005.md", 2),
+    ("store-v12", "items/01M8RQKXBG0000000000000006.md", 1),
+    ("store-v12", "items/01M8RQKYAR0000000000000007.md", 1),
+    ("store-v12", "items/01M8RQKZA00000000000000008.md", 1),
+    ("store-v12", "items/01M8RQM0980000000000000009.md", 1),
+    ("store-v12", "noted.toml", 2),
+    ("store-v12", "workflows/onboarding.toml", 2),
+    ("store-v12", "workflows/simple.toml", 1),
+];
+
+// Files of the fixtures that are not documents (`DocPath::parse` refuses them): the ignore
+// file of two stores and the raw bytes of the blob that its description names.
+const FIXTURE_NOT_DOCS: &[(&str, &str)] = &[
+    ("store-basic", ".gitignore"),
+    (
+        "store-basic",
+        "blobs/4c/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78",
+    ),
+    ("store-damaged", ".gitignore"),
+];
+
+#[test]
+fn required_schema_of_every_doc_of_the_three_fixtures_is_what_it_was() {
+    let mut seen = Vec::new();
+    let mut not_docs = Vec::new();
+    for fixture in ["store-basic", "store-damaged", "store-v12"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(fixture);
+        for (relative, bytes) in files(&root) {
+            let Some(bytes) = bytes else { continue };
+            let relative = relative.to_str().unwrap().replace('\\', "/");
+            match DocPath::parse(&relative) {
+                Ok(path) => seen.push((fixture, relative, required_schema(&path, &bytes))),
+                Err(_) => not_docs.push((fixture, relative)),
+            }
+        }
+    }
+    let seen: Vec<(&str, &str, u32)> = seen
+        .iter()
+        .map(|(fixture, relative, level)| (*fixture, relative.as_str(), *level))
+        .collect();
+    let mut wanted = FIXTURE_LEVELS.to_vec();
+    wanted.sort();
+    let mut seen_sorted = seen.clone();
+    seen_sorted.sort();
+    assert_eq!(seen_sorted, wanted);
+    let not_docs: Vec<(&str, &str)> = not_docs
+        .iter()
+        .map(|(fixture, relative)| (*fixture, relative.as_str()))
+        .collect();
+    let mut wanted_not_docs = FIXTURE_NOT_DOCS.to_vec();
+    wanted_not_docs.sort();
+    let mut not_docs_sorted = not_docs;
+    not_docs_sorted.sort();
+    assert_eq!(not_docs_sorted, wanted_not_docs);
+    for (fixture, count) in [
+        ("store-basic", 23),
+        ("store-damaged", 16),
+        ("store-v12", 14),
+    ] {
+        assert_eq!(
+            FIXTURE_LEVELS.iter().filter(|r| r.0 == fixture).count(),
+            count,
+            "{fixture}"
+        );
+    }
+    assert_eq!(FIXTURE_LEVELS.iter().filter(|r| r.2 == 2).count(), 6);
+    assert!(
+        FIXTURE_LEVELS
+            .iter()
+            .all(|r| r.2 == 1 || r.0 == "store-v12")
+    );
+}
+
+#[test]
+fn the_level_three_stand_in_is_one_item_path_and_never_a_text() {
+    let (_dir, s) = basic();
+    let path = level_three_path();
+    assert_eq!(path.as_str(), format!("items/{RESERVED}.md"));
+    assert_eq!(required_schema(&path, level_three_item().as_bytes()), 3);
+
+    // `ItemId::generate` makes ids from the clock, which are never zero, and the reserved id
+    // has a zero time part: no op, which takes its ids from `generate`, writes this path.
+    let id: ItemId = RESERVED.parse().unwrap();
+    assert_eq!(id.timestamp_ms(), 0);
+    assert!(ItemId::generate().timestamp_ms() > 0);
+    assert_ne!(ItemId::generate(), id);
+
+    // The same bytes at an ordinary path, and the other docs at the reserved id, are not of level 3.
+    let ordinary = item_path();
+    assert_eq!(required_schema(&ordinary, level_three_item().as_bytes()), 1);
+    assert_eq!(
+        required_schema(&ordinary, text(&s, &ordinary).as_bytes()),
+        1
+    );
+    assert_eq!(required_schema(&DocPath::events(&id), b"{}\n"), 1);
+    assert_eq!(required_schema(&DocPath::config(), b"schema = 1\n"), 1);
+
+    // No text is a key: the old marker line, in a workflow or an item, at any path.
+    let flow = DocPath::workflow("noted-test-level-3").unwrap();
+    for (path, bytes) in [
+        (flow.clone(), format!("{SIMPLE}{OLD_MARKER}\n")),
+        (
+            flow.clone(),
+            format!("name = 'Tagged {OLD_MARKER}'\n[[stages]]\nname = 'Done'\n"),
+        ),
+        (
+            ordinary.clone(),
+            format!("{}\n{OLD_MARKER}\n", text(&s, &ordinary)),
+        ),
+    ] {
+        let without = bytes.replace(OLD_MARKER, "# plain");
+        assert_eq!(
+            required_schema(&path, bytes.as_bytes()),
+            required_schema(&path, without.as_bytes()),
+            "{path}: {bytes}"
+        );
+    }
+    assert_eq!(required_schema(&flow, SIMPLE.as_bytes()), 1);
+    // A workflow at the reserved slug of the first round is of level 1, whatever it holds.
+    assert_eq!(
+        required_schema(&flow, format!("{SIMPLE}{OLD_MARKER}\n").as_bytes()),
+        1
+    );
+
+    // A level-2 doc keeps answering 2, the key that makes it so.
+    let two = DocPath::workflow("two").unwrap();
+    assert_eq!(
+        required_schema(&two, format!("{SIMPLE}needs=[]\n").as_bytes()),
+        2
+    );
+}
+
+#[test]
+fn the_reserved_item_is_a_valid_note_that_the_op_layer_reads() {
+    let (_dir, s) = basic();
+    let item = Item::parse(level_three_item().as_bytes()).unwrap();
+    assert_eq!(item.id.to_string(), RESERVED);
+    assert_eq!(
+        DocPath::parse(level_three_path().as_str()).unwrap(),
+        level_three_path()
+    );
+    hand(&s, &level_three_path(), level_three_item());
+    let (loaded, _) = ops::load_item(&s, &item.id).unwrap();
+    assert_eq!(loaded, item);
+}
+
+#[test]
+fn the_old_marker_line_and_the_reserved_names_as_text_are_not_a_level() {
+    // Everything that a person can type, with the line of the first round and the reserved
+    // names in it: a title, a body (as a line of its own and inside a code block), a workflow
+    // name, a stage name and a stage description, at the slug that the first review proposed.
+    let noise = format!(
+        "{OLD_MARKER} {RESERVED} {} noted-test-level-3",
+        level_three_path()
+    );
+    let body = format!("{OLD_MARKER}\n\n```\n{OLD_MARKER}\n```\n\n{noise}\n");
+    let plain = Workflow::parse(
+        format!(
+            "name = 'Tagged {noise}'\ndescription = '''\n{OLD_MARKER}\n'''\n[[stages]]\nname = 'Done {OLD_MARKER}'\ndescription = 'Done {noise}'\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let two = Workflow::parse(
+        format!(
+            "name = 'Tagged {noise}'\n[[stages]]\nid = 'done'\nname = 'Done {OLD_MARKER}'\ndescription = '''\n{OLD_MARKER}\n'''\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    for (fixture, start) in [("store-basic", 1), ("store-v12", 2)] {
+        let dir = copy_fixture(fixture);
+        let s = Store::open(dir.path()).unwrap();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        assert_eq!(s.config().unwrap().schema, start);
+        let mut before = s.preview_snapshot().unwrap().docs;
+
+        // A workflow with the text everywhere is of level 1: its write leaves the marker alone.
+        let slug = "noted-test-level-3";
+        let flow = DocPath::workflow(slug).unwrap();
+        ops::save_workflow(&s, slug, &plain, Expect::Absent, ACTOR).unwrap();
+        assert_paths(&s, &mut before, std::slice::from_ref(&flow));
+        assert_eq!(
+            required_schema(&flow, &s.read(&flow).unwrap().unwrap().0),
+            1
+        );
+        assert_eq!(text(&s, &marker), original);
+
+        // A todo from it, with the text in the title, the body and the copied stage names:
+        // the item and its log are written, and nothing else.
+        let index = Index::build(&s).unwrap();
+        let (id, change) = ops::create_item(
+            &s,
+            &index,
+            NewItem {
+                kind: Kind::Todo,
+                title: format!("Notes on review: {OLD_MARKER}"),
+                body: body.clone(),
+                workflow: Some(slug.into()),
+                ..Default::default()
+            },
+            ACTOR,
+        )
+        .unwrap();
+        let item = DocPath::item(&id);
+        assert_eq!(change.path, item);
+        assert_paths(&s, &mut before, &[item.clone(), DocPath::events(&id)]);
+        let bytes = s.read(&item).unwrap().unwrap().0;
+        let raw = String::from_utf8(bytes.clone()).unwrap();
+        assert!(
+            raw.contains(OLD_MARKER) && raw.contains("Done # noted-test-hook"),
+            "{raw}"
+        );
+        assert_eq!(required_schema(&item, &bytes), 1);
+        assert_ne!(id.to_string(), RESERVED);
+        assert_eq!(text(&s, &marker), original);
+
+        // A note, and an edit of the title and the body, the same way.
+        let index = Index::build(&s).unwrap();
+        let (note, _) = ops::create_item(
+            &s,
+            &index,
+            NewItem {
+                title: noise.clone(),
+                body: body.clone(),
+                ..Default::default()
+            },
+            ACTOR,
+        )
+        .unwrap();
+        assert_paths(
+            &s,
+            &mut before,
+            &[DocPath::item(&note), DocPath::events(&note)],
+        );
+        let (_, hash) = ops::load_item(&s, &note).unwrap();
+        ops::update_item(
+            &s,
+            &note,
+            ItemPatch {
+                title: Some(format!("{OLD_MARKER} again")),
+                body: Some(format!("{body}{body}")),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        assert_paths(&s, &mut before, &[DocPath::item(&note)]);
+        assert_eq!(text(&s, &marker), original);
+        assert_eq!(s.config().unwrap().schema, start);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+
+        // A workflow of level 2 with the text raises to 2, never to 3: basic is raised, v12 states 2.
+        let slug = "noted-test-level-3-two";
+        let flow = DocPath::workflow(slug).unwrap();
+        ops::save_workflow(&s, slug, &two, Expect::Absent, ACTOR).unwrap();
+        let written: Vec<DocPath> = if start == 1 {
+            vec![marker.clone(), flow.clone()]
+        } else {
+            vec![flow.clone()]
+        };
+        assert_paths(&s, &mut before, &written);
+        assert_eq!(
+            required_schema(&flow, &s.read(&flow).unwrap().unwrap().0),
+            2
+        );
+        assert_eq!(s.config().unwrap().schema, 2);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+        assert!(!s.dir().join(level_three_path().as_str()).exists());
+    }
+}
+
+#[test]
+fn an_op_raises_to_the_level_of_its_doc_in_the_same_batch_and_never_down() {
+    let level_two = Workflow::parse(format!("{SIMPLE}id='done'\n").as_bytes()).unwrap();
+    for fixture in ["store-basic", "store-v12"] {
+        let dir = copy_fixture(fixture);
+        let s = Store::open(dir.path()).unwrap();
+        let marker = DocPath::config();
+        let from = s.config().unwrap().schema;
+        let original = text(&s, &marker);
+        // No op makes the reserved item, so it is placed by hand; the op that edits it writes it.
+        let item = level_three_path();
+        let id: ItemId = RESERVED.parse().unwrap();
+        hand(&s, &item, level_three_item());
+        let (_, hash) = ops::load_item(&s, &id).unwrap();
+        let mut before = s.preview_snapshot().unwrap().docs;
+        let patch = ItemPatch {
+            title: Some("raised".into()),
+            ..Default::default()
+        };
+        let change = ops::update_item(&s, &id, patch, Expect::Hash(hash), ACTOR).unwrap();
+        assert_eq!(change.path, item);
+        assert_paths(&s, &mut before, &[marker.clone(), item.clone()]);
+        assert_eq!(text(&s, &marker), with_schema(&original, from, 3));
+        assert!(s.inconsistent_docs().unwrap().is_empty());
+
+        // At schema 3 a doc of level 2 leaves the marker alone: the schema never goes down.
+        let at_three = text(&s, &marker);
+        let two = DocPath::workflow("two").unwrap();
+        ops::save_workflow(&s, "two", &level_two, Expect::Absent, ACTOR).unwrap();
+        assert_paths(&s, &mut before, std::slice::from_ref(&two));
+        assert_eq!(text(&s, &marker), at_three);
+        assert_eq!(s.config().unwrap().schema, 3);
+    }
+}
+
+#[test]
+fn a_level_two_doc_still_raises_to_two_and_not_further() {
+    let (_dir, s) = basic();
+    let marker = DocPath::config();
+    let original = text(&s, &marker);
+    let level_two = Workflow::parse(format!("{SIMPLE}id='done'\n").as_bytes()).unwrap();
+    ops::save_workflow(&s, "two", &level_two, Expect::Absent, ACTOR).unwrap();
+    assert_eq!(text(&s, &marker), with_schema(&original, 1, 2));
+}
+
+#[test]
+fn every_install_refuses_a_level_three_doc_under_schema_two_and_accepts_it_under_three() {
+    for api in ["write", "batch", "pull"] {
+        let dir = copy_fixture("store-v12");
+        let s = Store::open(dir.path()).unwrap();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        let flow = level_three_path();
+        let raw = level_three_item();
+        let install = |bytes: &[u8]| match api {
+            "write" => s.write(&flow, bytes, Expect::Absent, ACTOR).map(drop),
+            "batch" => s
+                .apply_batch(
+                    None,
+                    &[
+                        write(&s, &DocPath::events(&ItemId::generate()), b"pending"),
+                        write(&s, &flow, bytes),
+                    ],
+                    ACTOR,
+                )
+                .map(drop),
+            _ => s
+                .install_pull(&flow, Some(Hash::of(bytes)), Expect::Absent, ACTOR)
+                .map(drop),
+        };
+        let stage = |bytes: &[u8]| {
+            if api == "pull" {
+                fs::create_dir_all(s.pull_stage().parent().unwrap()).unwrap();
+                fs::write(s.pull_stage(), bytes).unwrap();
+            }
+        };
+        stage(raw.as_bytes());
+        let snapshot = files(s.dir());
+        let error = install(raw.as_bytes()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                StoreError::NeedsSchema { ref path, needs: 3, states: 2 } if *path == flow
+            ),
+            "{api}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml states 2"
+        );
+        assert_eq!(files(s.dir()), snapshot, "{api}");
+
+        s.write(
+            &marker,
+            with_schema(&original, 2, 3).as_bytes(),
+            Expect::Any,
+            ACTOR,
+        )
+        .unwrap();
+        stage(raw.as_bytes());
+        install(raw.as_bytes()).unwrap();
+        assert_eq!(text(&s, &flow), raw, "{api}");
+        assert!(s.inconsistent_docs().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn the_old_marker_line_in_an_existing_item_is_text_that_schema_two_accepts() {
+    let dir = copy_fixture("store-v12");
+    let s = Store::open(dir.path()).unwrap();
+    let marker = DocPath::config();
+    let original = text(&s, &marker);
+    let id: ItemId = "01M8RQKSEG0000000000000002".parse().unwrap();
+    let item = DocPath::item(&id);
+    let mut raw = text(&s, &item);
+    raw.push_str(&format!("\n{OLD_MARKER}\n"));
+    let mut before = s.preview_snapshot().unwrap().docs;
+    s.write(&item, raw.as_bytes(), Expect::Any, ACTOR).unwrap();
+    assert_paths(&s, &mut before, std::slice::from_ref(&item));
+    assert_eq!(text(&s, &item), raw);
+    assert_eq!(text(&s, &marker), original);
+    assert!(s.inconsistent_levels().unwrap().is_empty());
+}
+
+#[test]
+fn the_message_of_a_level_two_doc_is_the_one_it_was() {
+    let (_dir, s) = basic();
+    let flow = DocPath::workflow("two").unwrap();
+    let error = s
+        .write(
+            &flow,
+            format!("{SIMPLE}needs=[]\n").as_bytes(),
+            Expect::Absent,
+            ACTOR,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::NeedsSchema {
+            needs: 2,
+            states: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "workflows/two.toml needs schema 2 and noted.toml states 1"
+    );
+}
+
+#[test]
+fn raise_schema_raises_to_the_highest_level_of_the_store_and_only_the_marker() {
+    // (fixture, level-2 doc by hand, level-3 doc by hand, schema after the raise)
+    for (fixture, two, three, wanted) in [
+        ("store-basic", true, false, 2),
+        ("store-basic", false, true, 3),
+        ("store-basic", true, true, 3),
+        ("store-v12", false, true, 3),
+    ] {
+        let dir = copy_fixture(fixture);
+        let s = Store::open(dir.path()).unwrap();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        let from = s.config().unwrap().schema;
+        let two_path = DocPath::workflow("two").unwrap();
+        let three_path = level_three_path();
+        let two_bytes = format!("{SIMPLE}needs=[]\n");
+        let three_bytes = level_three_item();
+        let mut found = Vec::new();
+        if two && from < 2 {
+            hand(&s, &two_path, &two_bytes);
+            found.push((two_path.clone(), Hash::of(two_bytes.as_bytes()), 2));
+        }
+        if three {
+            hand(&s, &three_path, &three_bytes);
+            found.push((three_path.clone(), Hash::of(three_bytes.as_bytes()), 3));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(s.inconsistent_levels().unwrap(), found);
+        assert_eq!(
+            s.inconsistent_docs().unwrap(),
+            found
+                .iter()
+                .map(|(p, h, _)| (p.clone(), *h))
+                .collect::<Vec<_>>()
+        );
+        let mut before = s.preview_snapshot().unwrap().docs;
+        let change = ops::raise_schema(&s, ACTOR).unwrap().unwrap();
+        assert_eq!(change.path, marker);
+        assert_paths(&s, &mut before, std::slice::from_ref(&marker));
+        assert_eq!(text(&s, &marker), with_schema(&original, from, wanted));
+        assert!(s.inconsistent_docs().unwrap().is_empty());
+        let snapshot = files(s.dir());
+        assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
+        assert_eq!(files(s.dir()), snapshot);
+    }
+}
+
+#[test]
+fn raise_schema_never_goes_down_and_leaves_a_consistent_schema_three_store_alone() {
+    let dir = copy_fixture("store-v12");
+    let s = Store::open(dir.path()).unwrap();
+    let marker = DocPath::config();
+    let original = text(&s, &marker);
+    hand(&s, &marker, with_schema(&original, 2, 3));
+    hand(&s, &level_three_path(), level_three_item());
+    let snapshot = files(s.dir());
+    assert!(s.inconsistent_docs().unwrap().is_empty());
+    assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
+    assert_eq!(files(s.dir()), snapshot);
 }

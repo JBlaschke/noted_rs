@@ -101,8 +101,16 @@ pub struct ChangePage {
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("{path} needs schema 2 and noted.toml states 1")]
-    NeedsSchema { path: DocPath },
+    /// The doc needs a higher schema than `noted.toml` states.
+    #[error("{path} needs schema {needs} and noted.toml states {states}")]
+    NeedsSchema {
+        /// The doc.
+        path: DocPath,
+        /// The lowest schema that can hold it.
+        needs: u32,
+        /// The schema that `noted.toml` states.
+        states: u32,
+    },
     #[error("cannot lower schema from {from} to {to}")]
     SchemaDown { from: u32, to: u32 },
     /// The doc is not what the caller expected to replace.
@@ -139,7 +147,11 @@ pub enum StoreError {
     #[error("{} is not a noted store (no noted.toml)", .0.display())]
     NotAStore(PathBuf),
     /// The store has a schema this binary does not support.
-    #[error("the store has schema {found}; this version of noted supports schemas 1 and 2")]
+    #[error(
+        "the store has schema {found}; this version of noted supports schemas {} to {}",
+        crate::config::MIN_SCHEMA,
+        crate::config::SCHEMA
+    )]
     Schema {
         /// The schema found in `noted.toml`.
         found: u32,
@@ -835,11 +847,33 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
     Ok(None)
 }
 
-/// Lowest schema that can hold the document.
+// v1.3 adapter: WP-172b replaces this stand-in for the classifier's first level-3 key and
+// removes the constant, the function and the line of `required_schema` that calls it.
+// Debug builds only, so that tests of every crate reach it and no release build does.
+//
+// It is keyed on a path and never on content, so that no text typed into a field of any front
+// end and no doc that an honest device syncs is of level 3 before WP-172b. The path is the item
+// `0000000000TESTSCHEMA300000`: `ItemId::generate` makes an id from the clock and 80 random
+// bits, so it would need a clock before 1970 and then one draw in 2^80, and no op or front end
+// takes an item id from a person to create one. Only a doc that somebody places at that path by
+// hand (or puts to a server) in a debug build is of level 3.
+#[cfg(debug_assertions)]
+const TEST_LEVEL_3: &str = "items/0000000000TESTSCHEMA300000.md";
+
+#[cfg(debug_assertions)]
+fn test_level_3(path: &DocPath) -> bool {
+    path.as_str() == TEST_LEVEL_3
+}
+
+/// The lowest schema that can hold the document: its level, from 1 to [`crate::config::SCHEMA`].
 pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
-    use crate::config::{MIN_SCHEMA, SCHEMA};
+    use crate::config::MIN_SCHEMA;
     if bytes.len() as u64 > MAX_DOC_BYTES {
         return MIN_SCHEMA;
+    }
+    #[cfg(debug_assertions)]
+    if test_level_3(path) {
+        return 3;
     }
     let table = || {
         crate::workflow::utf8_text(bytes)
@@ -875,7 +909,7 @@ pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
         }
         DocKind::Events | DocKind::BlobMeta => false,
     };
-    if needs_two { SCHEMA } else { MIN_SCHEMA }
+    if needs_two { 2 } else { MIN_SCHEMA }
 }
 impl Store {
     // Called after all preconditions hold, before staging any mutations, under the writer lock.
@@ -884,7 +918,7 @@ impl Store {
         writes: impl IntoIterator<Item = (&'a CheckedDoc<'a>, &'a [u8])>,
     ) -> Result<(), StoreError> {
         let mut proposed = None;
-        let mut needs_two = None;
+        let mut above_first = Vec::new();
         for (doc, bytes) in writes {
             if doc.path.kind() == DocKind::Config {
                 let to = parse_config(bytes)?.schema;
@@ -895,17 +929,23 @@ impl Store {
                 }
                 proposed = Some(to);
             }
-            if required_schema(doc.path, bytes) > crate::config::MIN_SCHEMA {
-                needs_two.get_or_insert(doc.path);
+            let needs = required_schema(doc.path, bytes);
+            if needs > crate::config::MIN_SCHEMA {
+                above_first.push((doc.path, needs));
             }
         }
-        if let Some(path) = needs_two {
-            let schema = match proposed {
+        if !above_first.is_empty() {
+            let states = match proposed {
                 Some(to) => to,
                 None => self.config()?.schema,
             };
-            if schema == crate::config::MIN_SCHEMA {
-                return Err(StoreError::NeedsSchema { path: path.clone() });
+            if let Some((path, needs)) = above_first.into_iter().find(|(_, needs)| *needs > states)
+            {
+                return Err(StoreError::NeedsSchema {
+                    path: path.clone(),
+                    needs,
+                    states,
+                });
             }
         }
         Ok(())
@@ -913,6 +953,15 @@ impl Store {
 
     /// Documents requiring a higher schema than the store declares.
     pub fn inconsistent_docs(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
+        Ok(self
+            .inconsistent_levels()?
+            .into_iter()
+            .map(|(path, hash, _)| (path, hash))
+            .collect())
+    }
+
+    /// The same documents with the schema level each of them needs (`required_schema`).
+    pub fn inconsistent_levels(&self) -> Result<Vec<(DocPath, Hash, u32)>, StoreError> {
         self.observe(|| {
             let marker = DocPath::config();
             let (bytes, hash) = self
@@ -921,23 +970,30 @@ impl Store {
             let schema = parse_config(&bytes)?.schema;
             let mut docs = BTreeMap::new();
             if schema < crate::config::SCHEMA {
-                if required_schema(&marker, &bytes) > schema {
-                    docs.insert(marker, hash);
+                let needs = required_schema(&marker, &bytes);
+                if needs > schema {
+                    docs.insert(marker, (hash, needs));
                 }
                 reconcile::visit_files(self.dir(), reconcile::Scope::AllDocs, |path, file| {
                     if matches!(path.kind(), DocKind::Workflow | DocKind::Item) {
                         match fsio::read_bytes(file) {
-                            Ok(bytes) if required_schema(&path, &bytes) > schema => {
-                                docs.insert(path, Hash::of(&bytes));
+                            Ok(bytes) => {
+                                let needs = required_schema(&path, &bytes);
+                                if needs > schema {
+                                    docs.insert(path, (Hash::of(&bytes), needs));
+                                }
                             }
-                            Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                            Err(StoreError::TooLarge { .. }) => (),
                             Err(error) => return Err(error),
                         }
                     }
                     Ok(())
                 })?;
             }
-            Ok(docs.into_iter().collect())
+            Ok(docs
+                .into_iter()
+                .map(|(path, (hash, needs))| (path, hash, needs))
+                .collect())
         })
     }
 }

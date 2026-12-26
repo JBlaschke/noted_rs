@@ -29,8 +29,13 @@ pub fn clone_store(remote: &dyn Remote, dir: &Path, device: &str) -> Result<Stor
     let (marker, h) =
         fetch(remote, &path, info.store_id)?.ok_or_else(|| protocol("missing store marker"))?;
     let config = StoreConfig::parse(&marker).map_err(|e| protocol(e.to_string()))?;
-    if required_schema(&path, &marker) > config.schema {
-        return Err(SyncError::Inconsistent { path, server: true });
+    let needs = required_schema(&path, &marker);
+    if needs > config.schema {
+        return Err(SyncError::Inconsistent {
+            path,
+            needs,
+            server: true,
+        });
     }
 
     // Publish the entire clone with one rename. A concurrent arrival in a previously empty

@@ -524,7 +524,7 @@ fn every_http_remote_request_carries_one_decimal_schema_header() {
                 head.lines()
                     .filter(|l| l.starts_with("noted-schema:"))
                     .collect::<Vec<_>>(),
-                ["noted-schema: 2"]
+                ["noted-schema: 3"]
             );
             socket
                 .write_all(
@@ -763,7 +763,7 @@ fn raised_http_server_admits_every_client_verb_and_refuses_legacy_events() {
     let remote = &site.remote;
     let marker = DocPath::config();
     let info = remote.info().unwrap();
-    assert_eq!((info.schema, info.max_schema), (2, 2));
+    assert_eq!((info.schema, info.max_schema), (2, 3));
     remote.changes(0, 1).unwrap();
     let created = remote.get_doc(&item).unwrap().unwrap();
     remote
@@ -985,7 +985,7 @@ fn refused_marker_with_pending_blob_retires_only_the_refused_attempt() {
 
 fn assert_inconsistent(error: SyncError, path: &DocPath, on_server: bool) {
     assert!(
-        matches!(&error, SyncError::Inconsistent { path: p, server } if p == path && *server == on_server),
+        matches!(&error, SyncError::Inconsistent { path: p, needs: 2, server } if p == path && *server == on_server),
         "{error:?}"
     );
     assert!(error.to_string().contains("noted doctor --fix"));
@@ -1740,7 +1740,7 @@ fn base_equal_server_marker_allows_fetched_item_while_lower_local_marker_is_kept
         )
         .unwrap_err();
         assert!(
-            matches!(error, SyncError::Store(noted_core::StoreError::NeedsSchema { path }) if path == item)
+            matches!(error, SyncError::Store(noted_core::StoreError::NeedsSchema { path, needs: 2, states: 1 }) if path == item)
         );
         assert!(
             matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(a), Call::Changes(_), Call::Get(p), Call::Get(b)] if a == &marker && b == &marker && p == &item)
