@@ -106,3 +106,26 @@ pub const GRAPH_MAX_NODES: usize = 200;
 pub const MAX_ITEM_ROWS: usize = 2000;
 /// Maximum plans for one operation.
 pub const MAX_PLAN_ATTEMPTS: usize = 5;
+
+/// Most bytes of a stored repository address (`git`); an HTTPS address with a deep path is under 200.
+pub const MAX_GIT_ADDRESS_BYTES: usize = 512;
+/// Most bytes of a stored branch or tag name (`git_ref`).
+pub const MAX_GIT_REF_BYTES: usize = 200;
+/// Time a `git clone` gets in batch mode.
+pub const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Time a `git fetch` gets in batch mode.
+pub const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Time every `git` command that does not use the network gets.
+pub const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time between the `TERM` and the `KILL` that stop a `git` child.
+pub const GIT_STOP_GRACE: Duration = Duration::from_secs(3);
+/// Tick of the supervisor that watches a `git` child.
+pub const GIT_POLL: Duration = Duration::from_millis(100);
+/// Bytes of one `git` command's output that are kept; the rest is read and dropped: 256 KiB.
+pub const GIT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+/// Lines of git's own text shown in an error.
+pub const GIT_MESSAGE_LINES: usize = 12;
+/// Size at which a running clone is stopped: 2 GiB.
+pub const CLONE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Free space needed to start a clone: 512 MiB.
+pub const CLONE_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
