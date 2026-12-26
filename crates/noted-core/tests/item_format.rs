@@ -5,6 +5,7 @@ use noted_core::{
     Workflow,
     config::StoreConfig,
     events,
+    item::ResourceKind,
     limits::MAX_DOC_BYTES,
     ops::{self, ItemPatch, OpError},
 };
@@ -493,4 +494,395 @@ fn a_link_is_written_with_url_only_and_a_file_with_file_only() {
     assert_eq!(item.resources[0].file, None);
     assert_eq!(item.resources[1].url, "");
     assert_eq!(item.to_bytes(), text.as_bytes());
+}
+
+// --- repository resources (M12, D48 to D50; §4.2 "Repository resources") ---
+
+fn repository(text: &str) -> Item {
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(item.resources.len(), 1, "{text}");
+    item
+}
+
+fn design_block(marker: &str) -> String {
+    include_str!("../../../docs/DESIGN.md")
+        .split_once(marker)
+        .unwrap()
+        .1
+        .split_once("~~~")
+        .unwrap()
+        .0
+        .to_owned()
+}
+
+#[test]
+fn the_fourth_design_example_is_canonical_and_a_repository() {
+    let marker = "The table has `git` where a link has `url`:\n\n~~~markdown\n";
+    // The line that finds the block is unique, so that the test cannot read another block.
+    assert_eq!(
+        include_str!("../../../docs/DESIGN.md")
+            .matches("The table has `git` where a link has `url`:")
+            .count(),
+        1
+    );
+    let example = design_block(marker);
+    assert!(!example.contains('…'), "the block has nothing to replace");
+    let item = Item::parse(example.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.to_bytes(), example.as_bytes());
+    let resource = &item.resources[0];
+    assert_eq!(
+        resource.git.as_deref(),
+        Some("git@example.org:team/noted_rs.git")
+    );
+    assert_eq!(resource.git_ref.as_deref(), Some("main"));
+    assert_eq!(
+        resource.git_pin.as_deref(),
+        Some("4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4")
+    );
+    assert_eq!(resource.url, "");
+    assert_eq!(resource.file, None);
+    assert_eq!(resource.kind(), ResourceKind::Repository);
+    let parts = resource.repository().unwrap();
+    assert_eq!(parts.address, "git@example.org:team/noted_rs.git");
+    assert_eq!(parts.git_ref, Some("main"));
+    assert_eq!(parts.pin, Some("4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4"));
+    assert!(item.needs_schema_3());
+    assert!(!item.needs_schema_2());
+}
+
+#[test]
+fn kind_is_file_then_repository_then_link_and_repository_is_some_only_with_git() {
+    let link =
+        Item::parse(with_resource("id = \"r1aaaa\"\nurl = \"https://example.org/a\"\n").as_bytes())
+            .unwrap();
+    assert_eq!(link.resources[0].kind(), ResourceKind::Link);
+    assert!(link.resources[0].repository().is_none());
+    let file = Item::parse(
+        with_resource(&format!("id = \"r1aaaa\"\nfile = \"sha256:{FILE_HASH}\"\n")).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(file.resources[0].kind(), ResourceKind::File);
+    assert!(file.resources[0].repository().is_none());
+    let repo = repository(&with_resource("id = \"r1aaaa\"\ngit = \"x\"\n"));
+    assert_eq!(repo.resources[0].kind(), ResourceKind::Repository);
+    assert_eq!(repo.resources[0].repository().unwrap().git_ref, None);
+    assert_eq!(repo.resources[0].repository().unwrap().pin, None);
+
+    // More than one kind (an invalid resource): `file` decides, then `git`.
+    let both = repository(&with_resource(&format!(
+        "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\nfile = \"sha256:{FILE_HASH}\"\ngit = \"x\"\n"
+    )));
+    assert_eq!(both.resources[0].kind(), ResourceKind::File);
+    let git_and_url = repository(&with_resource(
+        "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit = \"x\"\n",
+    ));
+    assert_eq!(git_and_url.resources[0].kind(), ResourceKind::Repository);
+}
+
+#[test]
+fn needs_schema_3_is_false_for_a_link_a_file_and_text_that_says_git() {
+    let mut cases = vec![
+        with_resource("id = \"r1aaaa\"\nurl = \"https://example.org/a\"\n"),
+        with_resource(&format!("id = \"r1aaaa\"\nfile = \"sha256:{FILE_HASH}\"\n")),
+        with_resource(
+            "id = \"r1aaaa\"\nurl = \"https://github.com/example/noted_rs\"\n\
+             title = \"git = 'x'\"\nnote = \"git_ref = 'main'\"\n",
+        ),
+        with_resource("id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit_ref = \"x\"\n"),
+        with_resource("id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit_pin = \"x\"\n"),
+        with_resource(
+            "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit_ref = 7\ngit_pin = [1]\n",
+        ),
+    ];
+    let mut titled = with_resource("id = \"r1aaaa\"\nurl = \"https://example.org/a\"\n");
+    titled = titled.replace("title = \"T\"", "title = \"git, github and digital\"");
+    titled = titled.replace(
+        "\nbody\n",
+        "\ngit = \"git@example.org:a/b.git\"\nhttps://github.com/a/b\n",
+    );
+    cases.push(titled);
+    for text in cases {
+        let item = Item::parse(text.as_bytes()).unwrap();
+        assert!(!item.needs_schema_3(), "{text}");
+        assert_eq!(item.validate(), [], "{text}");
+    }
+}
+
+#[test]
+fn two_of_url_file_and_git_are_one_problem_naming_git_and_nothing_else_is() {
+    let message = "a resource is a link, a file or a repository";
+    for table in [
+        "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit = \"x\"\n".to_owned(),
+        format!("id = \"r1aaaa\"\nfile = \"sha256:{FILE_HASH}\"\ngit = \"x\"\n"),
+        format!(
+            "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\nfile = \"sha256:{FILE_HASH}\"\ngit = \"x\"\n"
+        ),
+    ] {
+        let text = with_resource(&table);
+        let item = Item::parse(text.as_bytes()).unwrap();
+        assert_eq!(problem_keys(&item), ["resources[0].git"], "{table}");
+        assert_eq!(item.validate()[0].message, message);
+        // The writer keeps every key, so that nothing is dropped silently.
+        assert_eq!(item.to_bytes(), text.as_bytes());
+    }
+
+    // `archive` and `archived_at` on a repository: the only other problem.
+    let text = with_resource(&format!(
+        "id = \"r1aaaa\"\ngit = \"x\"\narchive = \"sha256:{FILE_HASH}\"\n\
+         archived_at = \"2026-12-14T09:35:00Z\"\n"
+    ));
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        problem_keys(&item),
+        ["resources[0].archive", "resources[0].archived_at"]
+    );
+    assert_eq!(item.to_bytes(), text.as_bytes());
+
+    // Nothing of a repository is checked: not its address, branch or pin, and not their length.
+    for table in [
+        "id = \"r1aaaa\"\ngit = \"\"\n",
+        "id = \"r1aaaa\"\ngit = \"--upload-pack=touch /tmp/x\"\n",
+        "id = \"r1aaaa\"\ngit = \"file:///etc\"\ngit_ref = \"-x\"\ngit_pin = \"NOT HEX\"\n",
+        "id = \"r1aaaa\"\ngit = \"ext::sh -c id\"\ngit_ref = \"\"\ngit_pin = \"\"\n",
+    ] {
+        let text = with_resource(table);
+        let item = repository(&text);
+        assert_eq!(item.validate(), [], "{table}");
+        assert!(item.needs_schema_3(), "{table}");
+        assert_eq!(item.to_bytes(), text.as_bytes(), "{table}");
+    }
+}
+
+#[test]
+fn a_link_with_git_ref_and_no_git_parses_validates_and_keeps_both_keys() {
+    // `git_pin` before `git_ref` is where the writer puts unknown keys (key order).
+    let text = with_resource(
+        "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ntitle = \"t\"\n\
+         git_pin = \"abc\"\ngit_ref = \"x\"\n",
+    );
+    let item = repository(&text);
+    assert_eq!(item.validate(), []);
+    assert!(!item.needs_schema_3());
+    assert!(!item.needs_schema_2());
+    let resource = &item.resources[0];
+    assert_eq!(resource.kind(), ResourceKind::Link);
+    assert_eq!(
+        (
+            resource.git.as_ref(),
+            resource.git_ref.as_ref(),
+            resource.git_pin.as_ref()
+        ),
+        (None, None, None)
+    );
+    assert!(resource.extra.contains_key("git_ref") && resource.extra.contains_key("git_pin"));
+    assert_eq!(item.to_bytes(), text.as_bytes());
+
+    // In another order, or of another type, both keys are still kept.
+    let shuffled = with_resource(
+        "git_ref = 7\nid = \"r1aaaa\"\ngit_pin = [1, 2]\nurl = \"https://example.org/a\"\n",
+    );
+    let item = repository(&shuffled);
+    assert_eq!(item.validate(), []);
+    assert!(!item.needs_schema_3());
+    let written = String::from_utf8(item.to_bytes()).unwrap();
+    assert!(written.contains("git_ref = 7\n"), "{written}");
+    assert!(written.contains("git_pin = [1, 2]\n"), "{written}");
+    assert_eq!(Item::parse(written.as_bytes()).unwrap(), item);
+
+    // The same on a file resource.
+    let file = with_resource(&format!(
+        "id = \"r1aaaa\"\nfile = \"sha256:{FILE_HASH}\"\ngit_ref = \"x\"\n"
+    ));
+    let item = repository(&file);
+    assert_eq!(item.validate(), []);
+    assert!(!item.needs_schema_3());
+    assert_eq!(item.to_bytes(), file.as_bytes());
+}
+
+#[test]
+fn a_git_key_that_is_not_a_string_is_unreadable_when_the_resource_has_git() {
+    for (table, key) in [
+        ("id = \"r1aaaa\"\ngit = 7\n", "resources[0].git"),
+        ("id = \"r1aaaa\"\ngit = [\"x\"]\n", "resources[0].git"),
+        (
+            "id = \"r1aaaa\"\nurl = \"https://example.org/a\"\ngit = true\n",
+            "resources[0].git",
+        ),
+        (
+            "id = \"r1aaaa\"\ngit = \"x\"\ngit_ref = 7\n",
+            "resources[0].git_ref",
+        ),
+        (
+            "id = \"r1aaaa\"\ngit = \"x\"\ngit_pin = { a = 1 }\n",
+            "resources[0].git_pin",
+        ),
+    ] {
+        let text = with_resource(table);
+        assert!(
+            matches!(
+                Item::parse(text.as_bytes()),
+                Err(FormatError::Field { key: ref k, .. }) if k == key
+            ),
+            "{table}"
+        );
+    }
+    // None of the three keys: still a format error, as for a link without `url`.
+    let text = with_resource("id = \"r1aaaa\"\ntitle = \"x\"\ngit_ref = \"x\"\n");
+    assert!(matches!(
+        Item::parse(text.as_bytes()),
+        Err(FormatError::Field { key, .. }) if key == "resources[0].url"
+    ));
+}
+
+#[test]
+fn the_keys_of_a_repository_are_written_after_file_and_before_title() {
+    let canonical = with_resource(
+        "id = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\n\
+         git_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n\
+         note = \"n\"\nzeta = [1, 2]\n",
+    );
+    let shuffled = with_resource(
+        "zeta = [1, 2]\nnote = \"n\"\ntitle = \"noted source\"\n\
+         git_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ngit_ref = \"main\"\n\
+         git = \"git@example.org:team/noted_rs.git\"\nid = \"r4m7qa\"\n",
+    );
+    let item = repository(&shuffled);
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.to_bytes(), canonical.as_bytes());
+    assert_eq!(repository(&canonical).to_bytes(), canonical.as_bytes());
+
+    // Every key at once (an invalid resource, so that all of them are written): `url` first.
+    let all = with_resource(&format!(
+        "id = \"r2k9vd\"\nurl = \"https://example.org/a\"\nfile = \"sha256:{FILE_HASH}\"\n\
+         git = \"x\"\ngit_ref = \"y\"\ngit_pin = \"z\"\ntitle = \"t\"\nnote = \"n\"\n\
+         archive = \"sha256:{FILE_HASH}\"\narchived_at = \"2026-12-14T09:35:00Z\"\nzeta = 1\n"
+    ));
+    assert_eq!(repository(&all).to_bytes(), all.as_bytes());
+
+    // `url` is not written for a repository, whatever the model holds in it... when it is empty.
+    let mut item = repository(&canonical);
+    item.resources[0].url = String::new();
+    assert!(!String::from_utf8(item.to_bytes()).unwrap().contains("url"));
+}
+
+#[test]
+fn an_unknown_key_beside_git_survives_read_and_write() {
+    let text = with_resource(
+        "id = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ntitle = \"noted source\"\n\
+         git_path = \"docs\"\ngit_web = \"https://example.org/x\"\n",
+    );
+    let item = repository(&text);
+    assert_eq!(item.validate(), []);
+    assert_eq!(
+        item.resources[0]
+            .extra
+            .get("git_web")
+            .and_then(|v| v.as_str()),
+        Some("https://example.org/x")
+    );
+    assert!(item.resources[0].extra.contains_key("git_path"));
+    assert_eq!(item.to_bytes(), text.as_bytes());
+    // The model knows three keys only: no field for a web address.
+    assert_eq!(item.resources[0].git_ref, None);
+}
+
+#[test]
+fn a_quoted_key_and_an_inline_table_are_the_same_repository_in_canonical_bytes() {
+    let canonical = repository(&with_resource(
+        "id = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\n",
+    ))
+    .to_bytes();
+    let quoted = with_resource(
+        "id = \"r4m7qa\"\n\"git\" = \"git@example.org:team/noted_rs.git\"\n'git_ref' = \"main\"\n",
+    );
+    let item = repository(&quoted);
+    assert!(item.needs_schema_3());
+    assert_eq!(item.to_bytes(), canonical);
+
+    let inline = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"T\"\nposition = \"U\"\n\
+         created = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\
+         resources = [{ id = \"r4m7qa\", git = \"git@example.org:team/noted_rs.git\", git_ref = \"main\" }]\n\
+         +++\n\nbody\n";
+    let item = Item::parse(inline.as_bytes()).unwrap();
+    assert!(item.needs_schema_3());
+    assert_eq!(item.to_bytes(), canonical);
+
+    let escaped = with_resource(
+        "id = \"r4m7qa\"\n\"g\\u0069t\" = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\n",
+    );
+    let item = repository(&escaped);
+    assert!(item.needs_schema_3());
+    assert_eq!(item.to_bytes(), canonical);
+}
+
+#[test]
+fn a_stored_address_that_fails_its_check_is_written_back_byte_for_byte() {
+    for address in [
+        "--upload-pack=touch /tmp/pwned",
+        "-oProxyCommand=id",
+        "file:///etc",
+        "ext::sh -c id",
+        "git://example.org/a.git",
+        "https://user:secret@example.org/a.git",
+        "a b\\tc\\u0007",
+        "",
+    ] {
+        let text = with_resource(&format!(
+            "id = \"r4m7qa\"\ngit = \"{address}\"\ngit_ref = \"--x\"\ngit_pin = \"zz\"\n"
+        ));
+        let item = repository(&text);
+        assert_eq!(item.validate(), [], "{address}");
+        assert!(item.needs_schema_3(), "{address}");
+        assert_eq!(item.to_bytes(), text.as_bytes(), "{address}");
+        let stored = item.resources[0].git.clone().unwrap();
+        assert_eq!(item.resources[0].repository().unwrap().address, stored);
+        // Reading again from what was written changes nothing.
+        assert_eq!(Item::parse(&item.to_bytes()).unwrap(), item);
+    }
+}
+
+#[test]
+fn hostile_repository_values_are_read_and_written_without_a_panic() {
+    // A very long value is as long as it was; the document bound is the store's, not the reader's.
+    let long = "g".repeat(200_000);
+    let text = with_resource(&format!(
+        "id = \"r4m7qa\"\ngit = \"{long}\"\ngit_ref = \"{long}\"\n"
+    ));
+    let item = repository(&text);
+    assert_eq!(item.resources[0].git.as_deref(), Some(long.as_str()));
+    assert_eq!(item.to_bytes(), text.as_bytes());
+
+    // Control characters, an embedded NUL and non-ASCII text are text.
+    let odd = Item::parse(
+        with_resource("id = \"r4m7qa\"\ngit = \"a\\u0000b\\u202e\\u00e9\\n\\r\\t\"\n").as_bytes(),
+    )
+    .unwrap();
+    let again = Item::parse(&odd.to_bytes()).unwrap();
+    assert_eq!(again, odd);
+    assert_eq!(
+        again.resources[0].git.as_deref(),
+        Some("a\0b\u{202e}é\n\r\t")
+    );
+
+    // A file with CRLF line ends reads the same resource, and the writer writes LF.
+    let crlf = with_resource(
+        "id = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\n",
+    )
+    .replace('\n', "\r\n");
+    let item = Item::parse(crlf.as_bytes()).unwrap();
+    assert_eq!(
+        item.resources[0].git.as_deref(),
+        Some("git@example.org:team/noted_rs.git")
+    );
+    assert_eq!(item.resources[0].git_ref.as_deref(), Some("main"));
+    assert!(item.needs_schema_3());
+    // The body keeps its line ends as it always did; the resource is the same one.
+    let lf = repository(&with_resource(
+        "id = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\n",
+    ));
+    assert_eq!(item.resources, lf.resources);
+
+    // A repository without an id is as unreadable as any resource without one.
+    assert!(Item::parse(with_resource("git = \"x\"\n").as_bytes()).is_err());
 }
