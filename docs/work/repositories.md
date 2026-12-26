@@ -420,7 +420,7 @@ The schema machinery is written for two levels. Read:
   1 and 2`: 3 is valid now, so they write 4, and the sentence is the one built from the
   constants, `supports schemas 1 to 3`; the invariant, a schema above the maximum is refused whole with a plain
   sentence, is the same); `noted-sync/tests/transport.rs:238` (a fake server that answers `schema: 3` must
-  be `Unsupported`: it answers 4); `noted-core/src/ops.rs:1644` already compares with the constant;
+  be `Unsupported`: it answers 4); `noted-core/src/ops.rs:1644` already compares with the constant (its assertion is now the literal 2, WP-171);
   `noted-sync/src/engine.rs:1435` `info_accepts_only_supported_actual_store_schemas` (`[1, 2]`
   accepted, `[0, 3]` refused with `supported: 2`: it becomes `[1, 2, 3]`, `[0, 4]` and `3`);
   `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`

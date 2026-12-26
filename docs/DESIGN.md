@@ -430,7 +430,8 @@ package line in `Cargo.lock`; **no external crate is added** (`rustix` and `this
 the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
 `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
 three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
-the schema levels of `store::required_schema`; (4) the routes `POST /items/{id}/repositories` and
+the schema levels of `store::required_schema` and `Store::inconsistent_levels` (`inconsistent_docs`
+with the level of each doc); (4) the routes `POST /items/{id}/repositories` and
 `POST /items/{id}/repositories/{rid}`, the module `pages/repositories.rs`, the hooks `data-repo`,
 `data-clone`, `data-copy` and `data-pin` (§10.3 "Hooks of M12") and the lines of `css/item.css`
 and `js/ui.js` that the browser package owns; (5) the TUI's `OpRequest::{AddRepository,
@@ -1466,7 +1467,11 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   `noted.toml` (§7.2 step 3 "Retry") is attributed by evidence, not by the refusal. When the
   server's own `noted.toml` does not allow the fetched bytes, the server's store is
   inconsistent: sync stops with `SyncError::Inconsistent { path, server: true }`, whose
-  message names the doc and says to run `noted doctor --fix` on the server's store. When it
+  message names the doc and says to run `noted doctor --fix` on the server's store; for a doc
+  that needs schema 3 or more it is "PATH needs schema 3; the server store needs a version of
+  noted that has repositories before `noted doctor --fix` can raise it" (and "the local store" on
+  the local side), because the build that runs the server is not known and may not know level 3
+  (M12, WP-171). When it
   allows them, the refusal came from the local side (a local `noted.toml` lowered or changed
   during the sync): the client checks its own store again and stops with
   `Inconsistent { path, server: false }` or `NeedsSchema`, adopting nothing. A clone
@@ -10003,13 +10008,14 @@ a later package may extend it, never weaken it.
   * `noted-sync/tests/sync.rs:766` and `noted-server/tests/sync_api.rs:76,161`: `(info.schema,
     info.max_schema)` of `(2, 2)` and `(1, 2)` become `(2, 3)` and `(1, 3)`. Invariant: `Info` states the
     store's schema and the highest this build supports.
-  * Every test that destructures `NeedsSchema { path }` or `Inconsistent { path, server }` gains `..`
+  * Every test that destructures `NeedsSchema { path }` or `Inconsistent { path, server }` gains the
+    new fields, written out as the values that hold (`needs: 2` and, for `NeedsSchema`, `states: 1`; WP-171)
     (`noted-core/src/ops.rs:1687`, `noted-core/tests/schema.rs:255,624`, `noted-sync/tests/sync.rs:988,1743`,
     `files.rs:455,525`, `schema.rs:231`, `engine/checkpoint.rs:830,834,922,926,1082,1115`): the refused path is
     still the one asserted; the message of a level-2 doc is the same bytes, so `v12_commands.rs:315`,
     `noted-server/tests/files.rs:215` and `sync_api.rs:191` do not change.
   * Unchanged, on purpose: the fixtures and every test that writes `schema = 2` (2 is valid); the
-    v1.1 compatibility cases (`NOTED_V11`); `noted-core/src/ops.rs:1644`, which compares with the constant;
+    v1.1 compatibility cases (`NOTED_V11`); `noted-core/src/ops.rs:1644`, which compares with the constant (its assertion is now the literal 2);
     every snapshot outside `item__*` resource panels; the three blocks of `item_format.rs`
     and the two of `config.rs`.
 

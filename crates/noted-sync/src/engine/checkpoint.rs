@@ -827,11 +827,11 @@ mod tests {
             );
             if let Some(p) = &race.elsewhere {
                 assert!(
-                    matches!(error, SyncError::Inconsistent {path, server: false, ..} if path == *p)
+                    matches!(error, SyncError::Inconsistent {path, needs: 2, server: false} if path == *p)
                 );
             } else {
                 assert!(
-                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path, ..}) if path == race.path)
+                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path, needs: 2, states: 1}) if path == race.path)
                 );
             }
             assert_eq!(agreed_and_working(&race.client), (state, bases, working));
@@ -919,11 +919,11 @@ mod tests {
             let error = sync(&s, &race.peer, &options()).unwrap_err();
             if let Some(elsewhere) = &race.elsewhere {
                 assert!(
-                    matches!(error, SyncError::Inconsistent {path, server:false, ..} if path == *elsewhere)
+                    matches!(error, SyncError::Inconsistent {path, needs: 2, server:false} if path == *elsewhere)
                 );
             } else {
                 assert!(
-                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path, ..}) if path == race.path)
+                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path, needs: 2, states: 1}) if path == race.path)
                 );
             }
             no_transients(&s);
@@ -1079,7 +1079,7 @@ mod tests {
                 "recovery did not replan the feed change"
             );
             assert!(
-                matches!(error, SyncError::Store(StoreError::NeedsSchema {path, ..}) if path == race.path)
+                matches!(error, SyncError::Store(StoreError::NeedsSchema {path, needs: 2, states: 1}) if path == race.path)
             );
             if dry_run {
                 assert_eq!(file_tree(s.dir()), tree);
@@ -1112,7 +1112,7 @@ mod tests {
         });
         let error = sync(s, &race.peer, &options()).unwrap_err();
         assert!(
-            matches!(error, SyncError::Inconsistent {path, server: false, ..} if path == race.path)
+            matches!(error, SyncError::Inconsistent {path, needs: 2, server: false} if path == race.path)
         );
         working.insert(DocPath::config(), race.lower.clone());
         assert_eq!(agreed_and_working(s), (state, bases, working));

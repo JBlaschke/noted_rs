@@ -985,7 +985,7 @@ fn refused_marker_with_pending_blob_retires_only_the_refused_attempt() {
 
 fn assert_inconsistent(error: SyncError, path: &DocPath, on_server: bool) {
     assert!(
-        matches!(&error, SyncError::Inconsistent { path: p, server, .. } if p == path && *server == on_server),
+        matches!(&error, SyncError::Inconsistent { path: p, needs: 2, server } if p == path && *server == on_server),
         "{error:?}"
     );
     assert!(error.to_string().contains("noted doctor --fix"));
@@ -1740,7 +1740,7 @@ fn base_equal_server_marker_allows_fetched_item_while_lower_local_marker_is_kept
         )
         .unwrap_err();
         assert!(
-            matches!(error, SyncError::Store(noted_core::StoreError::NeedsSchema { path, .. }) if path == item)
+            matches!(error, SyncError::Store(noted_core::StoreError::NeedsSchema { path, needs: 2, states: 1 }) if path == item)
         );
         assert!(
             matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(a), Call::Changes(_), Call::Get(p), Call::Get(b)] if a == &marker && b == &marker && p == &item)

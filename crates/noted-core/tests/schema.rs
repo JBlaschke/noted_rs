@@ -253,7 +253,7 @@ fn every_install_refuses_before_any_doc_journal_intent_or_pull_slot_changes() {
             (&marker, format!("{original}\n[labels]\n")),
         ] {
             assert!(
-                matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path, ..} if path == *p)
+                matches!(refuse(p,b.as_bytes()),StoreError::NeedsSchema{path, needs: 2, states: 1} if path == *p)
             );
         }
         assert!(matches!(
@@ -623,7 +623,7 @@ fn a_file_item_under_a_schema_one_noted_toml_is_refused_by_every_install() {
                 .unwrap_err(),
         };
         assert!(
-            matches!(&error, StoreError::NeedsSchema { path: p, .. } if *p == path),
+            matches!(&error, StoreError::NeedsSchema { path: p, needs: 2, states: 1 } if *p == path),
             "{api}: {error}"
         );
         assert_eq!(files(s.dir()), snapshot, "{api}: a refusal wrote files");

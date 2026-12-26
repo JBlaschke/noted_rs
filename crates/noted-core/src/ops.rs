@@ -1684,7 +1684,7 @@ mod tests {
         expected.docs.insert(marker, Hash::of(&lowered));
         interleave(move || std::fs::write(file, lowered).unwrap());
         assert!(
-            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path, ..})) if path==DocPath::item(&id))
+            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path, needs: 2, states: 1})) if path==DocPath::item(&id))
         );
         assert_eq!(store.preview_snapshot().unwrap(), expected);
     }

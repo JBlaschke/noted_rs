@@ -234,7 +234,7 @@ fn inconsistent_clone_names_server_and_leaves_destination_as_found() {
             }
             let error = clone_store(&site.remote, &dir, "test").unwrap_err();
             assert!(
-                matches!(&error, SyncError::Inconsistent { path: p, server: true, .. } if *p == path),
+                matches!(&error, SyncError::Inconsistent { path: p, needs: 2, server: true } if *p == path),
                 "{error}"
             );
             assert_eq!(dir.exists(), empty);
