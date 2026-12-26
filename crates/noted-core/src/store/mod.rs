@@ -850,13 +850,19 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
 // v1.3 adapter: WP-172b replaces this stand-in for the classifier's first level-3 key and
 // removes the constant, the function and the line of `required_schema` that calls it.
 // Debug builds only, so that tests of every crate reach it and no release build does.
+//
+// It is keyed on a path and never on content, so that no text typed into a field of any front
+// end and no doc that an honest device syncs is of level 3 before WP-172b. The path is the item
+// `0000000000TESTSCHEMA300000`: `ItemId::generate` makes an id from the clock and 80 random
+// bits, so it would need a clock before 1970 and then one draw in 2^80, and no op or front end
+// takes an item id from a person to create one. Only a doc that somebody places at that path by
+// hand (or puts to a server) in a debug build is of level 3.
 #[cfg(debug_assertions)]
-const TEST_LEVEL_3: &str = "# noted-test-hook: level 3";
+const TEST_LEVEL_3: &str = "items/0000000000TESTSCHEMA300000.md";
 
 #[cfg(debug_assertions)]
-fn test_level_3(path: &DocPath, bytes: &[u8]) -> bool {
-    matches!(path.kind(), DocKind::Workflow | DocKind::Item)
-        && std::str::from_utf8(bytes).is_ok_and(|text| text.contains(TEST_LEVEL_3))
+fn test_level_3(path: &DocPath) -> bool {
+    path.as_str() == TEST_LEVEL_3
 }
 
 /// The lowest schema that can hold the document: its level, from 1 to [`crate::config::SCHEMA`].
@@ -866,7 +872,7 @@ pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
         return MIN_SCHEMA;
     }
     #[cfg(debug_assertions)]
-    if test_level_3(path, bytes) {
+    if test_level_3(path) {
         return 3;
     }
     let table = || {

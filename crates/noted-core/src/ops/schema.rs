@@ -502,19 +502,25 @@ mod tests {
         assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 
-    // A workflow of the given level; level 3 is the test-only hook of the classifier.
-    fn workflow_of(level: u32) -> BatchDoc {
-        let text = match level {
-            1 => "name='x'\n[[stages]]\nname='s'\n",
-            2 => "name='x'\n[[stages]]\nname='s'\nneeds=[]\n",
-            _ => "name='x'\n[[stages]]\nname='s'\n# noted-test-hook: level 3\n",
+    // A doc of the given level: a workflow for 1 and 2; level 3 is the test-only stand-in of the
+    // classifier, the item at one reserved path (`store::required_schema`, debug builds).
+    fn doc_of(level: u32) -> BatchDoc {
+        let reserved = "0000000000TESTSCHEMA300000";
+        let item = format!(
+            "+++\nid = \"{reserved}\"\nkind = \"note\"\ntitle = \"x\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n"
+        );
+        let (path, text) = match level {
+            1 => (
+                DocPath::workflow("level1").unwrap(),
+                "name='x'\n[[stages]]\nname='s'\n",
+            ),
+            2 => (
+                DocPath::workflow("level2").unwrap(),
+                "name='x'\n[[stages]]\nname='s'\nneeds=[]\n",
+            ),
+            _ => (DocPath::item(&reserved.parse().unwrap()), item.as_str()),
         };
-        let doc = write_doc(
-            DocPath::workflow(&format!("level{level}")).unwrap(),
-            None,
-            text.as_bytes().to_vec(),
-        )
-        .unwrap();
+        let doc = write_doc(path, None, text.as_bytes().to_vec()).unwrap();
         let BatchAction::Write(bytes) = &doc.action else {
             unreachable!()
         };
@@ -571,7 +577,7 @@ mod tests {
         ];
         for (schema, levels, wanted) in cases {
             let (_dir, store) = store_at(schema);
-            let docs = levels.iter().map(|l| workflow_of(*l)).collect();
+            let docs = levels.iter().map(|l| doc_of(*l)).collect();
             assert_eq!(planned(&store, docs), wanted, "{schema} {levels:?}");
         }
     }
@@ -591,7 +597,7 @@ mod tests {
             config.schema = states;
             config.name = "edited".into();
             let marker = write_doc(DocPath::config(), Some(hash), config.to_bytes()).unwrap();
-            let mut docs = vec![workflow_of(level), marker];
+            let mut docs = vec![doc_of(level), marker];
             raise(&store, &mut docs, None).unwrap();
             let BatchAction::Write(bytes) = &docs[1].action else {
                 panic!("the marker stays a write");
