@@ -1340,6 +1340,14 @@ fn git_command_falls_back_to_repo_for_a_name_git_would_not_make() {
         command("owner/.github.git").as_deref(),
         Some("git clone -- 'https://github.com/owner/.github.git' 'repo'")
     );
+    for dotted in ["owner/..x", "owner/...", "owner/...git"] {
+        let line = command(dotted).unwrap_or_default();
+        assert!(
+            line.ends_with(" 'repo'")
+                && line.starts_with("git clone -- 'https://github.com/owner/"),
+            "{dotted}: {line}"
+        );
+    }
     assert_eq!(
         command("team_x/repo").as_deref(),
         Some("git clone -- 'https://github.com/team_x/repo.git' 'repo'")

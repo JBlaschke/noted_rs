@@ -633,10 +633,10 @@ written in punycode: a look-alike host is a spoofing risk and git has no use for
 
 | Form | Example | Rules (all of them) | What `git` receives |
 |---|---|---|---|
-| HTTPS or HTTP | `https://example.org/team/repo.git` | scheme `https` or `http`; **no user part** (`@` anywhere in the authority is refused: "the address has a user name or password; git asks for credentials itself"); host and optional port; path of the characters `A-Z a-z 0-9 . _ ~ / % + @ -`, no `..` segment; no `?`, no `#`, no `:` in the path | the address as typed |
+| HTTPS or HTTP | `https://example.org/team/repo.git` | scheme `https` or `http`; **no user part** (`@` anywhere in the authority is refused: "the address has a user name or password; git asks for credentials itself"); host and optional port; path of the characters `A-Z a-z 0-9 . _ ~ / % + @ -`, no `..` segment (also as `%2e`); a `%` is followed by two hexadecimal digits; an escaped control character (`%00` to `%1F`, `%7F` to `%9F`) and an escaped slash or backslash (`%2f`, `%5c`, either case) are refused (for `ssh://` git decodes the whole path before it asks the remote side, so `..%2fb` would arrive as `../b`; over http it sends the text as it is; the check follows neither decoder); no `?`, no `#`, no `:` in the path | the address as typed |
 | `ssh://` | `ssh://git@example.org:2222/team/repo.git` | optional user `[A-Za-z0-9][A-Za-z0-9._-]*` (no colon, so no password); host; port 1 to 65535; the same path rule, starting with `/` | the address as typed |
 | scp-like | `git@example.org:team/repo.git` | optional user as above; host; `:` ; path of the same characters, **not starting with `-`** (the remote side would read `git-upload-pack '-x/repo'` and a path that starts with `-` may be taken for an option by a remote that does not protect itself) and not containing `..` | the address as typed |
-| GitHub shorthand | `OWNER/REPO` | owner `[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?`, repo `[A-Za-z0-9_][A-Za-z0-9._-]{0,99}`, not `.git`-only, not `.`/`..` | `https://github.com/OWNER/REPO.git`, built by `Repository::clone_address()` |
+| GitHub shorthand | `OWNER/REPO` | exactly one `/`; owner `[A-Za-z0-9]([A-Za-z0-9_-]{0,37}[A-Za-z0-9])?` (`_` only inside); repo `[A-Za-z0-9_.][A-Za-z0-9._-]{0,99}` (so `.github` is one), not `.`, `..` or `.git`, and not ending in `.git.git` | `https://github.com/OWNER/REPO.git`, built by `Repository::clone_address()` |
 
 A **host** is `[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?`: it never starts with `-`, a dot, or
 anything else that `ssh` could take for an option (E3: git blocks `-oProxyCommand=x:path` and
@@ -646,7 +646,7 @@ more grammar to get right; the message says so).
 
 **Refused, each with its own sentence:** `git://` ("the git protocol is not encrypted"), `file://`
 and any path (`/x`, `./x`, `../x`, `~/x`, `C:\x`: "a path is not the same on another device"),
-`ext::…`, `ftp`, any `scheme::`, `-` first, a space or control character or quote anywhere,
+`ext::…`, `ftp`, any `scheme::`, **every other `SCHEME://`** (a value with a `://` is accepted only when the text before its first `://` is exactly `https`, `http` or `ssh`: git reads that text as the name of a protocol or of a helper program, whatever it is, so `9://x` runs `git-remote-9` and `git@host://x` names the protocol `git@host`), `-` first, a space or control character or quote anywhere,
 `HOST/OWNER/REPO` ("write the full address for a host other than GitHub"), more than
 `MAX_GIT_ADDRESS_BYTES`. The "refused" sentences are the first thing a person who typed a path
 sees, so they say what to type instead.
@@ -1438,7 +1438,7 @@ shows `HTTP_NOTICE`**, §6.2) beside "Add link" and "Attach file". A repository'
   in a `title` attribute, or `not pinned yet`;
 * **the command that makes a clone**, `code[data-clone="noted"]`: `noted repo clone 01JFX… r4m7qa`
   (`Repository::clone_command`; the full item id, so it is unambiguous), and under a
-  `<details>` **Without noted**, `code[data-clone="git"]`: ``git clone --branch='main' -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '4f0b6a5…'``
+  `<details>` **Without noted**, `code[data-clone="git"]`: ``git clone --branch='main' -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '4f0b6a5…^{commit}'``
   (`Repository::git_command`: `clone_address()`, the folder name from the last path segment
   without `.git`, else `repo`; the branch part only with a reference, the `switch` part only with
   a pin; **every value in single quotes, a `'` in a value written `'\''`** by `shell_quote`);
