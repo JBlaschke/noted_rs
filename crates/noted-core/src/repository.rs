@@ -213,7 +213,9 @@ impl Repository<'_> {
             command.push_str(" && git -C ");
             command.push_str(&dir);
             command.push_str(" switch --detach -- ");
-            command.push_str(&shell_quote(pin));
+            // `^{commit}` makes git read the pin as an object id: a branch or tag named like it
+            // would win the plain name.
+            command.push_str(&shell_quote(&format!("{pin}^{{commit}}")));
         }
         Some(command)
     }
@@ -230,7 +232,12 @@ impl Repository<'_> {
     }
 }
 
-/// Writes `value` in single quotes, an inner `'` as `'\''`: POSIX quoting, read alike by sh, bash, zsh and fish.
+/// Writes `value` in single quotes, an inner `'` as `'\''`: POSIX quoting.
+///
+/// sh, bash and zsh read it back as `value` for any value. fish reads `\\` and `\'` inside single
+/// quotes as one character, so for fish this holds only for a value without `\`. Every value that
+/// `noted` passes here (an address, a branch or tag, a pin, an item or resource id, a directory
+/// name) has passed a check that refuses `\`, so the lines it shows are read alike by all four.
 pub fn shell_quote(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('\'');
@@ -297,8 +304,15 @@ fn parse_address(address: &str) -> Result<Parsed<'_>, RepoError> {
             "a path is not the same on another device; write the address of the repository, https://HOST/OWNER/REPO.git or git@HOST:OWNER/REPO.git",
         ));
     }
-    let url = scheme_and_rest(address);
-    if let Some((scheme, _)) = url {
+    // Git reads everything before the first `://` as the name of a protocol or of a helper
+    // (`transport_get` and `parse_connect_url`), whatever it is: `9://x` runs `git-remote-9` and
+    // `git@host://x` is the unknown protocol `git@host`. So a value with a `://` is accepted only
+    // when what comes before the first one is exactly `https`, `http` or `ssh`: a text shaped like
+    // a scheme is refused here with its own sentence, any other once the checks below have run.
+    let url = address.split_once("://");
+    if let Some((scheme, _)) = url
+        && is_scheme(scheme)
+    {
         refuse_scheme(scheme)?;
     }
     if address
@@ -327,7 +341,8 @@ fn parse_address(address: &str) -> Result<Parsed<'_>, RepoError> {
     match url {
         Some(("https", rest)) => parse_http(AddressKind::Https, rest),
         Some(("http", rest)) => parse_http(AddressKind::Http, rest),
-        Some((_, rest)) => parse_ssh(rest),
+        Some(("ssh", rest)) => parse_ssh(rest),
+        Some(_) => Err(other_scheme()),
         None => match address.split_once(':') {
             Some((left, path)) => parse_scp(left, path),
             None => parse_github(address),
@@ -336,6 +351,9 @@ fn parse_address(address: &str) -> Result<Parsed<'_>, RepoError> {
 }
 
 /// The text before the first `::` when it could name a remote helper (`ext::sh -c …`).
+///
+/// Mirrors `is_urlschemechar` of git's `url.c` (letters, digits and `+ . -`), which `transport_get`
+/// uses for the name before `::`; it also takes a `+`, `.` or `-` first, which git does not.
 fn has_helper_prefix(address: &str) -> bool {
     let end = address
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
@@ -361,15 +379,21 @@ fn looks_like_path(address: &str) -> bool {
         })
 }
 
-/// `SCHEME://REST` when the text before the first `://` is shaped like a scheme.
-fn scheme_and_rest(address: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = address.split_once("://")?;
-    let mut chars = scheme.chars();
-    let shaped = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
-    shaped.then_some((scheme, rest))
+/// Whether git takes `text` for a scheme: `is_url` of its `url.c`, which asks `is_urlschemechar`
+/// of every character up to the `:`: a letter or a digit first, then also `+`, `.` and `-`.
+fn is_scheme(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
 }
 
+fn other_scheme() -> RepoError {
+    RepoError::new(
+        "this kind of address is not supported; write https://, http:// or ssh:// in lower case, or git@HOST:OWNER/REPO.git",
+    )
+}
+
+/// Refuses every scheme but `https`, `http` and `ssh`; the plain names git knows get their own sentence.
 fn refuse_scheme(scheme: &str) -> Result<(), RepoError> {
     let sentence = match scheme {
         "https" | "http" | "ssh" => return Ok(()),
@@ -385,9 +409,7 @@ fn refuse_scheme(scheme: &str) -> Result<(), RepoError> {
         s if s.eq_ignore_ascii_case("git+ssh") || s.eq_ignore_ascii_case("ssh+git") => {
             "git+ssh:// is not supported; write ssh://HOST/OWNER/REPO.git"
         }
-        _ => {
-            "this kind of address is not supported; write https://, http:// or ssh:// in lower case, or git@HOST:OWNER/REPO.git"
-        }
+        _ => return Err(other_scheme()),
     };
     Err(RepoError::new(sentence))
 }
@@ -476,22 +498,26 @@ fn parse_github(address: &str) -> Result<Parsed<'_>, RepoError> {
     let owner_ok = (1..=39).contains(&owner.len())
         && owner
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
         && owner.ends_with(|c: char| c.is_ascii_alphanumeric());
     if !owner_ok {
         return Err(RepoError::new(
-            "the owner of a GitHub address has letters, digits and - only, starts and ends with a letter or a digit and has at most 39 characters; write OWNER/REPO",
+            "the owner of a GitHub address has letters, digits, - and _ only, starts and ends with a letter or a digit and has at most 39 characters; write OWNER/REPO",
         ));
     }
+    // The clone address is `https://github.com/OWNER/STEM.git`: a name that is `.`, `..` or `.git`
+    // or ends in `.git.git` would make a segment of dots or a doubled suffix.
     let repo_ok = (1..=100).contains(&repo.len())
-        && repo.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && repo.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
         && repo
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !matches!(repo, "." | ".." | ".git")
+        && !repo.ends_with(".git.git");
     if !repo_ok {
         return Err(RepoError::new(
-            "the repository of a GitHub address starts with a letter, a digit or _, then has letters, digits, . _ and - only, and has at most 100 characters; write OWNER/REPO",
+            "the repository of a GitHub address starts with a letter, a digit, _ or ., then has letters, digits, . _ and - only, has at most 100 characters, is not ., .. or .git and does not end in .git.git; write OWNER/REPO",
         ));
     }
     Ok(Parsed {
@@ -599,7 +625,7 @@ fn check_path_chars(path: &str) -> Result<(), RepoError> {
     }
 }
 
-/// The path of an `http`, `https` or `ssh` address: it starts with `/`; an escape is read.
+/// The path of an `http`, `https` or `ssh` address: it starts with `/`; every escape is read.
 fn check_url_path(path: &str) -> Result<(), RepoError> {
     if path.is_empty() {
         return Err(no_path());
@@ -619,9 +645,17 @@ fn check_url_path(path: &str) -> Result<(), RepoError> {
                     "a % in an address must be followed by two hexadecimal digits",
                 ));
             }
-            Some(value) if value < 0x20 || value == 0x7f => {
+            Some(value) if value < 0x20 || (0x7f..=0x9f).contains(&value) => {
                 return Err(RepoError::new(
-                    "an address cannot hold an escaped control character (%00 to %1F, %7F)",
+                    "an address cannot hold an escaped control character (%00 to %1F, %7F to %9F)",
+                ));
+            }
+            // For `ssh://` git decodes the whole path before it asks the remote side, so `..%2fb`
+            // reaches it as `../b`; over http it sends the text as it is and the server decides.
+            // The check follows neither decoder: an escaped slash or backslash is refused.
+            Some(0x2f | 0x5c) => {
+                return Err(RepoError::new(
+                    "the path of an address cannot hold %2f or %5c, an escaped slash or backslash; write the path with / only",
                 ));
             }
             Some(_) => {}

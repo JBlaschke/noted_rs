@@ -53,12 +53,13 @@ const DOTDOT: &str =
     "the path of an address cannot hold .., also written %2e; write the path without it";
 const PERCENT: &str = "a % in an address must be followed by two hexadecimal digits";
 const ESCAPED_CONTROL: &str =
-    "an address cannot hold an escaped control character (%00 to %1F, %7F)";
+    "an address cannot hold an escaped control character (%00 to %1F, %7F to %9F)";
+const ESCAPED_SEPARATOR: &str = "the path of an address cannot hold %2f or %5c, an escaped slash or backslash; write the path with / only";
 const SCP_DASH: &str = "the path of an scp-style address cannot start with -, which the remote side might read as an option; write ssh://HOST/PATH";
 const NOT_AN_ADDRESS: &str = "this is not an address; write https://HOST/OWNER/REPO.git, git@HOST:OWNER/REPO.git or OWNER/REPO for GitHub";
 const OTHER_HOST: &str = "write the full address for a host other than GitHub";
-const GITHUB_OWNER: &str = "the owner of a GitHub address has letters, digits and - only, starts and ends with a letter or a digit and has at most 39 characters; write OWNER/REPO";
-const GITHUB_REPO: &str = "the repository of a GitHub address starts with a letter, a digit or _, then has letters, digits, . _ and - only, and has at most 100 characters; write OWNER/REPO";
+const GITHUB_OWNER: &str = "the owner of a GitHub address has letters, digits, - and _ only, starts and ends with a letter or a digit and has at most 39 characters; write OWNER/REPO";
+const GITHUB_REPO: &str = "the repository of a GitHub address starts with a letter, a digit, _ or ., then has letters, digits, . _ and - only, has at most 100 characters, is not ., .. or .git and does not end in .git.git; write OWNER/REPO";
 
 const REF_EMPTY: &str = "the branch or tag is empty; write a branch or tag name";
 const REF_DASH: &str =
@@ -150,6 +151,8 @@ fn https_and_http_addresses_are_accepted() {
         ("https://example.org:8443/team/repo.git", AddressKind::Https),
         ("https://example.org:1/x", AddressKind::Https),
         ("https://example.org:65535/x", AddressKind::Https),
+        ("https://example.org:00080/x", AddressKind::Https),
+        ("http://example.org:00080/x", AddressKind::Http),
         ("https://a/x", AddressKind::Https),
         (
             "https://git-host.example.org/~team/re_po+x@y/a%20b.git",
@@ -172,6 +175,8 @@ fn ssh_addresses_are_accepted() {
         ("ssh://example.org:22/team/repo.git", AddressKind::Ssh),
         ("ssh://a.b_c-d@example.org/~team/repo", AddressKind::Ssh),
         ("ssh://9user@example.org/x", AddressKind::Ssh),
+        ("ssh://git@example.org:00022/x", AddressKind::Ssh),
+        ("ssh://example.org/a%2dx/b%20c", AddressKind::Ssh),
     ]);
 }
 
@@ -186,6 +191,10 @@ fn scp_like_addresses_are_accepted() {
         ("git@example.org:a.b/c", AddressKind::ScpLike),
         ("git@example.org:repo", AddressKind::ScpLike),
         ("c:repo", AddressKind::ScpLike),
+        ("1:x", AddressKind::ScpLike),
+        ("file:x", AddressKind::ScpLike),
+        ("git@example.org:a//b", AddressKind::ScpLike),
+        ("git@example.org:a/%2e%2e%2fb", AddressKind::ScpLike),
     ]);
 }
 
@@ -198,6 +207,18 @@ fn github_shorthand_is_accepted() {
         ("a/b", AddressKind::GitHub),
         ("a/_b", AddressKind::GitHub),
         ("9/9", AddressKind::GitHub),
+        ("team_x/repo", AddressKind::GitHub),
+        ("user_short/repo", AddressKind::GitHub),
+        ("a_b-c_d/repo", AddressKind::GitHub),
+        ("owner/.github", AddressKind::GitHub),
+        ("owner/.github.git", AddressKind::GitHub),
+        ("owner/.x", AddressKind::GitHub),
+        ("owner/..x", AddressKind::GitHub),
+        ("owner/...", AddressKind::GitHub),
+        ("owner/..git", AddressKind::GitHub),
+        ("owner/a..b", AddressKind::GitHub),
+        ("owner/.a.git", AddressKind::GitHub),
+        ("owner/.-x", AddressKind::GitHub),
         (
             &format!("{}/{}", "o".repeat(39), "r".repeat(100)),
             AddressKind::GitHub,
@@ -314,6 +335,47 @@ fn the_other_schemes_are_refused() {
         ("x-y.z+w://example.org/x", OTHER_SCHEME),
         ("data://x", OTHER_SCHEME),
     ]);
+}
+
+/// Git reads the text before `://` as the name of a transport and runs `git-remote-NAME` for it,
+/// whatever that text is (R172a-1): a digit may come first, and a host name is such a text.
+#[test]
+fn a_value_with_a_scheme_separator_that_is_not_an_accepted_scheme_is_refused() {
+    assert_refused(&[
+        ("9://x", OTHER_SCHEME),
+        ("0file://x", OTHER_SCHEME),
+        ("0https://h.invalid/x", OTHER_SCHEME),
+        ("1ext://x", OTHER_SCHEME),
+        ("9.x-y://h.invalid/x", OTHER_SCHEME),
+        ("a+b://x", OTHER_SCHEME),
+        ("9://", OTHER_SCHEME),
+        ("://x", OTHER_SCHEME),
+        ("://", OTHER_SCHEME),
+        ("git@h.invalid://x", OTHER_SCHEME),
+        ("git@example.org://x", OTHER_SCHEME),
+        ("example.org://x", OTHER_SCHEME),
+        ("example.org://x/y", OTHER_SCHEME),
+        ("example.org:9://x", OTHER_SCHEME),
+        ("git@example.org:team://repo", OTHER_SCHEME),
+        ("team/repo://x", OTHER_SCHEME),
+        ("a:b://x", OTHER_SCHEME),
+        ("ab://x", OTHER_SCHEME),
+        ("a://x", PATH),
+        ("a:/x", PATH),
+        ("-9://x", LEADING_DASH),
+        ("ext::9://x", HELPER),
+    ]);
+    // `://` after an accepted scheme is part of that address and refused by the part it lands in.
+    assert_refused(&[
+        ("https://example.org/a://b", PATH_CHARS),
+        ("ssh://git@example.org/a://b", PATH_CHARS),
+        ("https://example.org:80://x", PORT),
+    ]);
+    assert_eq!(
+        check_address("https://example.org//x").ok(),
+        Some(AddressKind::Https),
+        "a doubled slash with no colon before it is a path"
+    );
 }
 
 #[test]
@@ -576,6 +638,47 @@ fn a_dot_dot_in_a_path_is_refused() {
         ("git@example.org:a..b", DOTDOT),
         ("git@example.org:team/..", DOTDOT),
     ]);
+    // A `..` behind an escaped slash or backslash (R172a-2): for `ssh://` git decodes every
+    // escape of the path, so `..%2fb` reaches the remote side as `../b`.
+    assert_refused(&[
+        ("ssh://host.example.invalid/a/%2e%2e%2fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/..%2fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/%2E%2E%2Fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/%2e%2E%2fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/..%2Fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/%2e%2e%5cb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a/..%5Cb", ESCAPED_SEPARATOR),
+        ("https://example.org/a/%2e%2e%2fb", ESCAPED_SEPARATOR),
+        ("https://example.org/a/..%2fb", ESCAPED_SEPARATOR),
+    ]);
+}
+
+/// Over https git sends an escape as it is and the server decides what `%2f` is; for `ssh://` it
+/// decodes the path. The check does not mirror either decoder: it refuses `%2f` and `%5c`, the
+/// two escapes that are separators once decoded, in the three URL forms, and nothing else.
+#[test]
+fn an_escaped_slash_or_backslash_is_refused() {
+    assert_refused(&[
+        ("ssh://host.example.invalid/%2fa/b", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a%2fb", ESCAPED_SEPARATOR),
+        ("ssh://host.example.invalid/a%5cb", ESCAPED_SEPARATOR),
+        ("ssh://git@host.example.invalid/a/b%2F", ESCAPED_SEPARATOR),
+        ("https://example.org/a/%2e%2e%2fb", ESCAPED_SEPARATOR),
+        ("https://example.org/a/..%2fb", ESCAPED_SEPARATOR),
+        ("https://example.org/a%2Fb", ESCAPED_SEPARATOR),
+        ("https://example.org/a%5Cb", ESCAPED_SEPARATOR),
+        ("http://example.org/a%2fb", ESCAPED_SEPARATOR),
+    ]);
+    // Only a slash or a backslash is a separator once decoded; a double-encoded `%252f` is
+    // decoded once by git, to the text `%2f`, which stays one name.
+    for ok in [
+        "ssh://host.example.invalid/a%2db",
+        "ssh://host.example.invalid/a%252fb",
+        "https://example.org/a%2eb",
+        "https://example.org/a%2ab%3a",
+    ] {
+        assert!(check_address(ok).is_ok(), "{ok}");
+    }
 }
 
 #[test]
@@ -593,16 +696,31 @@ fn a_bad_percent_escape_is_refused() {
         ("https://example.org/a%1f", ESCAPED_CONTROL),
         ("https://example.org/a%7f", ESCAPED_CONTROL),
         ("ssh://git@example.org/a%0a", ESCAPED_CONTROL),
+        // R172a-5: the C1 range %80 to %9F, both ends and the middle (%9b is the 8-bit CSI).
+        ("https://example.org/a%80", ESCAPED_CONTROL),
+        ("https://example.org/a%85", ESCAPED_CONTROL),
+        ("https://example.org/a%8f", ESCAPED_CONTROL),
+        ("https://example.org/a%90", ESCAPED_CONTROL),
+        ("https://example.org/a%9b", ESCAPED_CONTROL),
+        ("https://example.org/a%9F", ESCAPED_CONTROL),
+        ("http://example.org/a%9f", ESCAPED_CONTROL),
+        ("ssh://user@h.invalid/%85%9b", ESCAPED_CONTROL),
+        ("ssh://git@example.org/a%80", ESCAPED_CONTROL),
     ]);
     for ok in [
         "https://example.org/a%20b",
         "https://example.org/a%7e",
         "https://example.org/a%25b",
-        "https://example.org/a%80",
+        "https://example.org/a%a0",
+        "https://example.org/a%A0",
         "https://example.org/a%ff",
     ] {
         assert_eq!(check_address(ok).ok(), Some(AddressKind::Https), "{ok}");
     }
+    assert_eq!(
+        check_address("ssh://git@example.org/a%c3%a9").ok(),
+        Some(AddressKind::Ssh)
+    );
 }
 
 #[test]
@@ -636,12 +754,20 @@ fn a_github_shorthand_of_the_wrong_shape_is_refused() {
         ("example.org/repo", GITHUB_OWNER),
         ("-team/repo", LEADING_DASH),
         ("_team/repo", GITHUB_OWNER),
+        ("team_/repo", GITHUB_OWNER),
         ("team-/repo", GITHUB_OWNER),
-        ("te_am/repo", GITHUB_OWNER),
+        ("te.am/repo", GITHUB_OWNER),
         ("te$am/repo", GITHUB_OWNER),
         (&format!("{}/repo", "o".repeat(40)), GITHUB_OWNER),
+        ("team/.", GITHUB_REPO),
+        ("team/..", GITHUB_REPO),
         ("team/.git", GITHUB_REPO),
-        ("team/.hidden", GITHUB_REPO),
+        ("team/.git.git", GITHUB_REPO),
+        ("team/x.git.git", GITHUB_REPO),
+        ("team/..x.git.git", GITHUB_REPO),
+        ("team/.x$", GITHUB_REPO),
+        ("team/.x y", CONTROL),
+        ("team/.x/y", OTHER_HOST),
         ("team/-repo", GITHUB_REPO),
         ("team/re$po", GITHUB_REPO),
         ("team/re%po", GITHUB_REPO),
@@ -678,6 +804,7 @@ fn every_refusal_is_one_plain_lower_case_sentence() {
         DOTDOT,
         PERCENT,
         ESCAPED_CONTROL,
+        ESCAPED_SEPARATOR,
         SCP_DASH,
         NOT_AN_ADDRESS,
         OTHER_HOST,
@@ -920,8 +1047,17 @@ fn clone_address_expands_the_github_shorthand_and_keeps_the_rest() {
         "no .git.git"
     );
     assert_eq!(
-        address("team/repo.git.git").as_deref(),
-        Some("https://github.com/team/repo.git.git")
+        address("team/repo.git.git"),
+        None,
+        "round 1: a name that would make the clone address end in .git.git is refused"
+    );
+    assert_eq!(
+        address("owner/.github").as_deref(),
+        Some("https://github.com/owner/.github.git")
+    );
+    assert_eq!(
+        address("team_x/repo.git").as_deref(),
+        Some("https://github.com/team_x/repo.git")
     );
     for same in [
         "https://example.org/team/repo.git",
@@ -1114,7 +1250,7 @@ fn git_command_is_the_plain_git_commands_char_for_char() {
         .as_deref(),
         Some(
             &format!(
-                "git clone --branch='main' -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '{PIN40}'"
+                "git clone --branch='main' -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '{PIN40}^{{commit}}'"
             )[..]
         )
     );
@@ -1130,7 +1266,7 @@ fn git_command_is_the_plain_git_commands_char_for_char() {
         git("git@example.org:team/noted_rs.git", None, Some(PIN64)).as_deref(),
         Some(
             &format!(
-                "git clone -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '{PIN64}'"
+                "git clone -- 'git@example.org:team/noted_rs.git' 'noted_rs' && git -C 'noted_rs' switch --detach -- '{PIN64}^{{commit}}'"
             )[..]
         )
     );
@@ -1195,6 +1331,19 @@ fn git_command_falls_back_to_repo_for_a_name_git_would_not_make() {
         command("https://example.org/team/_x").as_deref(),
         Some("git clone -- 'https://example.org/team/_x' '_x'")
     );
+    assert_eq!(
+        command("owner/.github").as_deref(),
+        Some("git clone -- 'https://github.com/owner/.github.git' 'repo'"),
+        "a shorthand name that starts with a dot is accepted; its directory is repo"
+    );
+    assert_eq!(
+        command("owner/.github.git").as_deref(),
+        Some("git clone -- 'https://github.com/owner/.github.git' 'repo'")
+    );
+    assert_eq!(
+        command("team_x/repo").as_deref(),
+        Some("git clone -- 'https://github.com/team_x/repo.git' 'repo'")
+    );
 }
 
 #[test]
@@ -1207,23 +1356,110 @@ fn shell_quote_gives_single_quotes() {
     assert_eq!(shell_quote("''"), "''\\'''\\'''");
 }
 
-fn sh_reads_back(values: &[&str]) {
+fn shell_reads_back(shell: &Path, values: &[&str]) {
+    let home = tempfile::tempdir().unwrap();
     for value in values {
         let script = format!("printf %s {}", shell_quote(value));
-        let output = Command::new("/bin/sh")
+        let output = Command::new(shell)
             .arg("-c")
             .arg(&script)
             .env_clear()
+            .env("HOME", home.path())
             .current_dir(std::env::temp_dir())
             .output()
             .unwrap();
-        assert!(output.status.success(), "sh failed for {value:?}");
+        assert!(output.status.success(), "{shell:?} failed for {value:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             *value,
-            "sh read back something else for {value:?}"
+            "{shell:?} read back something else for {value:?}"
         );
     }
+}
+
+fn sh_reads_back(values: &[&str]) {
+    shell_reads_back(Path::new("/bin/sh"), values);
+}
+
+fn find_shell(name: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
+    dirs.extend(["/bin", "/usr/bin", "/opt/homebrew/bin"].map(PathBuf::from));
+    dirs.into_iter()
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Values that hold a backslash: sh, bash and zsh read every one back unchanged inside single
+/// quotes; fish does not (R172a-4), which is why every check refuses `\` and why `shell_quote`
+/// promises fish nothing for such a value.
+const BACKSLASH_VALUES: &[&str] = &[
+    "a\\b", "a\\\\b", "\\n", "x\\", "\\", "\\\\", "\\'", "a\\'b", "'\\'", "\\$HOME", "\\`x\\`",
+    "a\\\nb", "\\u00e9", "\\x41",
+];
+
+#[test]
+fn shell_quote_with_a_backslash_is_read_back_by_sh_bash_and_zsh() {
+    let mut shells = vec![PathBuf::from("/bin/sh")];
+    shells.extend(["bash", "zsh", "dash"].into_iter().filter_map(find_shell));
+    assert!(
+        shells.len() >= 2,
+        "these tests read values back through every POSIX-like shell found: {shells:?}"
+    );
+    for shell in &shells {
+        shell_reads_back(shell, BACKSLASH_VALUES);
+    }
+}
+
+#[test]
+fn shell_quote_without_a_backslash_is_read_back_by_fish_when_it_is_there() {
+    let Some(fish) = find_shell("fish") else {
+        return;
+    };
+    shell_reads_back(
+        &fish,
+        &[
+            "",
+            "main",
+            "a b",
+            "it's",
+            "'",
+            "''",
+            "$(touch x)",
+            "$HOME",
+            "{a,b}",
+            "~",
+            "*",
+            "a\nb",
+            "-n",
+            "\u{e9}",
+            "x'y'z",
+        ],
+    );
+}
+
+#[test]
+fn fish_reads_a_backslash_in_single_quotes_differently_and_the_checks_refuse_it() {
+    let Some(fish) = find_shell("fish") else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(&fish)
+        .arg("-c")
+        .arg(format!("printf %s {}", shell_quote("a\\\\b")))
+        .env_clear()
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a\\b");
+    for address in [
+        "https://example.org/a\\b",
+        "git@example.org:a\\b",
+        "ssh://git@example.org/a\\\\b",
+        "team/re\\po",
+    ] {
+        assert_eq!(check_address(address).unwrap_err().to_string(), BACKSLASH);
+    }
+    assert_eq!(check_ref("a\\b").unwrap_err().to_string(), REF_CHARS);
 }
 
 #[test]
@@ -1300,7 +1536,7 @@ fn a_command_that_is_shown_reads_back_as_the_arguments_it_was_built_from() {
             "switch",
             "--detach",
             "--",
-            PIN40,
+            &format!("{PIN40}^{{commit}}")[..],
         ]
     );
 }
@@ -1421,6 +1657,12 @@ fn address_is_never_an_option(address: &str) {
         );
         assert!(repository.git_command().is_some());
         assert!(!address.contains("::"));
+        assert!(!clone.contains("::"), "{clone:?}");
+        assert_eq!(
+            clone.matches("://").count(),
+            usize::from(kind != AddressKind::ScpLike),
+            "git reads the text before a `://` as a transport: {clone:?}"
+        );
     }
 }
 
@@ -1442,6 +1684,40 @@ proptest! {
         let _ = check_pin(&text);
         let _ = shell_quote(&text);
         let _ = clone_dir_name(&item(), &text);
+    }
+
+    #[test]
+    fn an_accepted_scp_like_address_holds_no_scheme_separator_and_no_double_colon(
+        text in prop_oneof![
+            "([a-z0-9]{1,3}@)?[a-z0-9.-]{1,6}:[a-zA-Z0-9._~%/+@-]{0,12}",
+            "[a-z0-9@:/.+-]{1,24}",
+            "[0-9a-z.+-]{0,6}:?//?[a-z:/]{0,6}",
+            "[0-9a-z@.-]{1,8}:[0-9a-z+.-]{0,4}:?//[a-z0-9/]{0,6}",
+        ],
+    ) {
+        if check_address(&text) == Ok(AddressKind::ScpLike) {
+            prop_assert!(!text.contains("://"), "{:?}", text);
+            prop_assert!(!text.contains("::"), "{:?}", text);
+        }
+    }
+
+    #[test]
+    fn a_scheme_separator_is_accepted_only_once_after_https_http_or_ssh(
+        text in prop_oneof![
+            "[a-z0-9+.-]{0,6}://[a-z0-9@:/.%-]{0,20}",
+            "[a-z0-9@.-]{0,8}:[a-z0-9+.-]{0,4}://[a-z0-9/]{0,6}",
+            "(https?|ssh)://[a-z0-9@:/.%-]{0,20}",
+            ".{0,40}",
+        ],
+    ) {
+        if check_address(&text).is_ok() && text.contains("://") {
+            prop_assert!(
+                text.starts_with("https://") || text.starts_with("http://") || text.starts_with("ssh://"),
+                "{:?}",
+                text
+            );
+            prop_assert_eq!(text.matches("://").count(), 1, "{:?}", text);
+        }
     }
 
     #[test]
@@ -1750,4 +2026,297 @@ fn check_ref_accepts_only_what_a_real_git_accepts_over_every_short_name() {
         "only {ours} names accepted: the loop shows little"
     );
     assert!(refused > 100);
+}
+
+/// Names of the transports for which a fake `git-remote-NAME` is put first on `PATH`: every
+/// name that git could take for the text before a `://` or a `::` in a value of the tables below.
+const HELPER_NAMES: &[&str] = &[
+    "0",
+    "0file",
+    "0https",
+    "1",
+    "1ext",
+    "9",
+    "9.x-y",
+    "a",
+    "a+b",
+    "b",
+    "c",
+    "ext",
+    "file",
+    "ftp",
+    "git",
+    "h.invalid",
+    "http",
+    "https",
+    "ssh",
+    "x",
+];
+
+const TRAP_END: &str = "--end--";
+
+/// A real `git` that can reach nothing: the helpers `git-remote-NAME` and the `ssh` command only
+/// write down what they were asked and exit 1. There is no `GIT_ALLOW_PROTOCOL`, so git is as free
+/// to run a helper as it is for a user who has not set one.
+struct TrapLab {
+    lab: GitLab,
+    bin: PathBuf,
+    log: PathBuf,
+    ssh: PathBuf,
+    runs: std::cell::Cell<usize>,
+}
+
+struct Trapped {
+    helpers: Vec<String>,
+    ssh: Vec<Vec<String>>,
+}
+
+impl TrapLab {
+    fn new() -> TrapLab {
+        use std::os::unix::fs::PermissionsExt;
+        let lab = lab();
+        let root = lab.dir.path().to_path_buf();
+        let bin = root.join("trap-bin");
+        let log = root.join("trap-log");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&log).unwrap();
+        let script = |path: &Path, body: &str| {
+            std::fs::write(path, format!("#!/bin/sh\n{body}\nexit 1\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in HELPER_NAMES {
+            script(
+                &bin.join(format!("git-remote-{name}")),
+                "{ printf 'git-remote-%s' \"${0##*/git-remote-}\"; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; printf '\\n'; } >> \"$NOTED_TRAP_LOG/helpers\"",
+            );
+        }
+        let ssh = root.join("trap-ssh");
+        script(
+            &ssh,
+            &format!(
+                "{{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf '%s\\n' '{TRAP_END}'; }} >> \"$NOTED_TRAP_LOG/ssh\""
+            ),
+        );
+        TrapLab {
+            lab,
+            bin,
+            log,
+            ssh,
+            runs: std::cell::Cell::new(0),
+        }
+    }
+
+    /// `git clone -- ADDRESS` in an empty directory; the clone cannot succeed and leaves nothing.
+    fn clone(&self, address: &str) -> Trapped {
+        let _ = std::fs::remove_file(self.log.join("helpers"));
+        let _ = std::fs::remove_file(self.log.join("ssh"));
+        let runs = self.runs.get() + 1;
+        self.runs.set(runs);
+        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        let output = self
+            .lab
+            .command()
+            .env("PATH", path)
+            .env("GIT_EXEC_PATH", &self.bin)
+            .env("NOTED_TRAP_LOG", &self.log)
+            .env("GIT_SSH_COMMAND", format!("'{}'", self.ssh.display()))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "ssh.variant=ssh", "clone", "--template=", "--"])
+            .arg(address)
+            .arg(format!("clone-{runs}"))
+            .output()
+            .expect(GIT_NEEDED);
+        assert!(
+            !output.status.success(),
+            "git cloned {address:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let read = |name: &str| std::fs::read_to_string(self.log.join(name)).unwrap_or_default();
+        let mut ssh = Vec::new();
+        let mut words = Vec::new();
+        for line in read("ssh").lines() {
+            if line == TRAP_END {
+                ssh.push(std::mem::take(&mut words));
+            } else {
+                words.push(line.to_string());
+            }
+        }
+        Trapped {
+            helpers: read("helpers").lines().map(str::to_string).collect(),
+            ssh,
+        }
+    }
+}
+
+/// The words after those that git adds itself (`-o SendEnv=GIT_PROTOCOL` since git 2.26).
+fn ssh_words_of_the_address(call: &[String]) -> &[String] {
+    if call.len() > 2 && call[0] == "-o" && call[1] == "SendEnv=GIT_PROTOCOL" {
+        &call[2..]
+    } else {
+        call
+    }
+}
+
+/// `(address, host, path)`: what git hands to `ssh` for an accepted scp-like address.
+const SCP_LIKE_FOR_GIT: &[(&str, &str, &str)] = &[
+    (
+        "git@h.invalid:team/repo.git",
+        "git@h.invalid",
+        "team/repo.git",
+    ),
+    ("h.invalid:x", "h.invalid", "x"),
+    ("h.invalid:/", "h.invalid", "/"),
+    ("h.invalid:x//y", "h.invalid", "x//y"),
+    ("h.invalid:ssh//x", "h.invalid", "ssh//x"),
+    ("h.invalid:a/%2e%2e%2fb", "h.invalid", "a/%2e%2e%2fb"),
+    ("git@h.invalid:~x", "git@h.invalid", "~x"),
+    ("user@h.invalid:/-x", "user@h.invalid", "/-x"),
+    ("x@h.invalid:a%2fb", "x@h.invalid", "a%2fb"),
+    ("9.x-y.invalid:x", "9.x-y.invalid", "x"),
+    ("c:repo", "c", "repo"),
+    ("a:b", "a", "b"),
+    ("b:a", "b", "a"),
+    ("1:x", "1", "x"),
+    ("9:x", "9", "x"),
+    ("0file:x", "0file", "x"),
+    ("file:x", "file", "x"),
+    ("http:x", "http", "x"),
+    ("https:x", "https", "x"),
+    ("git:x", "git", "x"),
+    ("ext:x", "ext", "x"),
+    ("ssh:x", "ssh", "x"),
+    ("ftp:x", "ftp", "x"),
+];
+
+#[test]
+fn a_real_git_reads_an_accepted_scp_like_address_as_ssh_to_the_host_and_runs_no_helper() {
+    let trap = TrapLab::new();
+    for (address, host, path) in SCP_LIKE_FOR_GIT {
+        assert_eq!(
+            check_address(address),
+            Ok(AddressKind::ScpLike),
+            "{address}"
+        );
+        let repository = Repository {
+            address,
+            git_ref: None,
+            pin: None,
+        };
+        let trapped = trap.clone(&repository.clone_address().unwrap());
+        assert_eq!(trapped.helpers, Vec::<String>::new(), "{address}");
+        assert_eq!(trapped.ssh.len(), 1, "{address}: {:?}", trapped.ssh);
+        let words = ssh_words_of_the_address(&trapped.ssh[0]);
+        assert_eq!(
+            words,
+            [host.to_string(), format!("git-upload-pack '{path}'")],
+            "{address}"
+        );
+        for word in words {
+            assert!(!word.starts_with('-'), "{address}: {word:?}");
+        }
+    }
+}
+
+#[test]
+fn a_real_git_reads_an_accepted_ssh_url_as_ssh_to_the_host_and_runs_no_helper() {
+    let trap = TrapLab::new();
+    for (address, host, path) in [
+        (
+            "ssh://git@h.invalid/team/repo.git",
+            "git@h.invalid",
+            "/team/repo.git",
+        ),
+        ("ssh://h.invalid/x", "h.invalid", "/x"),
+        ("ssh://h.invalid/a%2db/c%20d", "h.invalid", "/a-b/c d"),
+        ("ssh://h.invalid/~x", "h.invalid", "~x"),
+    ] {
+        assert_eq!(check_address(address), Ok(AddressKind::Ssh), "{address}");
+        let trapped = trap.clone(address);
+        assert_eq!(trapped.helpers, Vec::<String>::new(), "{address}");
+        assert_eq!(trapped.ssh.len(), 1, "{address}: {:?}", trapped.ssh);
+        let words = ssh_words_of_the_address(&trapped.ssh[0]);
+        assert_eq!(
+            words,
+            [host.to_string(), format!("git-upload-pack '{path}'")],
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn a_real_git_reads_an_accepted_github_shorthand_as_https_to_github() {
+    let trap = TrapLab::new();
+    for (address, clone) in [
+        ("team/repo", "https://github.com/team/repo.git"),
+        ("team/repo.git", "https://github.com/team/repo.git"),
+        ("team_x/repo", "https://github.com/team_x/repo.git"),
+        ("owner/.github", "https://github.com/owner/.github.git"),
+        ("owner/.x.git", "https://github.com/owner/.x.git"),
+        ("a/b", "https://github.com/a/b.git"),
+        ("9/9", "https://github.com/9/9.git"),
+        ("o/_x", "https://github.com/o/_x.git"),
+    ] {
+        assert_eq!(check_address(address), Ok(AddressKind::GitHub), "{address}");
+        let repository = Repository {
+            address,
+            git_ref: None,
+            pin: None,
+        };
+        assert_eq!(repository.clone_address().as_deref(), Some(clone));
+        let trapped = trap.clone(clone);
+        assert_eq!(
+            trapped.helpers,
+            [format!("git-remote-https [origin] [{clone}]")],
+            "{address}"
+        );
+        assert!(trapped.ssh.is_empty(), "{address}");
+    }
+}
+
+/// The hazard the refusals stand for, shown with the same harness: git reads the text before a
+/// `://` as the name of a helper whatever it is (R172a-1), and for `ssh://` it decodes the whole
+/// path before it asks the remote side (R172a-2). Were the harness blind, the tests above would
+/// pass for nothing.
+#[test]
+fn a_real_git_runs_a_helper_for_what_the_check_refuses_and_decodes_what_it_refuses_in_a_path() {
+    let trap = TrapLab::new();
+    for (address, helper) in [
+        ("9://x", "git-remote-9 [origin] [9://x]"),
+        ("0file://x", "git-remote-0file [origin] [0file://x]"),
+        (
+            "0https://h.invalid/x",
+            "git-remote-0https [origin] [0https://h.invalid/x]",
+        ),
+        ("1ext://x", "git-remote-1ext [origin] [1ext://x]"),
+        (
+            "9.x-y://h.invalid/x",
+            "git-remote-9.x-y [origin] [9.x-y://h.invalid/x]",
+        ),
+        ("a+b://x", "git-remote-a+b [origin] [a+b://x]"),
+        ("x::y", "git-remote-x [origin] [y]"),
+    ] {
+        assert!(check_address(address).is_err(), "{address}");
+        let trapped = trap.clone(address);
+        assert_eq!(trapped.helpers, [helper], "{address}");
+        assert!(trapped.ssh.is_empty(), "{address}");
+    }
+    for (address, path) in [
+        ("ssh://h.invalid/a/%2e%2e%2fb", "/a/../b"),
+        ("ssh://h.invalid/a/..%2fb", "/a/../b"),
+        ("ssh://h.invalid/a/%2E%2E%2Fb", "/a/../b"),
+        ("ssh://h.invalid/a%2fb", "/a/b"),
+    ] {
+        assert!(check_address(address).is_err(), "{address}");
+        let trapped = trap.clone(address);
+        assert_eq!(trapped.helpers, Vec::<String>::new(), "{address}");
+        assert_eq!(trapped.ssh.len(), 1, "{address}");
+        assert_eq!(
+            ssh_words_of_the_address(&trapped.ssh[0]),
+            ["h.invalid".to_string(), format!("git-upload-pack '{path}'")],
+            "{address}"
+        );
+    }
 }
