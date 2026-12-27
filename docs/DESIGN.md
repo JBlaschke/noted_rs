@@ -4873,15 +4873,27 @@ forbids; a test passes a table and reads the result.
    | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +PIN:refs/noted/pin` | yes |
    | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT^{commit}` | no |
    | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
-   | C6 | origin | `G(X) HARDEN config --local --get-all -z remote.origin.url` | no |
+   | C6 | origin | `G(X) HARDEN config --local --includes --get-all -z remote.origin.url` | no |
    | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` | no |
    | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` | no |
    | C9 | count | `G(X) HARDEN rev-list --count A..B` | no |
    | C10 | shallow | `G(X) HARDEN rev-parse --is-shallow-repository` | no |
 
-   C6 reads every value of the key (`--get-all`; with `-z` each value ends in a NUL, so one value is
-   the same bytes as `--get -z` gave): more than one value means the clone is not the address's,
-   because `fetch origin` uses the first value and `--get` reads the last.
+   C6 reads every value of the key that `fetch origin` can read from the clone's own configuration
+   (`--local --includes --get-all`: `.git/config` and the files that its `include` and `includeIf`
+   lines name; with `-z` each value ends in a NUL, so one value is the same bytes as `--get -z`
+   gave): more than one value means the clone is not the address's, because `fetch origin` uses
+   the first value and `--get` reads the last. C6 does not see, by design, the global and system
+   configuration with the files they include (a `remote.origin.url` there is the person's own,
+   Q49) and a `url.<x>.insteadOf` in any configuration, also the clone's own, which redirects
+   `fetch origin` while C6 shows the stored value; a person who can write the clone's
+   `.git/config` can send `fetch` elsewhere, and C6 is a check against a directory that holds
+   another repository, not a guard against that person. Where `fetch` and C6 differ otherwise, C6
+   shows the clone as elsewhere and never as the address's: a second value (also the same one
+   twice), a url that only `.git/config.worktree` (`extensions.worktreeConfig`) or only a legacy
+   `.git/remotes/origin` file holds (C6 answers rc 1, none) and a `url` without a value all show it
+   so, an `include` of a file that is missing is skipped by git and by C6 alike, and one that is
+   unreadable or malformed makes every `git` call on the clone fail, C6 with them.
 
    `noted` never runs `push`, `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc`,
    `prune`, `remote`, `submodule`, `lfs`, or `config` with a write (C6 reads `remote.origin.url` and
