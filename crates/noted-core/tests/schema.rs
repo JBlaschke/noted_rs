@@ -465,6 +465,9 @@ fn file_resource(blob: Hash) -> noted_core::Resource {
         id: "f1le00".into(),
         url: String::new(),
         file: Some(blob),
+        git: None,
+        git_ref: None,
+        git_pin: None,
         title: Some("a file".into()),
         note: None,
         archive: None,
@@ -743,20 +746,27 @@ fn the_documents_of_store_v12_have_the_bytes_they_had_and_no_file_resource() {
 
 // --- schema levels (M12, D50): 3 is a number, and the classifier answers with a level ---
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No text is.
-const RESERVED: &str = "0000000000TESTSCHEMA300000";
+// The item of level 3, written by hand: a note with one repository resource (`DESIGN.md` §4.2,
+// "Repository resources"). Level 3 is exactly "a resource has `git`" (D50).
+const REPO_ID: &str = "01JF3Z8K4T9XQ2M7N5P6R8S0VW";
 
-// What the stand-in was in the first round of WP-171: a line of text. It is an ordinary line now.
+// What a stand-in of the first rounds of WP-171 was: a line of text. It is an ordinary line.
 const OLD_MARKER: &str = "# noted-test-hook: level 3";
 
 fn level_three_path() -> DocPath {
-    DocPath::item(&RESERVED.parse().unwrap())
+    DocPath::item(&REPO_ID.parse().unwrap())
+}
+
+fn repository_item(id: &str, resource: &str) -> String {
+    format!(
+        "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\n{resource}+++\n\nA note.\n"
+    )
 }
 
 fn level_three_item() -> String {
-    format!(
-        "+++\nid = \"{RESERVED}\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n"
+    repository_item(
+        REPO_ID,
+        "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n",
     )
 }
 
@@ -973,27 +983,29 @@ fn required_schema_of_every_doc_of_the_three_fixtures_is_what_it_was() {
 }
 
 #[test]
-fn the_level_three_stand_in_is_one_item_path_and_never_a_text() {
+fn a_repository_resource_is_level_three_by_its_content_at_any_item_path() {
     let (_dir, s) = basic();
     let path = level_three_path();
-    assert_eq!(path.as_str(), format!("items/{RESERVED}.md"));
+    assert_eq!(path.as_str(), format!("items/{REPO_ID}.md"));
     assert_eq!(required_schema(&path, level_three_item().as_bytes()), 3);
 
-    // `ItemId::generate` makes ids from the clock, which are never zero, and the reserved id
-    // has a zero time part: no op, which takes its ids from `generate`, writes this path.
-    let id: ItemId = RESERVED.parse().unwrap();
-    assert_eq!(id.timestamp_ms(), 0);
-    assert!(ItemId::generate().timestamp_ms() > 0);
-    assert_ne!(ItemId::generate(), id);
-
-    // The same bytes at an ordinary path, and the other docs at the reserved id, are not of level 3.
+    // The level is a property of the bytes: no path is special, and a doc of another kind that
+    // holds the same text is not an item.
     let ordinary = item_path();
-    assert_eq!(required_schema(&ordinary, level_three_item().as_bytes()), 1);
+    assert_eq!(required_schema(&ordinary, level_three_item().as_bytes()), 3);
     assert_eq!(
         required_schema(&ordinary, text(&s, &ordinary).as_bytes()),
         1
     );
-    assert_eq!(required_schema(&DocPath::events(&id), b"{}\n"), 1);
+    let id: ItemId = REPO_ID.parse().unwrap();
+    assert_eq!(
+        required_schema(&DocPath::events(&id), level_three_item().as_bytes()),
+        1
+    );
+    assert_eq!(
+        required_schema(&DocPath::config(), level_three_item().as_bytes()),
+        1
+    );
     assert_eq!(required_schema(&DocPath::config(), b"schema = 1\n"), 1);
 
     // No text is a key: the old marker line, in a workflow or an item, at any path.
@@ -1032,10 +1044,14 @@ fn the_level_three_stand_in_is_one_item_path_and_never_a_text() {
 }
 
 #[test]
-fn the_reserved_item_is_a_valid_note_that_the_op_layer_reads() {
+fn the_hand_written_repository_item_is_valid_and_the_op_layer_reads_it() {
     let (_dir, s) = basic();
-    let item = Item::parse(level_three_item().as_bytes()).unwrap();
-    assert_eq!(item.id.to_string(), RESERVED);
+    let text = level_three_item();
+    let item = Item::parse(text.as_bytes()).unwrap();
+    assert_eq!(item.id.to_string(), REPO_ID);
+    assert_eq!(item.validate(), []);
+    assert!(item.needs_schema_3());
+    assert_eq!(item.to_bytes(), text.as_bytes());
     assert_eq!(
         DocPath::parse(level_three_path().as_str()).unwrap(),
         level_three_path()
@@ -1046,12 +1062,12 @@ fn the_reserved_item_is_a_valid_note_that_the_op_layer_reads() {
 }
 
 #[test]
-fn the_old_marker_line_and_the_reserved_names_as_text_are_not_a_level() {
-    // Everything that a person can type, with the line of the first round and the reserved
-    // names in it: a title, a body (as a line of its own and inside a code block), a workflow
-    // name, a stage name and a stage description, at the slug that the first review proposed.
+fn the_old_marker_line_and_text_that_says_git_as_text_are_not_a_level() {
+    // Everything that a person can type, with the line of the first round and the words of the
+    // format in it: a title, a body (as a line of its own and inside a code block), a workflow
+    // name, a stage name and a stage description, and a link to GitHub.
     let noise = format!(
-        "{OLD_MARKER} {RESERVED} {} noted-test-level-3",
+        "{OLD_MARKER} git = \"git@example.org:team/noted_rs.git\" git_ref = \"main\" https://github.com/example/noted_rs {} noted-test-level-3",
         level_three_path()
     );
     let body = format!("{OLD_MARKER}\n\n```\n{OLD_MARKER}\n```\n\n{noise}\n");
@@ -1114,7 +1130,6 @@ fn the_old_marker_line_and_the_reserved_names_as_text_are_not_a_level() {
             "{raw}"
         );
         assert_eq!(required_schema(&item, &bytes), 1);
-        assert_ne!(id.to_string(), RESERVED);
         assert_eq!(text(&s, &marker), original);
 
         // A note, and an edit of the title and the body, the same way.
@@ -1182,9 +1197,10 @@ fn an_op_raises_to_the_level_of_its_doc_in_the_same_batch_and_never_down() {
         let marker = DocPath::config();
         let from = s.config().unwrap().schema;
         let original = text(&s, &marker);
-        // No op makes the reserved item, so it is placed by hand; the op that edits it writes it.
+        // No op makes a repository yet (WP-173), so it is placed by hand; the op that edits it
+        // writes it.
         let item = level_three_path();
-        let id: ItemId = RESERVED.parse().unwrap();
+        let id: ItemId = REPO_ID.parse().unwrap();
         hand(&s, &item, level_three_item());
         let (_, hash) = ops::load_item(&s, &id).unwrap();
         let mut before = s.preview_snapshot().unwrap().docs;
@@ -1261,7 +1277,7 @@ fn every_install_refuses_a_level_three_doc_under_schema_two_and_accepts_it_under
         );
         assert_eq!(
             error.to_string(),
-            "items/0000000000TESTSCHEMA300000.md needs schema 3 and noted.toml states 2"
+            "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md needs schema 3 and noted.toml states 2"
         );
         assert_eq!(files(s.dir()), snapshot, "{api}");
 
@@ -1383,4 +1399,300 @@ fn raise_schema_never_goes_down_and_leaves_a_consistent_schema_three_store_alone
     assert!(s.inconsistent_docs().unwrap().is_empty());
     assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
     assert_eq!(files(s.dir()), snapshot);
+}
+
+// --- the stored format of a repository (M12, D50; WP-172b): what the classifier reads ---
+
+fn crlf(text: &str) -> String {
+    text.replace('\n', "\r\n")
+}
+
+// A note whose only resource list is an inline array of tables, which a person may write.
+fn inline_item(resources: &str) -> String {
+    format!(
+        "+++\nid = \"{REPO_ID}\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\nresources = [{resources}]\n+++\n\nA note.\n"
+    )
+}
+
+#[test]
+fn the_classifier_finds_git_however_the_key_is_written() {
+    let plain = level_three_item();
+    let address = "git@example.org:team/noted_rs.git";
+    let variants = [
+        ("bare key", plain.clone()),
+        ("no spaces", plain.replace(" = ", "=")),
+        ("quoted key", plain.replace("\ngit = ", "\n\"git\" = ")),
+        ("literal key", plain.replace("\ngit = ", "\n'git' = ")),
+        (
+            "escaped key",
+            plain.replace("\ngit = ", "\n\"g\\u0069t\" = "),
+        ),
+        (
+            "spaced quoted key",
+            plain.replace("\ngit = ", "\n\"git\"\t=\t"),
+        ),
+        ("CRLF", crlf(&plain)),
+        (
+            "CRLF, quoted key",
+            crlf(&plain.replace("\ngit = ", "\n\"git\" = ")),
+        ),
+        (
+            "inline table",
+            inline_item(&format!("{{ id = \"r4m7qa\", git = \"{address}\" }}")),
+        ),
+        (
+            "inline table, quoted key, after a link",
+            inline_item(&format!(
+                "{{ id = \"a1b2c3\", url = \"https://example.org/\" }}, {{ id = \"r4m7qa\", \"git\" = \"{address}\" }}"
+            )),
+        ),
+        (
+            "inline table, multi-line string",
+            inline_item(&format!(
+                "{{ id = \"r4m7qa\", title = \"\"\"a\nb\"\"\", git = \"{address}\" }}"
+            )),
+        ),
+    ];
+    for (name, text) in variants {
+        let bytes = text.as_bytes();
+        let path = level_three_path();
+        assert_eq!(required_schema(&path, bytes), 3, "{name}");
+        let item = Item::parse(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(item.validate(), [], "{name}");
+        assert!(item.needs_schema_3(), "{name}");
+        assert!(
+            item.resources
+                .iter()
+                .any(|r| r.git.as_deref() == Some(address)),
+            "{name}"
+        );
+
+        // Under a store that says 2 it is a finding, and `doctor --fix` raises exactly to 3.
+        let dir = copy_fixture("store-v12");
+        let s = Store::open(dir.path()).unwrap();
+        hand(&s, &path, bytes);
+        assert_eq!(
+            s.inconsistent_levels().unwrap(),
+            [(path.clone(), Hash::of(bytes), 3)],
+            "{name}"
+        );
+        let marker = DocPath::config();
+        let original = text_of(&s, &marker);
+        ops::raise_schema(&s, ACTOR).unwrap().unwrap();
+        assert_eq!(text_of(&s, &marker), with_schema(&original, 2, 3), "{name}");
+        assert!(s.inconsistent_levels().unwrap().is_empty(), "{name}");
+        assert_eq!(fs::read(s.dir().join(path.as_str())).unwrap(), bytes);
+    }
+}
+
+fn text_of(s: &Store, p: &DocPath) -> String {
+    text(s, p)
+}
+
+#[test]
+fn text_that_says_git_is_level_one_wherever_it_is_not_a_resource_key() {
+    let github = "https://github.com/example/git";
+    let cases = [
+        (
+            "a link to GitHub with git in every text",
+            repository_item(
+                REPO_ID,
+                &format!("url = \"{github}\"\ntitle = \"git\"\nnote = \"git = main, git_ref, git_pin\"\n"),
+            ),
+        ),
+        (
+            "git beside a link",
+            repository_item(
+                REPO_ID,
+                "url = \"https://example.org/\"\ngit_web = \"https://example.org/x\"\n",
+            ),
+        ),
+        (
+            "git as a key of the item",
+            level_three_item()
+                .replace("[[resources]]", "git = \"x\"\n\n[[resources]]")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+        (
+            "git as a table of the item",
+            level_three_item()
+                .replace("[[resources]]", "[git]\nref = \"main\"\n\n[[resources]]")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+        (
+            "git in the title and the body",
+            level_three_item()
+                .replace("Where the design lives", "git = x on GitHub")
+                .replace("A note.", "git = \"x\"\n\n[[resources]]\ngit = \"y\"\n")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+    ];
+    for (name, text) in cases {
+        let path = level_three_path();
+        let item = Item::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!item.needs_schema_3(), "{name}");
+        assert_eq!(item.validate(), [], "{name}");
+        assert_eq!(required_schema(&path, text.as_bytes()), 1, "{name}");
+        let dir = copy_fixture("store-basic");
+        let s = Store::open(dir.path()).unwrap();
+        hand(&s, &path, &text);
+        assert!(s.inconsistent_levels().unwrap().is_empty(), "{name}");
+        assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None, "{name}");
+    }
+}
+
+#[test]
+fn a_git_ref_or_git_pin_without_git_is_an_unknown_key_that_leaves_a_store_consistent() {
+    let link = repository_item(
+        REPO_ID,
+        "url = \"https://example.org/\"\ntitle = \"site\"\ngit_pin = \"zz\"\ngit_ref = \"main\"\n",
+    );
+    let item = Item::parse(link.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert!(!item.needs_schema_3());
+    let resource = &item.resources[0];
+    assert_eq!(
+        (
+            resource.git.as_deref(),
+            resource.git_ref.as_deref(),
+            resource.git_pin.as_deref()
+        ),
+        (None, None, None)
+    );
+    assert!(resource.extra.contains_key("git_ref") && resource.extra.contains_key("git_pin"));
+    assert_eq!(item.to_bytes(), link.as_bytes());
+    assert_eq!(required_schema(&level_three_path(), link.as_bytes()), 1);
+
+    for (fixture, start) in [("store-basic", 1), ("store-v12", 2)] {
+        let dir = copy_fixture(fixture);
+        let s = Store::open(dir.path()).unwrap();
+        let path = level_three_path();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        hand(&s, &path, &link);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+        assert!(s.inconsistent_docs().unwrap().is_empty());
+        assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
+
+        // An op that edits the item keeps both keys and leaves the marker as it was.
+        let (_, hash) = ops::load_item(&s, &item.id).unwrap();
+        ops::update_item(
+            &s,
+            &item.id,
+            ItemPatch {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        let after = text(&s, &path);
+        assert!(after.contains("title = \"Renamed\""), "{after}");
+        assert!(after.contains("git_ref = \"main\"") && after.contains("git_pin = \"zz\""));
+        assert_eq!(text(&s, &marker), original);
+        assert_eq!(s.config().unwrap().schema, start);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+
+        // A write of the whole file is carried as it is.
+        let bytes = format!("{after}\nmore text\n");
+        s.write(
+            &path,
+            bytes.as_bytes(),
+            Expect::Hash(Hash::of(after.as_bytes())),
+            ACTOR,
+        )
+        .unwrap();
+        assert_eq!(text(&s, &path), bytes);
+        assert_eq!(s.config().unwrap().schema, start);
+    }
+}
+
+#[test]
+fn an_address_that_fails_its_check_is_validated_and_written_back_byte_for_byte() {
+    let long = "x".repeat(5000);
+    let hostile: [(&str, Option<&str>, Option<&str>); 8] = [
+        ("--upload-pack=touch /tmp/x", None, None),
+        (
+            "--upload-pack=touch /tmp/x",
+            Some("--force"),
+            Some("not-a-hash"),
+        ),
+        ("file:///etc/passwd", None, None),
+        ("ext::sh -c x", Some("main"), None),
+        ("-oProxyCommand=x", None, Some("ZZZZ")),
+        ("", None, None),
+        ("a b\tc ' \" \\ d", None, None),
+        (long.as_str(), Some(long.as_str()), Some(long.as_str())),
+    ];
+    for (git, git_ref, git_pin) in hostile {
+        let mut keys = format!("git = {}\n", toml_string(git));
+        if let Some(git_ref) = git_ref {
+            keys.push_str(&format!("git_ref = {}\n", toml_string(git_ref)));
+        }
+        if let Some(git_pin) = git_pin {
+            keys.push_str(&format!("git_pin = {}\n", toml_string(git_pin)));
+        }
+        let text = repository_item(REPO_ID, &keys);
+        let item = Item::parse(text.as_bytes()).unwrap();
+        let label = &git[..git.len().min(30)];
+        assert_eq!(item.validate(), [], "{label}");
+        assert!(item.needs_schema_3(), "{label}");
+        let resource = &item.resources[0];
+        assert_eq!(resource.git.as_deref(), Some(git));
+        assert_eq!(resource.git_ref.as_deref(), git_ref);
+        assert_eq!(resource.git_pin.as_deref(), git_pin);
+        let canonical = item.to_bytes();
+        assert_eq!(Item::parse(&canonical).unwrap(), item, "{label}");
+
+        let dir = copy_fixture("store-basic");
+        let marker = dir.path().join("noted.toml");
+        let original = fs::read_to_string(&marker).unwrap();
+        fs::write(&marker, with_schema(&original, 1, 3)).unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let path = level_three_path();
+        s.write(&path, &canonical, Expect::Absent, ACTOR).unwrap();
+        let (bytes, hash) = s.read(&path).unwrap().unwrap();
+        assert_eq!(bytes, canonical, "{label}");
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+
+        // An op that does not touch the resource writes the address back as it was.
+        ops::update_item(
+            &s,
+            &item.id,
+            ItemPatch {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        let (renamed, _) = ops::load_item(&s, &item.id).unwrap();
+        assert_eq!(renamed.resources, item.resources, "{label}");
+        assert_eq!(s.config().unwrap().schema, 3);
+    }
+}
+
+fn toml_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

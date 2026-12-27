@@ -716,15 +716,14 @@ fn v11_meets_a_file_resource() {
 
 // --- schema levels (M12, D50): a store at 3, a server at 3 and a server that supports up to 2 ---
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No op creates
-// it, so a test places it by hand, as an old process or a person with an editor would.
-const RESERVED: &str = "0000000000TESTSCHEMA300000";
-const LEVEL_THREE: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
-const LEVEL_3_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
+// An item of level 3 is a note with a repository resource (`git`). No op creates one yet, so a
+// test places it by hand, as an old process or a person with an editor would.
+const REPO_ID: &str = "01JF3Z8K4T9XQ2M7N5P6R8S0VW";
+const LEVEL_THREE: &str = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n+++\n\nA note.\n";
+const LEVEL_3_PATH: &str = "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md";
 
 fn level_three() -> DocPath {
-    DocPath::item(&RESERVED.parse().unwrap())
+    DocPath::item(&REPO_ID.parse().unwrap())
 }
 
 fn marker_at(s: &Store, from: u32, to: u32) {
@@ -1022,4 +1021,127 @@ fn an_m12_client_at_schema_three_stops_against_a_server_that_supports_up_to_two(
     );
     assert_eq!(served.requests, ["GET /api/v1/info HTTP/1.1"]);
     assert_eq!(files(client.dir()), local);
+}
+
+// An older build (v1.2, before M12) meets a store at schema 3 and a server that holds one.
+// Set NOTED_V12 to the absolute path of `noted` built from commit bcb8cb4, the last one before M12.
+// `cargo test --locked -p noted-sync --test schema v12_meets_a_repository -- --ignored --exact`
+#[test]
+#[ignore = "requires NOTED_V12, the v1.2 executable built from bcb8cb4 (the last commit before M12)"]
+fn v12_meets_a_repository() {
+    let old = PathBuf::from(
+        std::env::var_os("NOTED_V12").expect("set NOTED_V12 to the binary built from bcb8cb4"),
+    );
+    assert!(old.is_absolute());
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+
+    // Step 1: a store at 3 with a repository. Every command of the older build refuses at open,
+    // with its one sentence, and nothing under the store changes.
+    let dir = root.path().join("store");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+        &dir,
+    );
+    let store = Store::open(&dir).unwrap();
+    marker_at(&store, 2, 3);
+    fs::write(dir.join(level_three().as_str()), LEVEL_THREE).unwrap();
+    store.reconcile().unwrap();
+    assert!(store.inconsistent_docs().unwrap().is_empty());
+    let refusal =
+        "noted: error: the store has schema 3; this version of noted supports schemas 1 and 2\n";
+    let before = files(&dir);
+    for args in [
+        vec!["status"],
+        vec!["show", REPO_ID],
+        vec!["ls"],
+        vec!["doctor"],
+        vec!["sync"],
+    ] {
+        let run = run_old_capture(&old, &home, &dir, &args);
+        assert_eq!(run.code, Some(1), "{args:?}");
+        assert_eq!(run.err, refusal, "{args:?}");
+        assert!(run.out.is_empty(), "{args:?}: {}", run.out);
+        assert_eq!(files(&dir), before, "{args:?} changed a file");
+    }
+
+    // Step 2: the older client has a store at 2 and the server goes to 3. Its request states
+    // schema 2, the server answers 400 before anything else, and the client's cursor, bases and
+    // documents are as they were.
+    let site = Site::new(Some("store-v12"));
+    let client = site.root.path().join("old-client");
+    run_old(&old, &home, &client, &["clone", &site.running.url()], None);
+    marker_at(&site.store, 2, 3);
+    fs::write(site.store.dir().join(level_three().as_str()), LEVEL_THREE).unwrap();
+    site.store.reconcile().unwrap();
+    let served = docs(&site.store);
+    let local = files(&client);
+    let sync_state = |client: &Path| {
+        let state = client.join(".noted/sync");
+        if state.exists() {
+            files(&state)
+        } else {
+            BTreeMap::new()
+        }
+    };
+    let state = sync_state(&client);
+    let run = run_old_capture(&old, &home, &client, &["sync"]);
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.err
+            .contains("this store has schema 3; update noted to sync it"),
+        "{}",
+        run.err
+    );
+    assert_eq!(sync_state(&client), state);
+    let after = files(&client);
+    let outside = |m: &BTreeMap<PathBuf, Vec<u8>>| {
+        m.iter()
+            .filter(|(k, _)| !k.starts_with(".noted"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(outside(&after), outside(&local), "a document changed");
+    assert_eq!(docs(&site.store), served);
+}
+
+#[test]
+fn a_link_with_a_stray_git_ref_leaves_a_schema_two_store_consistent_and_travels_byte_for_byte() {
+    let stray = LEVEL_THREE.replace(
+        "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\ntitle = \"noted source\"\n",
+        "url = \"https://example.org/\"\ntitle = \"site\"\ngit_pin = \"zz\"\ngit_ref = \"main\"\n",
+    );
+    assert_ne!(stray, LEVEL_THREE);
+    let site = Site::new(Some("store-v12"));
+    let client = clone_store(&site.remote, &site.root.path().join("client"), "test").unwrap();
+    assert_eq!(client.config().unwrap().schema, 2);
+    client
+        .write(&level_three(), stray.as_bytes(), Expect::Absent, "test")
+        .unwrap();
+    assert!(client.inconsistent_docs().unwrap().is_empty());
+    assert!(client.inconsistent_levels().unwrap().is_empty());
+
+    assert!(
+        sync(&client, &site.remote, &opts())
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    assert_eq!(
+        site.store.read(&level_three()).unwrap().unwrap().0,
+        stray.as_bytes()
+    );
+    assert!(site.store.inconsistent_docs().unwrap().is_empty());
+    let second = clone_store(&site.remote, &site.root.path().join("second"), "test").unwrap();
+    assert_eq!(docs(&second), docs(&site.store));
+    assert!(second.inconsistent_docs().unwrap().is_empty());
+    assert_eq!(
+        (
+            site.store.config().unwrap().schema,
+            client.config().unwrap().schema,
+            second.config().unwrap().schema
+        ),
+        (2, 2, 2)
+    );
 }

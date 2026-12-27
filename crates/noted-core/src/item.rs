@@ -13,6 +13,7 @@ use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::limits;
 use crate::position::PosKey;
+use crate::repository::Repository;
 use crate::todo::{Stage, Todo};
 
 /// What an item is.
@@ -55,15 +56,22 @@ pub struct Item {
     pub body: String,
 }
 
-/// One `[[resources]]` entry: an external link and, optionally, its archived copy, or a file.
+/// One `[[resources]]` entry: an external link and, optionally, its archived copy, a file, or a
+/// repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resource {
     /// Short id (6 characters of `[a-z0-9]`), unique in the item.
     pub id: String,
-    /// Absolute `http` or `https` URL; empty for a file.
+    /// Absolute `http` or `https` URL; empty for a file or a repository.
     pub url: String,
     /// The blob of a file resource, written as `sha256:<64 hex>`; `None` for a link.
     pub file: Option<Hash>,
+    /// A repository's address as typed; `url` is then empty. Stored as read, never checked here.
+    pub git: Option<String>,
+    /// The branch or tag that a repository follows; `None` is the default branch.
+    pub git_ref: Option<String>,
+    /// The commit that a repository is pinned to; `None` is not pinned yet.
+    pub git_pin: Option<String>,
     /// Optional title.
     pub title: Option<String>,
     /// Optional Markdown note.
@@ -74,6 +82,40 @@ pub struct Resource {
     pub archived_at: Option<jiff::Timestamp>,
     /// Unknown keys of this `[[resources]]` table, kept as they are.
     pub extra: toml::Table,
+}
+
+/// What a resource is, as told by [`Resource::kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    /// An external link: it has `url`.
+    Link,
+    /// A file: it has `file`.
+    File,
+    /// A git repository: it has `git`.
+    Repository,
+}
+
+impl Resource {
+    /// The kind of this resource: `file` present is a file, else `git` present is a repository,
+    /// else a link. The one place that tells the kinds apart.
+    pub fn kind(&self) -> ResourceKind {
+        if self.file.is_some() {
+            ResourceKind::File
+        } else if self.git.is_some() {
+            ResourceKind::Repository
+        } else {
+            ResourceKind::Link
+        }
+    }
+
+    /// The stored parts of a repository, as read and unchecked; `Some` when `git` is set.
+    pub fn repository(&self) -> Option<Repository<'_>> {
+        Some(Repository {
+            address: self.git.as_deref()?,
+            git_ref: self.git_ref.as_deref(),
+            pin: self.git_pin.as_deref(),
+        })
+    }
 }
 
 /// A rule of §4.2 that an item breaks; what `noted doctor` reports.
@@ -135,6 +177,12 @@ impl Item {
                 .resources
                 .iter()
                 .any(|r| r.file.is_some() || multiline(&r.note))
+    }
+
+    /// Whether these contents require schema 3: a resource has `git`. A `git_ref` or `git_pin`
+    /// of a resource without `git` is an unknown key and does not count.
+    pub fn needs_schema_3(&self) -> bool {
+        self.resources.iter().any(|r| r.git.is_some())
     }
 
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
@@ -296,7 +344,8 @@ impl Item {
         for (i, r) in self.resources.iter().enumerate() {
             let path = format!("resources[{i}]");
             check_id(&mut problems, &path, &r.id, &mut ids);
-            if r.file.is_none() {
+            let kind = r.kind();
+            if kind == ResourceKind::Link {
                 if !is_http_url(&r.url) {
                     report(
                         &mut problems,
@@ -305,26 +354,31 @@ impl Item {
                     );
                 }
             } else {
-                if !r.url.is_empty() {
+                // The address, the reference and the pin of a repository are not checked here:
+                // a stored one that fails its check is read and written back as it is.
+                if r.git.is_some() && (r.file.is_some() || !r.url.is_empty()) {
+                    report(
+                        &mut problems,
+                        &format!("{path}.git"),
+                        "a resource is a link, a file or a repository",
+                    );
+                } else if !r.url.is_empty() {
                     report(
                         &mut problems,
                         &format!("{path}.file"),
                         "a resource is a link or a file",
                     );
                 }
+                let copy = if kind == ResourceKind::File {
+                    "a file has no archived copy"
+                } else {
+                    "a repository has no archived copy"
+                };
                 if r.archive.is_some() {
-                    report(
-                        &mut problems,
-                        &format!("{path}.archive"),
-                        "a file has no archived copy",
-                    );
+                    report(&mut problems, &format!("{path}.archive"), copy);
                 }
                 if r.archived_at.is_some() {
-                    report(
-                        &mut problems,
-                        &format!("{path}.archived_at"),
-                        "a file has no archived copy",
-                    );
+                    report(&mut problems, &format!("{path}.archived_at"), copy);
                 }
             }
             if let Some(time) = r.archived_at {
@@ -409,13 +463,16 @@ impl Front {
     fn resource(&mut self, resource: &Resource) {
         self.header("resources", true);
         self.string("id", &resource.id);
-        // Both keys of an invalid resource are written, so that nothing is dropped silently.
-        if resource.file.is_none() || !resource.url.is_empty() {
+        // Every key of an invalid resource is written, so that nothing is dropped silently.
+        if resource.kind() == ResourceKind::Link || !resource.url.is_empty() {
             self.string("url", &resource.url);
         }
         if let Some(hash) = resource.file {
             self.string("file", &format!("sha256:{hash}"));
         }
+        self.optional("git", &resource.git);
+        self.optional("git_ref", &resource.git_ref);
+        self.optional("git_pin", &resource.git_pin);
         self.optional("title", &resource.title);
         self.optional("note", &resource.note);
         if let Some(hash) = resource.archive {
@@ -737,15 +794,25 @@ fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
     let archive = read_hash(&mut fields, "archive")?;
     let file = read_hash(&mut fields, "file")?;
     let id = fields.required("id")?;
+    let git = fields.optional::<String>("git")?;
+    // Without `git`, `git_ref` and `git_pin` are unknown keys of any type and stay in `extra`.
+    let (git_ref, git_pin) = if git.is_some() {
+        (fields.optional("git_ref")?, fields.optional("git_pin")?)
+    } else {
+        (None, None)
+    };
     let url = match fields.optional::<String>("url")? {
         Some(url) => url,
-        None if file.is_some() => String::new(),
+        None if file.is_some() || git.is_some() => String::new(),
         None => return Err(missing(&format!("{}url", fields.prefix))),
     };
     Ok(Resource {
         id,
         url,
         file,
+        git,
+        git_ref,
+        git_pin,
         title: fields.optional("title")?,
         note: fields.optional("note")?,
         archive,
@@ -1398,6 +1465,9 @@ more = {"odd.key" = []}
             needs in prop::collection::btree_set("[a-z0-9]{6}", 0..6),
             rank in prop::option::of("[A-Za-z0-9]{1,8}"),
             text in prop::option::of(unusual_text()),
+            repository in prop::option::of(
+                (unusual_text(), prop::option::of(unusual_text()), prop::option::of(unusual_text()))
+            ),
         ) {
             let mut item = note();
             item.id = ItemId::from_parts(42, random);
@@ -1409,8 +1479,18 @@ more = {"odd.key" = []}
             if let Some(hash) = archived {
                 item.resources.push(Resource {
                     id: "res001".into(), url: "https://example.org/path".into(), file: None,
+                    git: None, git_ref: None, git_pin: None,
                     title: Some(item.title.clone()), note: text.clone(), archive: Some(Hash::from_bytes(hash)),
                     archived_at: Some(item.created), extra: item.extra.clone(),
+                });
+            }
+            // Whatever text a repository holds is written and read back as it is: nothing is checked.
+            if let Some((git, git_ref, git_pin)) = repository {
+                item.resources.push(Resource {
+                    id: "res002".into(), url: String::new(), file: None,
+                    git: Some(git), git_ref, git_pin,
+                    title: None, note: text.clone(), archive: None,
+                    archived_at: None, extra: Default::default(),
                 });
             }
             if let Some(statuses) = statuses {

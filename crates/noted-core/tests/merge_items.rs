@@ -1655,3 +1655,528 @@ fn every_merged_resource_of_link_and_file_variants_is_valid_or_the_unmergeable_p
     );
     assert!(merged_cases > unmergeable_cases);
 }
+
+// --- repository resources (M12, D50; §4.2, §7.3 "Item") ---
+
+const REPO: &str = "git@example.org:team/noted_rs.git";
+const PIN1: &str = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4";
+const PIN2: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn repo_entry(id: &str, git: &str, git_ref: Option<&str>, title: &str) -> String {
+    let mut entry = format!("[[resources]]\nid = '{id}'\ngit = '{git}'\n");
+    if let Some(git_ref) = git_ref {
+        entry.push_str(&format!("git_ref = '{git_ref}'\n"));
+    }
+    entry.push_str(&format!("title = '{title}'\n"));
+    entry
+}
+
+// BASE with a third resource, a repository on `main`, after the two links.
+fn repo_base() -> String {
+    let tail = format!(
+        "url = 'https://example.org/b'\n{}+++",
+        repo_entry("resrep", REPO, Some("main"), "code")
+    );
+    edit(&[(FILE_TAIL, &tail)])
+}
+
+fn triple_record(git: &str, git_ref: Option<&str>, git_pin: Option<&str>) -> String {
+    let mut text = format!("git = \"{git}\"");
+    if let Some(git_ref) = git_ref {
+        text.push_str(&format!("\ngit_ref = \"{git_ref}\""));
+    }
+    if let Some(git_pin) = git_pin {
+        text.push_str(&format!("\ngit_pin = \"{git_pin}\""));
+    }
+    text
+}
+
+fn repository(bytes: &[u8], id: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let item = Item::parse(bytes).unwrap();
+    let r = item.resources.iter().find(|r| r.id == id).unwrap();
+    (r.git.clone(), r.git_ref.clone(), r.git_pin.clone())
+}
+
+#[test]
+fn a_branch_on_one_side_and_a_title_on_the_other_are_each_taken_once() {
+    let base = repo_base();
+    let new_branch = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    let new_title = retitled(&base, "title = 'code'", "title = 'Source'");
+    let both = retitled(&new_branch, "title = 'code'", "title = 'Source'");
+    for (name, local, remote) in [
+        ("branch local, title remote", &new_branch, &new_title),
+        ("title local, branch remote", &new_title, &new_branch),
+    ] {
+        conflict_free(name, &base, local, remote, &both, &[]);
+        let merged = merge3(
+            DocKind::Item,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+        );
+        let text = String::from_utf8(merged.bytes).unwrap();
+        assert_eq!(text.matches("git = ").count(), 1, "{name}");
+        assert_eq!(text.matches("git_ref = \"dev\"").count(), 1, "{name}");
+        assert_eq!(text.matches("git_ref = \"main\"").count(), 0, "{name}");
+        assert_eq!(text.matches("title = \"Source\"").count(), 1, "{name}");
+    }
+    // One side changes, the other leaves the resource: the change is taken, in both directions.
+    shortcut("local moves", &base, &new_branch, &base, &new_branch);
+    shortcut("remote moves", &base, &base, &new_branch, &new_branch);
+    shortcut("same branch", &base, &new_branch, &new_branch, &new_branch);
+}
+
+#[test]
+fn a_branch_moved_on_both_devices_takes_the_remote_triple_and_names_the_key_git() {
+    let base = repo_base();
+    let local = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    let remote = retitled(&base, "git_ref = 'main'", "git_ref = 'next'");
+    let (l, r) = (
+        triple_record(REPO, Some("dev"), None),
+        triple_record(REPO, Some("next"), None),
+    );
+    conflict_free(
+        "branch on both sides",
+        &base,
+        &local,
+        &remote,
+        &remote,
+        &[("resources[resrep].git", Some(&l), Some(&r))],
+    );
+    // An unrelated title beside the conflict is taken as it is.
+    let titled = retitled(&local, "title = 'code'", "title = 'Source'");
+    let expected = retitled(&remote, "title = 'code'", "title = 'Source'");
+    conflict_free(
+        "branch on both sides, title local",
+        &base,
+        &titled,
+        &remote,
+        &expected,
+        &[("resources[resrep].git", Some(&l), Some(&r))],
+    );
+}
+
+#[test]
+fn a_pin_never_goes_with_a_branch_it_was_not_made_from() {
+    let base = repo_base();
+    let pinned = retitled(
+        &base,
+        "git_ref = 'main'\n",
+        &format!("git_ref = 'main'\ngit_pin = '{PIN1}'\n"),
+    );
+    let moved = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    // Both sides changed the triple: it is one value, the remote one wins, and the pin of the
+    // local side does not follow the branch of the remote side.
+    let (l, r) = (
+        triple_record(REPO, Some("main"), Some(PIN1)),
+        triple_record(REPO, Some("dev"), None),
+    );
+    conflict_free(
+        "pin local, branch remote",
+        &base,
+        &pinned,
+        &moved,
+        &moved,
+        &[("resources[resrep].git", Some(&l), Some(&r))],
+    );
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        pinned.as_bytes(),
+        moved.as_bytes(),
+    );
+    assert_eq!(
+        repository(&merged.bytes, "resrep"),
+        (Some(REPO.into()), Some("dev".into()), None)
+    );
+    // The other way round: the pin is the remote side's, with its own branch.
+    let (l, r) = (
+        triple_record(REPO, Some("dev"), None),
+        triple_record(REPO, Some("main"), Some(PIN1)),
+    );
+    conflict_free(
+        "branch local, pin remote",
+        &base,
+        &moved,
+        &pinned,
+        &pinned,
+        &[("resources[resrep].git", Some(&l), Some(&r))],
+    );
+
+    // A pin against the title of the resource: both are taken, with no conflict.
+    let new_title = retitled(&base, "title = 'code'", "title = 'Source'");
+    let both = retitled(&pinned, "title = 'code'", "title = 'Source'");
+    conflict_free("pin and title", &base, &pinned, &new_title, &both, &[]);
+    conflict_free("title and pin", &base, &new_title, &pinned, &both, &[]);
+
+    // A pin that moves on one side only is taken whole, with its branch.
+    let repinned = retitled(&pinned, PIN1, PIN2);
+    conflict_free(
+        "repin against a title",
+        &pinned,
+        &repinned,
+        &retitled(&pinned, "title = 'code'", "title = 'Source'"),
+        &retitled(&repinned, "title = 'code'", "title = 'Source'"),
+        &[],
+    );
+}
+
+#[test]
+fn removing_a_repository_against_a_new_branch_keeps_the_resource_with_the_branch() {
+    let base = repo_base();
+    let removed = without_resource(&base, "resrep");
+    assert_eq!(resource_ids(removed.as_bytes()), ["res001", "res002"]);
+    let moved = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    conflict_free("local removes", &base, &removed, &moved, &moved, &[]);
+    conflict_free("remote removes", &base, &moved, &removed, &moved, &[]);
+    // A retitle against the removal keeps the resource too, with the same triple.
+    let new_title = retitled(&base, "title = 'code'", "title = 'Source'");
+    conflict_free("title", &base, &removed, &new_title, &new_title, &[]);
+    // Removed on one side and untouched on the other: removed.
+    shortcut("remove alone", &base, &removed, &base, &removed);
+    shortcut("remove alone, other way", &base, &base, &removed, &removed);
+}
+
+#[test]
+fn a_git_ref_added_on_one_side_only_is_taken_with_the_address() {
+    let base = retitled(&repo_base(), "git_ref = 'main'\n", "");
+    assert_eq!(
+        repository(base.as_bytes(), "resrep"),
+        (Some(REPO.into()), None, None)
+    );
+    let with_ref = retitled(&base, "title = 'code'", "git_ref = 'main'\ntitle = 'code'");
+    let new_title = retitled(&base, "title = 'code'", "title = 'Source'");
+    let both = retitled(&with_ref, "title = 'code'", "title = 'Source'");
+    conflict_free("ref local", &base, &with_ref, &new_title, &both, &[]);
+    conflict_free("ref remote", &base, &new_title, &with_ref, &both, &[]);
+    shortcut("ref alone", &base, &with_ref, &base, &with_ref);
+}
+
+#[test]
+fn two_devices_that_add_repositories_keep_both_and_one_id_with_two_addresses_conflicts() {
+    let base = repo_base();
+    let a = "https://example.org/a.git";
+    let b = "https://example.org/b.git";
+    let local = with_entry(&base, &repo_entry("resloc", a, None, "a"));
+    let remote = with_entry(&base, &repo_entry("resrem", b, None, "b"));
+    let expected = with_entry(&remote, &repo_entry("resloc", a, None, "a"));
+    conflict_free("two repositories", &base, &local, &remote, &expected, &[]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(
+        resource_ids(&merged.bytes),
+        ["res001", "res002", "resrep", "resrem", "resloc"]
+    );
+
+    // One id added on both sides with two addresses: the triple is one value, the remote wins.
+    let local = with_entry(BASE, &repo_entry("resnew", a, Some("main"), "x"));
+    let remote = with_entry(BASE, &repo_entry("resnew", b, None, "x"));
+    let (l, r) = (
+        triple_record(a, Some("main"), None),
+        triple_record(b, None, None),
+    );
+    conflict_free(
+        "one id, two addresses",
+        BASE,
+        &local,
+        &remote,
+        &remote,
+        &[("resources[resnew].git", Some(&l), Some(&r))],
+    );
+}
+
+#[test]
+fn a_link_that_becomes_a_repository_merges_as_the_kind_the_scalar_rule_gives() {
+    let as_repo = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\ngit = '{REPO}'\n"),
+    )]);
+    shortcut("local converts", BASE, &as_repo, BASE, &as_repo);
+    shortcut("remote converts", BASE, BASE, &as_repo, &as_repo);
+    let retitled_link = edit(&[("title = 'link'", "title = 'renamed'")]);
+    let expected = as_repo.replace("title = 'link'", "title = 'renamed'");
+    conflict_free(
+        "convert and retitle",
+        BASE,
+        &as_repo,
+        &retitled_link,
+        &expected,
+        &[],
+    );
+    conflict_free(
+        "retitle and convert",
+        BASE,
+        &retitled_link,
+        &as_repo,
+        &expected,
+        &[],
+    );
+
+    // When the remote side converted, its kind wins over a local edit of the url.
+    let new_url = edit(&[(
+        "url = 'https://example.org/a'",
+        "url = 'https://example.org/a2'",
+    )]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        new_url.as_bytes(),
+        as_repo.as_bytes(),
+    );
+    assert_eq!(
+        merged.conflicts,
+        [Conflict {
+            key: "resources[res001].url".into(),
+            local: Some("https://example.org/a2".into()),
+            remote: Some(String::new()),
+        }]
+    );
+    let item = Item::parse(&merged.bytes).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.resources[0].url, "");
+    assert_eq!(item.resources[0].git.as_deref(), Some(REPO));
+}
+
+#[test]
+fn a_result_with_two_kinds_or_none_is_the_unmergeable_pair() {
+    // The local side turned the link into a repository, the remote side edited its url: the url
+    // of the remote side wins and the result would carry both keys.
+    let as_repo = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\ngit = '{REPO}'\n"),
+    )]);
+    let new_url = edit(&[(
+        "url = 'https://example.org/a'",
+        "url = 'https://example.org/a2'",
+    )]);
+    unmergeable(
+        "link to repository against a new url",
+        BASE,
+        &as_repo,
+        &new_url,
+    );
+
+    // A repository turned into a link against a new branch: the triple of the remote side wins.
+    let base = repo_base();
+    let to_link = retitled(
+        &base,
+        &format!("git = '{REPO}'\ngit_ref = 'main'\n"),
+        "url = 'https://example.org/c'\n",
+    );
+    let moved = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    unmergeable("repository to link", &base, &to_link, &moved);
+
+    // A link turned into a file on one side and into a repository on the other.
+    let as_file = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\nfile = '{H2}'\n"),
+    )]);
+    unmergeable("file against repository", BASE, &as_file, &as_repo);
+    unmergeable("repository against file", BASE, &as_repo, &as_file);
+
+    // A whole-file edit that gives one resource two kinds, against an unrelated edit.
+    let both = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\nurl = 'https://example.org/a'\ngit = '{REPO}'\n"),
+    )]);
+    let retitled_link = edit(&[("title = 'link'", "title = 'renamed'")]);
+    unmergeable("two kinds written by hand", BASE, &both, &retitled_link);
+
+    // A base that has two kinds, and two sides that each drop one: nothing is left.
+    let hand_made = both.clone();
+    unmergeable("no kind is left", &hand_made, &as_repo, BASE);
+}
+
+#[test]
+fn a_stray_git_ref_and_an_unknown_key_beside_git_survive_a_merge() {
+    // `git_ref` on a link, with no `git`, is an unknown key: it merges as one.
+    let stray = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        "id = 'res001'\nurl = 'https://example.org/a'\ngit_ref = 'main'\n",
+    )]);
+    let retitled_link = edit(&[("title = 'link'", "title = 'renamed'")]);
+    let expected = stray.replace("title = 'link'", "title = 'renamed'");
+    conflict_free(
+        "stray ref local",
+        BASE,
+        &stray,
+        &retitled_link,
+        &expected,
+        &[],
+    );
+    conflict_free(
+        "stray ref remote",
+        BASE,
+        &retitled_link,
+        &stray,
+        &expected,
+        &[],
+    );
+    let merged = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        stray.as_bytes(),
+        retitled_link.as_bytes(),
+    );
+    let item = Item::parse(&merged.bytes).unwrap();
+    assert_eq!(item.resources[0].git, None);
+    assert_eq!(item.resources[0].git_ref, None);
+    assert!(!item.needs_schema_3());
+    assert_eq!(
+        String::from_utf8(merged.bytes)
+            .unwrap()
+            .matches("git_ref = \"main\"")
+            .count(),
+        1
+    );
+
+    // `git_web` beside `git` is an unknown key too: it merges beside a new branch.
+    let base = repo_base();
+    let web = retitled(
+        &base,
+        "title = 'code'",
+        "git_web = 'https://example.org/x'\ntitle = 'code'",
+    );
+    let moved = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    let expected = retitled(&web, "git_ref = 'main'", "git_ref = 'dev'");
+    conflict_free("git_web local", &base, &web, &moved, &expected, &[]);
+    conflict_free("git_web remote", &base, &moved, &web, &expected, &[]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        web.as_bytes(),
+        moved.as_bytes(),
+    );
+    let item = Item::parse(&merged.bytes).unwrap();
+    assert!(item.resources[2].extra.contains_key("git_web"));
+}
+
+#[test]
+fn a_stored_address_that_fails_its_check_merges_and_is_written_back_byte_for_byte() {
+    let hostile = "--upload-pack=touch /tmp/x";
+    let base = retitled(&repo_base(), REPO, hostile);
+    let new_title = retitled(&base, "title = 'code'", "title = 'Source'");
+    let moved = retitled(&base, "git_ref = 'main'", "git_ref = 'dev'");
+    let both = retitled(&new_title, "git_ref = 'main'", "git_ref = 'dev'");
+    conflict_free("hostile address", &base, &new_title, &moved, &both, &[]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        new_title.as_bytes(),
+        moved.as_bytes(),
+    );
+    assert_eq!(
+        repository(&merged.bytes, "resrep"),
+        (Some(hostile.into()), Some("dev".into()), None)
+    );
+    // Both sides with another hostile address: the remote one wins and is kept as it is.
+    let local = retitled(&base, hostile, "file:///etc/passwd");
+    let remote = retitled(&base, hostile, "ext::sh -c x");
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(
+        repository(&merged.bytes, "resrep"),
+        (Some("ext::sh -c x".into()), Some("main".into()), None)
+    );
+    assert_eq!(merged.conflicts.len(), 1);
+    assert_eq!(merged.conflicts[0].key, "resources[resrep].git");
+}
+
+fn any_variant(n: usize) -> Option<String> {
+    let entry = match n {
+        0..=7 => return variant(n),
+        8 => format!("git = '{REPO}'\n"),
+        9 => format!("git = '{REPO}'\ngit_ref = 'main'\n"),
+        10 => format!("git = '{REPO}'\ngit_ref = 'main'\ngit_pin = '{PIN1}'\n"),
+        11 => format!("git = '{REPO}'\ngit_ref = 'dev'\ntitle = 't'\n"),
+        _ => format!("git = '{REPO}'\ngit_ref = 'main'\ngit_pin = '{PIN2}'\n"),
+    };
+    Some(format!("[[resources]]\nid = 'resvar'\n{entry}"))
+}
+
+#[test]
+fn every_merged_resource_of_link_file_and_repository_variants_has_one_kind_and_one_triple() {
+    let doc = |n: usize| match any_variant(n) {
+        Some(entry) => with_entry(BASE, &entry),
+        None => BASE.to_owned(),
+    };
+    let triple = |bytes: &[u8]| {
+        Item::parse(bytes)
+            .unwrap()
+            .resources
+            .iter()
+            .find(|r| r.id == "resvar")
+            .map(|r| (r.git.clone(), r.git_ref.clone(), r.git_pin.clone()))
+            .unwrap_or_default()
+    };
+    let mut unmergeable_cases = 0;
+    let mut merged_cases = 0;
+    let mut repositories = 0;
+    for b in 0..13 {
+        for l in 0..13 {
+            for r in 0..13 {
+                let (base, local, remote) = (doc(b), doc(l), doc(r));
+                let merged = merge3(
+                    DocKind::Item,
+                    Some(base.as_bytes()),
+                    local.as_bytes(),
+                    remote.as_bytes(),
+                );
+                let name = format!("base {b}, local {l}, remote {r}");
+                let parsed = Item::parse(&merged.bytes)
+                    .unwrap_or_else(|e| panic!("{name}: the result does not parse: {e}"));
+                assert_eq!(parsed.validate(), [], "{name}");
+                for resource in &parsed.resources {
+                    let kinds = usize::from(!resource.url.is_empty())
+                        + usize::from(resource.file.is_some())
+                        + usize::from(resource.git.is_some());
+                    assert_eq!(kinds, 1, "{name}: exactly one of url, file and git");
+                    assert!(
+                        resource.git.is_some()
+                            || (resource.git_ref.is_none() && resource.git_pin.is_none()),
+                        "{name}: a ref or a pin only with an address"
+                    );
+                }
+                if merged.conflicts.iter().any(|c| c.key == "*") {
+                    unmergeable_cases += 1;
+                    assert_eq!(merged.bytes, remote.as_bytes(), "{name}");
+                    assert_eq!(merged.conflicts.len(), 1, "{name}");
+                } else {
+                    merged_cases += 1;
+                    let merged_triple = triple(&merged.bytes);
+                    if merged_triple.0.is_some() {
+                        repositories += 1;
+                        let sides = [
+                            triple(base.as_bytes()),
+                            triple(local.as_bytes()),
+                            triple(remote.as_bytes()),
+                        ];
+                        assert!(
+                            sides.contains(&merged_triple),
+                            "{name}: the triple is one that a side wrote, not a mix"
+                        );
+                    }
+                    let canonical = parsed.to_bytes();
+                    let raw_shortcut = local == remote || base == remote || base == local;
+                    if !raw_shortcut {
+                        assert_eq!(merged.bytes, canonical, "{name}: canonical bytes");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        unmergeable_cases > 0,
+        "the loop reaches the unmergeable case"
+    );
+    assert!(merged_cases > unmergeable_cases);
+    assert!(repositories > 0, "the loop reaches merged repositories");
+}

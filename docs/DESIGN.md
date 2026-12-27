@@ -927,7 +927,10 @@ commit; it is an invented value.) The rules:
 
 1. **One of three.** A resource has exactly one of `url`, `file` and `git`. The reader fails
    (`FormatError::Field`) when it has none; more than one is a problem of `Item::validate`
-   (key `resources[n].git`, "a resource is a link, a file or a repository"). `Resource::kind()`
+   (key `resources[n].git`, "a resource is a link, a file or a repository"; a resource with
+   `file` and `url` and **no** `git` keeps the key `resources[n].file` and the sentence "a
+   resource is a link or a file" of rule 1 of the third block, which a v1.3 test asserts and
+   M12 does not change). `Resource::kind()`
    decides, in this order: `file` present is a file, else `git` present is a repository, else a
    link. A `git`, `git_ref` or `git_pin` that is not a string is unreadable, like a `url` that is
    not (the first class) **when the resource has `git`**; `git_ref` and `git_pin` of a resource

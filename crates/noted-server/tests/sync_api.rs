@@ -551,11 +551,10 @@ async fn streamed_limits_mismatch_and_disconnect_leave_no_files() {
     send(&app, request("GET", LOG), "", 404).await;
 }
 
-// The classifier's test-only stand-in for a key of level 3 (`store::required_schema`, debug
-// builds) is a path: the item with this id, which `ItemId::generate` does not make. No op creates
-// it, so a test places it by hand.
-const LEVEL_3_PATH: &str = "items/0000000000TESTSCHEMA300000.md";
-const LEVEL_3: &str = "+++\nid = \"0000000000TESTSCHEMA300000\"\nkind = \"note\"\ntitle = \"Level three\"\nposition = \"k\"\ncreated = \"2026-12-10T08:05:00Z\"\nupdated = \"2026-12-10T08:05:00Z\"\n+++\n\nA note.\n";
+// An item of level 3 is a note with a repository resource (`git`). No op creates one yet, so a
+// test places it by hand.
+const LEVEL_3_PATH: &str = "items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md";
+const LEVEL_3: &str = "+++\nid = \"01JF3Z8K4T9XQ2M7N5P6R8S0VW\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\n\n[[resources]]\nid = \"r4m7qa\"\ngit = \"git@example.org:team/noted_rs.git\"\ntitle = \"noted source\"\n+++\n\nA note.\n";
 
 fn raise_to_three(store: &Store) {
     let path = store.dir().join(LEVEL_3_PATH);
