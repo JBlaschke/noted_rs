@@ -2225,6 +2225,65 @@ fn an_answer_on_stdout_past_the_limit_is_an_error_and_nothing_of_it_comes_back()
 }
 
 #[test]
+fn a_status_answer_past_the_limit_comes_back_cut_to_the_limit_and_every_other_call_is_an_error() {
+    let sb = Sandbox::new("answer-c5");
+    let limit = limits::GIT_MAX_OUTPUT_BYTES;
+    // The headers of `status --porcelain=v2 --branch -z` first, then 300 KiB of entries, then a
+    // marker that a returned answer must not hold.
+    let header = "# branch.oid 0123456789abcdef0123456789abcdef01234567\0# branch.head main\0";
+    let entry = "1 .M N... 100644 100644 100644 aaaa bbbb file\0";
+    let body = r#"printf '# branch.oid 0123456789abcdef0123456789abcdef01234567\0# branch.head main\0'
+yes '1 .M N... 100644 100644 100644 aaaa bbbb file' | tr '\n' '\0' | head -c 307200
+echo marker-after-the-cut
+echo 'a line of stderr' >&2"#;
+    let calls = sb.calls_on(sb.fake_git(body), RID, Mode::Batch);
+    let real = RealGit::new();
+
+    let status = run(&real, &calls.status(Place::Clone).expect("status call"));
+    show("C5 with 300 KiB on stdout", &status);
+    let output = status.success();
+    let mut first = header.as_bytes().to_vec();
+    first.extend(entry.bytes().cycle().take(limit - header.len()));
+    assert_eq!(output.stdout.len(), limit);
+    assert_eq!(output.stdout, first, "not the first bytes of the answer");
+    // git was not stopped for it: it ended by itself and its stderr was read to the end.
+    assert_eq!(output.stderr_tail, ["a line of stderr"]);
+    assert_eq!(status.lines, ["a line of stderr"]);
+    assert!(
+        status.elapsed < Duration::from_secs(8),
+        "{:?}",
+        status.elapsed
+    );
+
+    let id = "a".repeat(40);
+    let at = Place::Clone;
+    let others = [
+        ("C0", calls.version()),
+        ("C1", sb.clone_call(&calls, ADDRESS, None)),
+        ("C2", calls.has_commit(at, "HEAD").expect("C2")),
+        ("C3", calls.fetch_tip(at, TipSource::Head).expect("C3")),
+        ("C3b", calls.fetch_commit(at, &id).expect("C3b")),
+        ("C4", calls.switch(at, &id).expect("C4")),
+        ("C6", calls.origin(at).expect("C6")),
+        ("C7", calls.orphan(at).expect("C7")),
+        ("C8", calls.ancestor(at, &id, "HEAD").expect("C8")),
+        ("C9", calls.count(at, &id, "HEAD").expect("C9")),
+        ("C10", calls.shallow(at).expect("C10")),
+    ];
+    for (name, call) in &others {
+        let ran = run(&real, call);
+        show(&format!("{name} with the same 300 KiB on stdout"), &ran);
+        let GitError::Io(text) = ran.error() else {
+            panic!("{name}: not an Io error: {:?}", ran.error());
+        };
+        assert_eq!(
+            text, "the answer on standard output was longer than 256 KiB and was not used",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn lines_end_at_newline_and_carriage_return_and_are_cleaned_and_a_last_line_without_one_comes() {
     let sb = Sandbox::new("lines");
     let call = sb.fake_call(
