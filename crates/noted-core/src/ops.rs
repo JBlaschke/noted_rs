@@ -27,9 +27,10 @@ use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::index::Index;
 use crate::item::Resource;
-use crate::item::{FormatError, Item, Kind, Problem};
+use crate::item::{FormatError, Item, Kind, Problem, ResourceKind};
 use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocPath;
+use crate::repository::{RepoInput, check_address, check_pin, check_ref};
 use crate::store::{BatchAction, BatchDoc, Change, Expect, Store, StoreError};
 use crate::todo::{Stage, StageStatus, Todo, TodoState};
 use crate::workflow::Workflow;
@@ -1307,7 +1308,13 @@ pub fn edit_resource(
 // Applies the patch and reports whether the resource differs afterwards.
 fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Result<bool, OpError> {
     let i = resource_index(item, resource)?;
-    let is_file = item.resources[i].file.is_some();
+    if item.resources[i].kind() == ResourceKind::Repository {
+        return Err(invalid(
+            &format!("resources[{i}].git"),
+            "a repository is not a link or a file; edit it as a repository",
+        ));
+    }
+    let is_file = item.resources[i].kind() == ResourceKind::File;
     if is_file && patch.url.is_some() {
         return Err(invalid(
             &format!("resources[{i}].url"),
@@ -1396,11 +1403,20 @@ pub fn set_archive(
     change(store, id, expect, actor, |item| {
         let i = resource_index(item, resource)?;
         let r = &mut item.resources[i];
-        if r.file.is_some() {
-            return Err(invalid(
-                &format!("resources[{i}].archive"),
-                "a file has no archived copy",
-            ));
+        match r.kind() {
+            ResourceKind::File => {
+                return Err(invalid(
+                    &format!("resources[{i}].archive"),
+                    "a file has no archived copy",
+                ));
+            }
+            ResourceKind::Repository => {
+                return Err(invalid(
+                    &format!("resources[{i}].archive"),
+                    "a repository has no archived copy",
+                ));
+            }
+            ResourceKind::Link => {}
         }
         let refreshed = r.archive != Some(*blob)
             || r.archived_at
@@ -1414,6 +1430,237 @@ pub fn set_archive(
             resource: resource.into(),
         }))
     })
+}
+
+/// What `add_repository` needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRepository {
+    /// The address and the branch or tag, as `RepoInput::parse` gives them.
+    pub input: RepoInput,
+    /// Optional title, one line.
+    pub title: Option<String>,
+    /// Optional Markdown note.
+    pub note: Option<String>,
+}
+
+/// What `edit_repository` changes; a `None` field is left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepositoryPatch {
+    /// The new address.
+    pub address: Option<String>,
+    /// The new branch or tag; `Some(None)`, or one of blanks, is the default branch.
+    pub git_ref: Option<Option<String>>,
+    /// `Some(None)`, or a title of blanks, removes the title.
+    pub title: Option<Option<String>>,
+    /// `Some(None)`, or a note of blanks, removes the note.
+    pub note: Option<Option<String>>,
+}
+
+/// The commit that `pin_repository` writes, with the address and the reference it was found for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinChange {
+    /// The address as the caller read it.
+    pub address: String,
+    /// The branch or tag as the caller read it.
+    pub git_ref: Option<String>,
+    /// `Some`: the commit to pin to; `None`: clear the pin.
+    pub pin: Option<String>,
+}
+
+fn trimmed(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|t| !t.is_empty())
+}
+
+// `Some(Some(_))` and `Some(None)` of a patch field, with the ends trimmed and blanks absent.
+fn cleaned(field: &Option<Option<String>>) -> Option<Option<&str>> {
+    field.as_ref().map(|v| v.as_deref().and_then(trimmed))
+}
+
+fn check_repository_title(i: usize, title: &str) -> Result<(), OpError> {
+    let key = format!("resources[{i}].title");
+    if title.contains(['\r', '\n']) {
+        return Err(invalid(&key, "expected one line"));
+    }
+    let max = crate::limits::MAX_TITLE_CHARS;
+    if title.chars().count() > max {
+        return Err(invalid(&key, format!("expected at most {max} characters")));
+    }
+    Ok(())
+}
+
+fn not_a_repository(i: usize, kind: ResourceKind) -> OpError {
+    let what = if kind == ResourceKind::File {
+        "a file"
+    } else {
+        "a link"
+    };
+    invalid(
+        &format!("resources[{i}].git"),
+        format!("{what} is not a repository"),
+    )
+}
+
+/// Adds a repository to an item and returns the new resource's id: the address and the branch
+/// or tag of `new`, its title and note, and no pin. One write that checks `expect`; the shared
+/// write path raises `noted.toml` to schema 3 in the same batch when the store is below it.
+/// The ends of every text are trimmed and a blank one is absent; the address and the reference
+/// are checked here (`resources[n].git`, `resources[n].git_ref`) and the address is stored as
+/// typed. A repository that equals one the item has is added again.
+pub fn add_repository(
+    store: &Store,
+    id: &ItemId,
+    new: NewRepository,
+    expect: Expect,
+    actor: &str,
+) -> Result<(String, Change), OpError> {
+    let mut resource_id = String::new();
+    let change = change(store, id, expect, actor, |item| {
+        let i = item.resources.len();
+        let address = new.input.address.trim();
+        check_address(address).map_err(|e| invalid(&format!("resources[{i}].git"), e))?;
+        let git_ref = new.input.git_ref.as_deref().and_then(trimmed);
+        if let Some(git_ref) = git_ref {
+            check_ref(git_ref).map_err(|e| invalid(&format!("resources[{i}].git_ref"), e))?;
+        }
+        let title = new.title.as_deref().and_then(trimmed);
+        if let Some(title) = title {
+            check_repository_title(i, title)?;
+        }
+        resource_id = fresh_id(item);
+        item.resources.push(Resource {
+            id: resource_id.clone(),
+            url: String::new(),
+            file: None,
+            git: Some(address.to_owned()),
+            git_ref: git_ref.map(str::to_owned),
+            git_pin: None,
+            title: title.map(str::to_owned),
+            note: new.note.as_deref().and_then(trimmed).map(str::to_owned),
+            archive: None,
+            archived_at: None,
+            extra: Default::default(),
+        });
+        Ok(None)
+    })?;
+    Ok((resource_id, change))
+}
+
+/// Changes the address, the branch or tag, the title and the note of a repository in one write
+/// that checks `expect`. A new address or reference is checked; a part that equals the stored
+/// one is not, so a stored address that fails its check stays byte for byte while the title or
+/// the note is edited. When the address or the reference changes, the pin is dropped in the
+/// same write. `Ok(None)`: the patch changes nothing and nothing is written.
+pub fn edit_repository(
+    store: &Store,
+    id: &ItemId,
+    resource: &str,
+    patch: RepositoryPatch,
+    expect: Expect,
+    actor: &str,
+) -> Result<Option<Change>, OpError> {
+    let (mut probe, seen) = checked_item(store, id, expect)?;
+    if !patch_repository(&mut probe, resource, &patch)? {
+        return Ok(None);
+    }
+    change(store, id, Expect::Hash(seen), actor, |item| {
+        patch_repository(item, resource, &patch)?;
+        Ok(None)
+    })
+    .map(Some)
+}
+
+// Applies the patch and reports whether the resource differs afterwards.
+fn patch_repository(
+    item: &mut Item,
+    resource: &str,
+    patch: &RepositoryPatch,
+) -> Result<bool, OpError> {
+    let i = resource_index(item, resource)?;
+    let r = &mut item.resources[i];
+    if r.kind() != ResourceKind::Repository {
+        return Err(not_a_repository(i, r.kind()));
+    }
+    let address = patch
+        .address
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| Some(*a) != r.git.as_deref().map(str::trim));
+    if let Some(address) = address {
+        check_address(address).map_err(|e| invalid(&format!("resources[{i}].git"), e))?;
+    }
+    let git_ref = cleaned(&patch.git_ref).filter(|g| *g != r.git_ref.as_deref().and_then(trimmed));
+    if let Some(Some(git_ref)) = git_ref {
+        check_ref(git_ref).map_err(|e| invalid(&format!("resources[{i}].git_ref"), e))?;
+    }
+    let title = cleaned(&patch.title).filter(|t| *t != r.title.as_deref());
+    if let Some(Some(title)) = title {
+        check_repository_title(i, title)?;
+    }
+    let note = cleaned(&patch.note).filter(|n| *n != r.note.as_deref());
+
+    let moved = address.is_some() || git_ref.is_some();
+    if let Some(address) = address {
+        r.git = Some(address.to_owned());
+    }
+    if let Some(git_ref) = git_ref {
+        r.git_ref = git_ref.map(str::to_owned);
+    }
+    if moved {
+        r.git_pin = None;
+    }
+    if let Some(title) = title {
+        r.title = title.map(str::to_owned);
+    }
+    if let Some(note) = note {
+        r.note = note.map(str::to_owned);
+    }
+    Ok(moved || title.is_some() || note.is_some())
+}
+
+/// Sets or clears the pin of a repository: the commit that its reference is pinned to. This is
+/// the only op that writes `git_pin`. One write that checks `expect`. The address and the
+/// reference of `change` must be the stored ones (`the reference changed`), so that a commit
+/// found for one reference is never written under another; the pin must pass `check_pin`.
+/// `Ok(None)`: the pin is what is stored and nothing is written.
+pub fn pin_repository(
+    store: &Store,
+    id: &ItemId,
+    resource: &str,
+    change: PinChange,
+    expect: Expect,
+    actor: &str,
+) -> Result<Option<Change>, OpError> {
+    let (mut probe, seen) = checked_item(store, id, expect)?;
+    if !set_pin(&mut probe, resource, &change)? {
+        return Ok(None);
+    }
+    self::change(store, id, Expect::Hash(seen), actor, |item| {
+        set_pin(item, resource, &change)?;
+        Ok(None)
+    })
+    .map(Some)
+}
+
+fn set_pin(item: &mut Item, resource: &str, change: &PinChange) -> Result<bool, OpError> {
+    let i = resource_index(item, resource)?;
+    let r = &mut item.resources[i];
+    if r.kind() != ResourceKind::Repository {
+        return Err(not_a_repository(i, r.kind()));
+    }
+    if r.git.as_deref() != Some(change.address.as_str()) || r.git_ref != change.git_ref {
+        return Err(invalid(
+            &format!("resources[{i}].git"),
+            "the reference changed",
+        ));
+    }
+    if let Some(pin) = &change.pin {
+        check_pin(pin).map_err(|e| invalid(&format!("resources[{i}].git_pin"), e))?;
+    }
+    if r.git_pin == change.pin {
+        return Ok(false);
+    }
+    r.git_pin = change.pin.clone();
+    Ok(true)
 }
 
 /// Reads a workflow and its hash; `None` when the store has no workflow with this slug.
