@@ -553,6 +553,13 @@ noted link — Add a link to an item
 noted attach — Attach a local file to an item as a resource
 noted unlink — Remove a link or a file from an item; the file's bytes stay in the store
 noted archive — Archive the links of an item into the store
+noted repo — Add, clone, update and inspect the git repositories of an item
+noted repo add — Add a repository to an item (runs no git)
+noted repo edit — Change a repository of an item (runs no git)
+noted repo clone — Clone a repository to this device, or move its clone to the pin
+noted repo update — Pin the tip of the branch and move the clone to it when nothing is lost
+noted repo status — Show where the clone stands against the pin (never uses the network)
+noted repo path — Print the directory of the clone and nothing else
 noted workflow — List, create and edit workflows
 noted workflow ls — List the workflows of the store
 noted workflow new — Create a workflow and open it in the editor
