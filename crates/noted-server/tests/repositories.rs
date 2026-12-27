@@ -10,7 +10,7 @@ use by_fixture::{Browser, Form, document};
 use dom_query::{Document, Selection};
 use noted_core::ops::{self, NewRepository, PinChange};
 use noted_core::repository::{RepoInput, check_address};
-use noted_core::{DocPath, Expect, Hash, Item, ItemId};
+use noted_core::{DocPath, Expect, Hash, Item, ItemId, Store};
 use std::fs;
 
 /// "Onboard new user: A. Lovelace" of `store-v12`: a todo with one link, `ref001`.
@@ -45,8 +45,8 @@ fn item_path(b: &Browser) -> std::path::PathBuf {
 }
 
 /// Adds a repository with the op, as a person with the CLI would, and returns its resource id.
-fn make(b: &Browser, address: &str, git_ref: Option<&str>, title: Option<&str>) -> String {
-    let (_, hash) = load(b);
+fn make_in(store: &Store, address: &str, git_ref: Option<&str>, title: Option<&str>) -> String {
+    let (_, hash) = ops::load_item(store, &item_id()).unwrap();
     let new = NewRepository {
         input: RepoInput {
             address: address.into(),
@@ -55,13 +55,17 @@ fn make(b: &Browser, address: &str, git_ref: Option<&str>, title: Option<&str>) 
         title: title.map(Into::into),
         note: None,
     };
-    ops::add_repository(&b.store, &item_id(), new, Expect::Hash(hash), "fixture")
+    ops::add_repository(store, &item_id(), new, Expect::Hash(hash), "fixture")
         .unwrap()
         .0
 }
 
-fn pin(b: &Browser, rid: &str, pin: &str) {
-    let (item, hash) = load(b);
+fn make(b: &Browser, address: &str, git_ref: Option<&str>, title: Option<&str>) -> String {
+    make_in(&b.store, address, git_ref, title)
+}
+
+fn pin_in(store: &Store, rid: &str, pin: &str) {
+    let (item, hash) = ops::load_item(store, &item_id()).unwrap();
     let r = item.resource(rid).unwrap();
     let change = PinChange {
         address: r.git.clone().unwrap(),
@@ -69,7 +73,7 @@ fn pin(b: &Browser, rid: &str, pin: &str) {
         pin: Some(pin.into()),
     };
     ops::pin_repository(
-        &b.store,
+        store,
         &item_id(),
         rid,
         change,
@@ -77,6 +81,10 @@ fn pin(b: &Browser, rid: &str, pin: &str) {
         "fixture",
     )
     .unwrap();
+}
+
+fn pin(b: &Browser, rid: &str, pin: &str) {
+    pin_in(&b.store, rid, pin);
 }
 
 fn stored(b: &Browser, rid: &str) -> noted_core::Resource {
@@ -943,4 +951,45 @@ async fn noted_server_does_not_link_noted_git_and_starts_no_process() {
     )
     .unwrap();
     assert!(!source.contains("std::process") && !source.contains("noted_git"));
+}
+
+/// Makes the copy of `store-v12` that `shots.mjs` looks at (WP-178): a pinned repository, one
+/// that is not pinned, an `http` one, and one whose stored address fails its check. Run by hand
+/// with `NOTED_SHOTS_STORE` set to an empty directory, then `noted serve` that directory.
+#[test]
+#[ignore = "writes the store that shots.mjs looks at; set NOTED_SHOTS_STORE to an empty directory"]
+fn make_the_store_that_the_shots_look_at() {
+    let dir = std::path::PathBuf::from(std::env::var("NOTED_SHOTS_STORE").unwrap());
+    assert!(
+        fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none()),
+        "{} is not empty",
+        dir.display()
+    );
+    let from =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12");
+    by_fixture::copy(&from, &dir);
+    let store = Store::open(&dir).unwrap();
+    let pinned = make_in(&store, ADDRESS, Some("main"), Some("Planning notes"));
+    pin_in(&store, &pinned, PIN);
+    make_in(&store, "owner/repo", None, None);
+    make_in(
+        &store,
+        "http://example.org/team/old.git",
+        Some("v1.2"),
+        Some("The old mirror"),
+    );
+    let broken = make_in(
+        &store,
+        "https://example.org/team/broken.git",
+        None,
+        Some("A broken one"),
+    );
+    let path = dir.join(DocPath::item(&item_id()).to_string());
+    let bytes = fs::read_to_string(&path).unwrap();
+    let edited = bytes.replace(
+        "git = \"https://example.org/team/broken.git\"",
+        "git = \"ext::sh -c touch${IFS}x\"",
+    );
+    assert_ne!(bytes, edited, "the hand edit of {broken} landed");
+    fs::write(&path, edited).unwrap();
 }
