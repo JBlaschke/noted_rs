@@ -25,13 +25,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1073,6 +1074,26 @@ fn run_by_hand(sb: &Sandbox, call: &GitCall) -> Output {
     command.output().expect("start git")
 }
 
+/// Takes `-c OPTION` out of the arguments of `call`; the runner would refuse the result.
+fn drop_option(call: &mut GitCall, option: &str) {
+    let at = call
+        .args_lossy()
+        .windows(2)
+        .position(|pair| pair[0] == "-c" && pair[1] == option)
+        .unwrap_or_else(|| panic!("the call carries no -c {option}"));
+    call.args.drain(at..at + 2);
+}
+
+/// Takes the argument `flag` out of `call`; the runner would refuse the result.
+fn drop_flag(call: &mut GitCall, flag: &str) {
+    let at = call
+        .args_lossy()
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("the call carries no {flag}"));
+    call.args.remove(at);
+}
+
 #[test]
 fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
     let sb = Sandbox::new("fetch-fsck");
@@ -1083,11 +1104,6 @@ fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
 
     let calls = sb.calls_on(process_path(), "fsck01", Mode::Batch);
     let call = sb.clone_call(&calls, ADDRESS, None);
-    let at = call
-        .args_lossy()
-        .windows(2)
-        .position(|pair| pair == ["-c", "fetch.fsckObjects=true"])
-        .expect("the clone call carries -c fetch.fsckObjects=true");
     let clone = run(&sb.runner(), &call);
     show("C1 clone (option url, [fetch] fsckObjects = false)", &clone);
     let output = clone.output();
@@ -1106,7 +1122,7 @@ fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
     // makes the clone, so that the configuration is what the pair overrides.
     let calls = sb.calls_on(process_path(), "fsck02", Mode::Batch);
     let mut call = sb.clone_call(&calls, ADDRESS, None);
-    call.args.drain(at..at + 2);
+    drop_option(&mut call, "fetch.fsckObjects=true");
     let plain = run_by_hand(&sb, &call);
     eprintln!(
         "control (the pair taken out): {:?} {}",
@@ -1117,6 +1133,311 @@ fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
     assert!(calls.new_dir().join(".git").exists());
     assert!(calls.new_dir().join(".gitmodules").exists());
     assert!(!marker.exists());
+}
+
+/// The head of the submodule `libsub` of the clone that `calls` made.
+fn submodule_head(sb: &Sandbox, calls: &Calls) -> String {
+    sb.git(&calls.new_dir().join("libsub"), &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_configured_submodule_recurse_does_not_move_a_submodule_on_c4() {
+    let sb = Sandbox::new("recurse");
+    // A submodule with two commits, and a superproject that points at the first and then at the
+    // second.
+    let sub = sb.root.join("subrepo");
+    fs::create_dir_all(&sub).expect("subrepo");
+    sb.git(&sub, &["init", "-q", "--initial-branch=main"]);
+    let write_sub = |name: &str| fs::write(sub.join(name), name).expect("write in the submodule");
+    write_sub("one");
+    sb.git(&sub, &["add", "-A"]);
+    sb.git(&sub, &["commit", "-q", "-m", "s1"]);
+    let s1 = sb.git(&sub, &["rev-parse", "HEAD"]);
+    write_sub("two");
+    sb.git(&sub, &["add", "-A"]);
+    sb.git(&sub, &["commit", "-q", "-m", "s2"]);
+    let s2 = sb.git(&sub, &["rev-parse", "HEAD"]);
+    sb.write(
+        ".gitmodules",
+        format!(
+            "[submodule \"libsub\"]\n\tpath = libsub\n\turl = file://{}\n",
+            sub.display()
+        )
+        .as_bytes(),
+    );
+    let mut heads = Vec::new();
+    for s in [&s1, &s2] {
+        sb.git(
+            &sb.work,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{s},libsub"),
+            ],
+        );
+        sb.git(&sb.work, &["add", ".gitmodules"]);
+        sb.git(&sb.work, &["commit", "-q", "-m", "superproject"]);
+        heads.push(sb.git(&sb.work, &["rev-parse", "HEAD"]));
+    }
+    let p1 = &heads[0];
+    sb.publish();
+    // The user's configuration asks for recursion everywhere (and lets git read a local url).
+    sb.use_source(
+        ADDRESS,
+        "[submodule]\n\trecurse = true\n[protocol \"file\"]\n\tallow = always\n",
+    );
+
+    // A clone at p2 whose submodule is populated at s2 (setup: the product never does this).
+    let populated = |rid: &str| {
+        let calls = sb.calls_on(process_path(), rid, Mode::Batch);
+        let clone = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None));
+        clone.success();
+        sb.git(&calls.new_dir(), &["submodule", "update", "--init"]);
+        assert_eq!(submodule_head(&sb, &calls), s2, "the setup is wrong");
+        calls
+    };
+
+    // The product's C4 moves the superproject to p1 and leaves the submodule where it is.
+    let calls = populated("subr01");
+    let c4 = run(&sb.runner(), &calls.switch(Place::New, p1).unwrap());
+    show("C4 switch (submodule.recurse = true in the config)", &c4);
+    c4.success();
+    assert_eq!(sb.git(&calls.new_dir(), &["rev-parse", "HEAD"]), *p1);
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s2,
+        "the product moved a submodule"
+    );
+
+    // The control: without the option and without the flag of the call, plain git moves it.
+    let calls = populated("subr02");
+    let mut call = calls.switch(Place::New, p1).unwrap();
+    drop_option(&mut call, "submodule.recurse=false");
+    drop_flag(&mut call, "--no-recurse-submodules");
+    let plain = run_by_hand(&sb, &call);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s1,
+        "the control did not recurse: the case shows nothing"
+    );
+
+    // The option alone, without the flag of the call, holds the submodule too.
+    let calls = populated("subr03");
+    let mut call = calls.switch(Place::New, p1).unwrap();
+    drop_flag(&mut call, "--no-recurse-submodules");
+    let by_the_option = run_by_hand(&sb, &call);
+    assert!(by_the_option.status.success(), "{by_the_option:?}");
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s2,
+        "-c submodule.recurse=false"
+    );
+}
+
+/// The number of packs of the clone that `calls` made.
+fn pack_count(calls: &Calls) -> usize {
+    fs::read_dir(calls.new_dir().join(".git/objects/pack"))
+        .expect("pack dir")
+        .map(Result::unwrap)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+        .count()
+}
+
+#[test]
+fn a_fetch_starts_no_gc_and_no_maintenance_whatever_the_configuration_asks() {
+    let sb = Sandbox::new("gc");
+    sb.commit(&[("README", "one\n")], "one");
+    sb.publish();
+    let trace = sb.root.join("trace2.txt");
+    // After a fetch that keeps its pack there are two packs where one is wanted, so that the
+    // `gc` task of the automatic maintenance has work. The strategy is named because newer git
+    // picks a repack by pack sizes otherwise, and that does not read `gc.auto`. `trace2` is
+    // read from the global configuration only, so the calls need no variable to be watched.
+    sb.use_source(
+        ADDRESS,
+        &format!(
+            "[gc]\n\tauto = 1\n\tautoPackLimit = 1\n\tautoDetach = false\n\
+             [maintenance]\n\tstrategy = gc\n[fetch]\n\tunpackLimit = 1\n\
+             [trace2]\n\tnormalTarget = {}\n",
+            trace.display()
+        ),
+    );
+    let mut n = 0;
+    // A fresh clone and a new commit at the source, then C3 with the options taken out of it
+    // (and run by hand then). What it did: the packs it left, and the commands that it started.
+    let mut fetch_after_dropping = |dropped: &[&str]| -> (usize, bool, bool) {
+        n += 1;
+        let calls = sb.calls_on(process_path(), &format!("gc{n:04}"), Mode::Batch);
+        run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None)).success();
+        assert_eq!(pack_count(&calls), 1, "the clone is not one pack");
+        sb.commit(&[(&format!("file{n}"), "x\n")], "next");
+        sb.publish();
+        let mut call = calls.fetch_tip(Place::New, TipSource::Head).unwrap();
+        for option in dropped {
+            drop_option(&mut call, option);
+        }
+        let _ = fs::remove_file(&trace);
+        if dropped.is_empty() {
+            run(&sb.runner(), &call).success();
+        } else {
+            let plain = run_by_hand(&sb, &call);
+            assert!(plain.status.success(), "{plain:?}");
+        }
+        let log = fs::read_to_string(&trace).expect("the trace2 log of the fetch");
+        assert!(log.contains("cmd_name fetch (fetch)"), "{log}");
+        (
+            pack_count(&calls),
+            log.contains("(fetch/maintenance)"),
+            log.contains("(fetch/maintenance/gc)"),
+        )
+    };
+    let product = fetch_after_dropping(&[]);
+    let control = fetch_after_dropping(&["gc.auto=0", "maintenance.auto=false"]);
+    let without_gc_auto = fetch_after_dropping(&["gc.auto=0"]);
+    let without_maintenance_auto = fetch_after_dropping(&["maintenance.auto=false"]);
+    eprintln!(
+        "(packs, maintenance started, gc started): product {product:?}, control {control:?}, \
+         only gc.auto taken out {without_gc_auto:?}, only maintenance.auto taken out \
+         {without_maintenance_auto:?}"
+    );
+    assert_eq!(
+        control,
+        (1, true, true),
+        "the control ran no gc: it shows nothing"
+    );
+    assert_eq!(
+        product,
+        (2, false, false),
+        "the product's fetch ran maintenance"
+    );
+    assert_eq!(
+        without_gc_auto,
+        (2, false, false),
+        "maintenance.auto=false does not hold"
+    );
+    assert_eq!(
+        without_maintenance_auto,
+        (2, true, false),
+        "gc.auto=0 does not hold"
+    );
+}
+
+/// A local server that answers every request with `401` and a `Basic` challenge, the one thing
+/// that makes git ask for a credential; it counts the requests it saw.
+struct Unauthorized {
+    port: u16,
+    seen: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Unauthorized {
+    fn start() -> Unauthorized {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking listener");
+        let port = listener.local_addr().expect("address").port();
+        let seen = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (counter, flag) = (seen.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        Unauthorized {
+            port,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn requests(&self) -> u32 {
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Unauthorized {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn a_configured_core_askpass_is_not_run_when_a_server_asks_for_a_credential() {
+    let sb = Sandbox::new("askpass");
+    let server = Unauthorized::start();
+    let address = format!("http://127.0.0.1:{}/team/repo.git", server.port);
+    let marker = sb.marker("askpass");
+    let askpass = sb.script(
+        "askpass.sh",
+        &format!("echo \"asked: $1\" >> {}\nexit 1", quoted(&marker)),
+    );
+    fs::write(
+        sb.home.join(".gitconfig"),
+        format!("[core]\n\taskPass = {}\n", askpass.display()),
+    )
+    .expect("write .gitconfig");
+
+    // The product: the server answered, and no program was asked for a credential.
+    let calls = sb.calls_on(process_path(), "ask001", Mode::Batch);
+    let clone = run(&sb.runner(), &sb.clone_call(&calls, &address, None));
+    show("C1 clone (a server that wants a credential)", &clone);
+    assert_ne!(clone.output().code, Some(0));
+    assert!(server.requests() > 0, "the server was never asked");
+    assert!(!marker.exists(), "core.askPass ran in the product's call");
+
+    // The control: the same call without the variables that stop a prompt and without the option
+    // runs the program of the configuration, so that the answer above is not the server's.
+    let without_the_variables = |rid: &str| {
+        let calls = sb.calls_on(process_path(), rid, Mode::Batch);
+        let mut call = sb.clone_call(&calls, &address, None);
+        call.env.retain(|(name, _)| {
+            name != OsStr::new("GIT_ASKPASS") && name != OsStr::new("SSH_ASKPASS")
+        });
+        call
+    };
+    let mut call = without_the_variables("ask002");
+    drop_option(&mut call, "core.askPass=");
+    let plain = run_by_hand(&sb, &call);
+    eprintln!(
+        "control (no variables, no option): {:?} {}",
+        plain.status.code(),
+        String::from_utf8_lossy(&plain.stderr).trim()
+    );
+    let asked = fs::read_to_string(&marker).expect("the control did not run core.askPass");
+    assert!(asked.contains("Username for"), "{asked:?}");
+    fs::remove_file(&marker).expect("remove the marker");
+
+    // The option alone, without the variables, holds it too.
+    let call = without_the_variables("ask003");
+    let by_the_option = run_by_hand(&sb, &call);
+    assert_ne!(by_the_option.status.code(), Some(0));
+    assert!(!marker.exists(), "-c core.askPass= does not hold");
 }
 
 #[test]
