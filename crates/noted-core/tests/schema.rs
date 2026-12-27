@@ -1400,3 +1400,299 @@ fn raise_schema_never_goes_down_and_leaves_a_consistent_schema_three_store_alone
     assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
     assert_eq!(files(s.dir()), snapshot);
 }
+
+// --- the stored format of a repository (M12, D50; WP-172b): what the classifier reads ---
+
+fn crlf(text: &str) -> String {
+    text.replace('\n', "\r\n")
+}
+
+// A note whose only resource list is an inline array of tables, which a person may write.
+fn inline_item(resources: &str) -> String {
+    format!(
+        "+++\nid = \"{REPO_ID}\"\nkind = \"note\"\ntitle = \"Where the design lives\"\nposition = \"k\"\ncreated = \"2026-12-14T09:30:00Z\"\nupdated = \"2026-12-14T09:40:00Z\"\nresources = [{resources}]\n+++\n\nA note.\n"
+    )
+}
+
+#[test]
+fn the_classifier_finds_git_however_the_key_is_written() {
+    let plain = level_three_item();
+    let address = "git@example.org:team/noted_rs.git";
+    let variants = [
+        ("bare key", plain.clone()),
+        ("no spaces", plain.replace(" = ", "=")),
+        ("quoted key", plain.replace("\ngit = ", "\n\"git\" = ")),
+        ("literal key", plain.replace("\ngit = ", "\n'git' = ")),
+        (
+            "escaped key",
+            plain.replace("\ngit = ", "\n\"g\\u0069t\" = "),
+        ),
+        (
+            "spaced quoted key",
+            plain.replace("\ngit = ", "\n\"git\"\t=\t"),
+        ),
+        ("CRLF", crlf(&plain)),
+        (
+            "CRLF, quoted key",
+            crlf(&plain.replace("\ngit = ", "\n\"git\" = ")),
+        ),
+        (
+            "inline table",
+            inline_item(&format!("{{ id = \"r4m7qa\", git = \"{address}\" }}")),
+        ),
+        (
+            "inline table, quoted key, after a link",
+            inline_item(&format!(
+                "{{ id = \"a1b2c3\", url = \"https://example.org/\" }}, {{ id = \"r4m7qa\", \"git\" = \"{address}\" }}"
+            )),
+        ),
+        (
+            "inline table, multi-line string",
+            inline_item(&format!(
+                "{{ id = \"r4m7qa\", title = \"\"\"a\nb\"\"\", git = \"{address}\" }}"
+            )),
+        ),
+    ];
+    for (name, text) in variants {
+        let bytes = text.as_bytes();
+        let path = level_three_path();
+        assert_eq!(required_schema(&path, bytes), 3, "{name}");
+        let item = Item::parse(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(item.validate(), [], "{name}");
+        assert!(item.needs_schema_3(), "{name}");
+        assert!(
+            item.resources
+                .iter()
+                .any(|r| r.git.as_deref() == Some(address)),
+            "{name}"
+        );
+
+        // Under a store that says 2 it is a finding, and `doctor --fix` raises exactly to 3.
+        let dir = copy_fixture("store-v12");
+        let s = Store::open(dir.path()).unwrap();
+        hand(&s, &path, bytes);
+        assert_eq!(
+            s.inconsistent_levels().unwrap(),
+            [(path.clone(), Hash::of(bytes), 3)],
+            "{name}"
+        );
+        let marker = DocPath::config();
+        let original = text_of(&s, &marker);
+        ops::raise_schema(&s, ACTOR).unwrap().unwrap();
+        assert_eq!(text_of(&s, &marker), with_schema(&original, 2, 3), "{name}");
+        assert!(s.inconsistent_levels().unwrap().is_empty(), "{name}");
+        assert_eq!(fs::read(s.dir().join(path.as_str())).unwrap(), bytes);
+    }
+}
+
+fn text_of(s: &Store, p: &DocPath) -> String {
+    text(s, p)
+}
+
+#[test]
+fn text_that_says_git_is_level_one_wherever_it_is_not_a_resource_key() {
+    let github = "https://github.com/example/git";
+    let cases = [
+        (
+            "a link to GitHub with git in every text",
+            repository_item(
+                REPO_ID,
+                &format!("url = \"{github}\"\ntitle = \"git\"\nnote = \"git = main, git_ref, git_pin\"\n"),
+            ),
+        ),
+        (
+            "git beside a link",
+            repository_item(
+                REPO_ID,
+                "url = \"https://example.org/\"\ngit_web = \"https://example.org/x\"\n",
+            ),
+        ),
+        (
+            "git as a key of the item",
+            level_three_item()
+                .replace("[[resources]]", "git = \"x\"\n\n[[resources]]")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+        (
+            "git as a table of the item",
+            level_three_item()
+                .replace("[[resources]]", "[git]\nref = \"main\"\n\n[[resources]]")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+        (
+            "git in the title and the body",
+            level_three_item()
+                .replace("Where the design lives", "git = x on GitHub")
+                .replace("A note.", "git = \"x\"\n\n[[resources]]\ngit = \"y\"\n")
+                .replace(
+                    "git = \"git@example.org:team/noted_rs.git\"\ngit_ref = \"main\"\ngit_pin = \"4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4\"\n",
+                    "url = \"https://example.org/\"\n",
+                ),
+        ),
+    ];
+    for (name, text) in cases {
+        let path = level_three_path();
+        let item = Item::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!item.needs_schema_3(), "{name}");
+        assert_eq!(item.validate(), [], "{name}");
+        assert_eq!(required_schema(&path, text.as_bytes()), 1, "{name}");
+        let dir = copy_fixture("store-basic");
+        let s = Store::open(dir.path()).unwrap();
+        hand(&s, &path, &text);
+        assert!(s.inconsistent_levels().unwrap().is_empty(), "{name}");
+        assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None, "{name}");
+    }
+}
+
+#[test]
+fn a_git_ref_or_git_pin_without_git_is_an_unknown_key_that_leaves_a_store_consistent() {
+    let link = repository_item(
+        REPO_ID,
+        "url = \"https://example.org/\"\ntitle = \"site\"\ngit_pin = \"zz\"\ngit_ref = \"main\"\n",
+    );
+    let item = Item::parse(link.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert!(!item.needs_schema_3());
+    let resource = &item.resources[0];
+    assert_eq!(
+        (
+            resource.git.as_deref(),
+            resource.git_ref.as_deref(),
+            resource.git_pin.as_deref()
+        ),
+        (None, None, None)
+    );
+    assert!(resource.extra.contains_key("git_ref") && resource.extra.contains_key("git_pin"));
+    assert_eq!(item.to_bytes(), link.as_bytes());
+    assert_eq!(required_schema(&level_three_path(), link.as_bytes()), 1);
+
+    for (fixture, start) in [("store-basic", 1), ("store-v12", 2)] {
+        let dir = copy_fixture(fixture);
+        let s = Store::open(dir.path()).unwrap();
+        let path = level_three_path();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        hand(&s, &path, &link);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+        assert!(s.inconsistent_docs().unwrap().is_empty());
+        assert_eq!(ops::raise_schema(&s, ACTOR).unwrap(), None);
+
+        // An op that edits the item keeps both keys and leaves the marker as it was.
+        let (_, hash) = ops::load_item(&s, &item.id).unwrap();
+        ops::update_item(
+            &s,
+            &item.id,
+            ItemPatch {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        let after = text(&s, &path);
+        assert!(after.contains("title = \"Renamed\""), "{after}");
+        assert!(after.contains("git_ref = \"main\"") && after.contains("git_pin = \"zz\""));
+        assert_eq!(text(&s, &marker), original);
+        assert_eq!(s.config().unwrap().schema, start);
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+
+        // A write of the whole file is carried as it is.
+        let bytes = format!("{after}\nmore text\n");
+        s.write(
+            &path,
+            bytes.as_bytes(),
+            Expect::Hash(Hash::of(after.as_bytes())),
+            ACTOR,
+        )
+        .unwrap();
+        assert_eq!(text(&s, &path), bytes);
+        assert_eq!(s.config().unwrap().schema, start);
+    }
+}
+
+#[test]
+fn an_address_that_fails_its_check_is_validated_and_written_back_byte_for_byte() {
+    let long = "x".repeat(5000);
+    let hostile: [(&str, Option<&str>, Option<&str>); 8] = [
+        ("--upload-pack=touch /tmp/x", None, None),
+        (
+            "--upload-pack=touch /tmp/x",
+            Some("--force"),
+            Some("not-a-hash"),
+        ),
+        ("file:///etc/passwd", None, None),
+        ("ext::sh -c x", Some("main"), None),
+        ("-oProxyCommand=x", None, Some("ZZZZ")),
+        ("", None, None),
+        ("a b\tc ' \" \\ d", None, None),
+        (long.as_str(), Some(long.as_str()), Some(long.as_str())),
+    ];
+    for (git, git_ref, git_pin) in hostile {
+        let mut keys = format!("git = {}\n", toml_string(git));
+        if let Some(git_ref) = git_ref {
+            keys.push_str(&format!("git_ref = {}\n", toml_string(git_ref)));
+        }
+        if let Some(git_pin) = git_pin {
+            keys.push_str(&format!("git_pin = {}\n", toml_string(git_pin)));
+        }
+        let text = repository_item(REPO_ID, &keys);
+        let item = Item::parse(text.as_bytes()).unwrap();
+        let label = &git[..git.len().min(30)];
+        assert_eq!(item.validate(), [], "{label}");
+        assert!(item.needs_schema_3(), "{label}");
+        let resource = &item.resources[0];
+        assert_eq!(resource.git.as_deref(), Some(git));
+        assert_eq!(resource.git_ref.as_deref(), git_ref);
+        assert_eq!(resource.git_pin.as_deref(), git_pin);
+        let canonical = item.to_bytes();
+        assert_eq!(Item::parse(&canonical).unwrap(), item, "{label}");
+
+        let dir = copy_fixture("store-basic");
+        let marker = dir.path().join("noted.toml");
+        let original = fs::read_to_string(&marker).unwrap();
+        fs::write(&marker, with_schema(&original, 1, 3)).unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let path = level_three_path();
+        s.write(&path, &canonical, Expect::Absent, ACTOR).unwrap();
+        let (bytes, hash) = s.read(&path).unwrap().unwrap();
+        assert_eq!(bytes, canonical, "{label}");
+        assert!(s.inconsistent_levels().unwrap().is_empty());
+
+        // An op that does not touch the resource writes the address back as it was.
+        ops::update_item(
+            &s,
+            &item.id,
+            ItemPatch {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        let (renamed, _) = ops::load_item(&s, &item.id).unwrap();
+        assert_eq!(renamed.resources, item.resources, "{label}");
+        assert_eq!(s.config().unwrap().schema, 3);
+    }
+}
+
+fn toml_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
