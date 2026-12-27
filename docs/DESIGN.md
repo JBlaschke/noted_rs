@@ -3406,9 +3406,10 @@ Rules:
   `NeedsSchema` (§7.2 "Retry"). The message of `Inconsistent` for a doc of level 2 is "PATH needs
   schema 2; run `noted doctor --fix` on the server store" (the local store on the local side); for a doc that
   needs schema 3 or more it is "PATH needs schema 3; the server store needs a version of noted
-  that has repositories before `noted doctor --fix` can raise it" (the local store on the local
-  side), because the build that runs that store is not known and may not know level 3 (M12,
-  WP-171). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
+  that has repositories before `noted doctor --fix` can raise it", because the build that runs
+  the server's store is not known and may not know level 3 (M12, WP-171); on the local side it is
+  "PATH needs schema 3; run `noted doctor --fix` on the local store", because the build that says
+  so has repositories (R172b-4). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
   and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
   `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays; it
   checks the install rules on the parked bytes before it writes `restore.before` or
