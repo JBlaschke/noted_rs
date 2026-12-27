@@ -42,18 +42,16 @@ pub(crate) fn prepare(ctx: &Ctx<'_>) -> Result<(), GitFailure> {
 }
 
 fn check_target(t: &Target) -> Result<(), GitFailure> {
-    let repo = Repository {
+    let address_only = Repository {
         address: &t.address,
-        git_ref: t.git_ref.as_deref(),
-        pin: t.pin.as_deref(),
+        git_ref: None,
+        pin: None,
     };
-    repo.kind()
-        .map_err(|error| GitFailure::BadValue(format!("this address fails its check: {error}")))?;
-    if repo.clone_address().is_none() {
-        return Err(GitFailure::BadValue(
-            "this address fails its check; nothing was run".to_string(),
-        ));
-    }
+    let address_failed =
+        |error: String| GitFailure::BadValue(format!("this address fails its check: {error}"));
+    address_only
+        .kind()
+        .map_err(|error| address_failed(error.to_string()))?;
     if let Some(git_ref) = &t.git_ref {
         check_ref(git_ref).map_err(|error| {
             GitFailure::BadValue(format!("this reference fails its check: {error}"))
@@ -62,6 +60,18 @@ fn check_target(t: &Target) -> Result<(), GitFailure> {
     if let Some(pin) = &t.pin {
         check_pin(pin)
             .map_err(|error| GitFailure::BadValue(format!("this pin fails its check: {error}")))?;
+    }
+    let repo = Repository {
+        address: &t.address,
+        git_ref: t.git_ref.as_deref(),
+        pin: t.pin.as_deref(),
+    };
+    repo.kind()
+        .map_err(|error| address_failed(error.to_string()))?;
+    if repo.clone_address().is_none() {
+        return Err(GitFailure::BadValue(
+            "this address fails its check; nothing was run".to_string(),
+        ));
     }
     Ok(())
 }
