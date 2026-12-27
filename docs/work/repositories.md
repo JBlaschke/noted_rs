@@ -77,7 +77,7 @@ M12 adds six rules of its own, and every package states which of them it can bre
 * **R4. `noted` never deletes, resets, cleans or overwrites anything in a clone** except a
   directory it made a moment ago and has not finished (`.new-*`, §5.3). It never runs `git push`,
   `commit`, `merge`, `rebase`, `pull`, `reset`, `clean`, `stash`, `gc` or `config` **with a write**
-  (C6 runs `config --local --get remote.origin.url`, a read of one key, §6.4; R170-5).
+  (C6 runs `config --local --get-all -z remote.origin.url`, a read of one key, §6.4; R170-5).
 * **R5. The pin moves only by an explicit request** (`noted repo update` or `--to COMMIT`, the
   TUI's `u`), never by clone, status, sync or an edit of another key; an edit of the address or
   the branch drops it (§3.4).
@@ -760,7 +760,7 @@ as lists):
 | C3b | fetch a commit | `G(X) HARDEN fetch --no-recurse-submodules --no-tags --refmap= --progress -- origin +PIN:refs/noted/pin` (only when the pin is not in the clone after C3; a server that does not serve a commit by id refuses; on `file://` it worked, F7) | **yes** |
 | C4 | move | `G(X) HARDEN switch --quiet --detach --no-recurse-submodules --no-overwrite-ignore -- COMMIT^{commit}` (the flag makes git **refuse** to overwrite an ignored file or directory that the target tracks; without it git overwrote: §7.3a, rows 1 and 2; `^{commit}` makes git read `COMMIT` as an object name, so a branch of the clone named like it does not take over: §6.2a) | no |
 | C5 | state | `G(X) HARDEN status --porcelain=v2 --branch -z --untracked-files=no --ignore-submodules=all` | no |
-| C6 | origin | `G(X) HARDEN config --local --get -z remote.origin.url` (rc 1: none) | no |
+| C6 | origin | `G(X) HARDEN config --local --get-all -z remote.origin.url` (rc 1: none) | no |
 | C7 | orphan test | `G(X) HARDEN for-each-ref --contains=HEAD --count=1 --format=%(refname) refs/heads refs/tags refs/remotes refs/noted` (the four patterns are constants; empty: no ref that a person or `noted` keeps holds HEAD) | no |
 | C8 | ancestor | `G(X) HARDEN merge-base --is-ancestor A B` (rc 0 yes, 1 no) | no |
 | C9 | count | `G(X) HARDEN rev-list --count PIN..HEAD` and `HEAD..PIN` (`status`'s "ahead by N") | no |
@@ -1506,7 +1506,7 @@ only that every action is reachable. Safari and Firefox are not run (Q13).
    passed), the mode (batch or interactive), the timeout of each call, **that every call recorded by any
    action is one of C0 to C10 and nothing else: the subcommand is one of `--version`, `clone`,
    `rev-parse`, `fetch`, `switch`, `status`, `config`, `for-each-ref`, `merge-base`, `rev-list`,
-   and a `config` call has exactly the vector of C6 (`--local --get -z remote.origin.url`), so a
+   and a `config` call has exactly the vector of C6 (`--local --get-all -z remote.origin.url`), so a
    later change that adds a write of the configuration or a `push` fails here (R4 says "`config`
    with a write", and C6 is not one)**, the order of actions
    (§7.2, §7.3), the one `pin_repository` call and its `Expect::Hash`, a stale write, a failure
