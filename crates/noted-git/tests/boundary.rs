@@ -1,8 +1,7 @@
 //! Who may depend on `noted-git`, and who starts `git` (`DESIGN.md` §5.8, D53, R1): read from the
-//! manifests, `Cargo.lock` and the sources, with no process and no network.
-//!
-//! The assertions that `RealGit::new()` allows exactly `http:https:ssh` and that neither `noted`
-//! nor `noted-tui` names `for_tests` belong to WP-174b.
+//! manifests, `Cargo.lock` and the sources, with no network. One case starts a script that is
+//! named `git` and prints a variable (`real_git_new_allows_exactly_http_https_ssh`); no case
+//! starts the `git` of the machine (`real_git.rs` does that).
 
 #![forbid(unsafe_code)]
 
@@ -224,4 +223,91 @@ fn the_sources_of_noted_git_hold_no_unsafe_and_start_no_shell() {
         }
     }
     assert!(read(&crates_dir().join("noted-git/src/lib.rs")).contains("#![forbid(unsafe_code)]"));
+}
+
+#[test]
+fn real_rs_is_the_one_file_that_starts_a_process_and_it_starts_git() {
+    let mut files = Vec::new();
+    rust_files(&crates_dir().join("noted-git/src"), &mut files);
+    let mut starters = Vec::new();
+    for file in files {
+        let text = read(&file);
+        if text.contains("Command::new(") {
+            starters.push((file, text));
+        }
+    }
+    assert_eq!(
+        starters.len(),
+        1,
+        "{:?}",
+        starters.iter().map(|s| &s.0).collect::<Vec<_>>()
+    );
+    let (file, text) = &starters[0];
+    assert!(
+        file.ends_with("noted-git/src/real.rs"),
+        "{}",
+        file.display()
+    );
+    assert_eq!(text.matches("Command::new(").count(), 1);
+    assert!(text.contains("Command::new(\"git\")"));
+}
+
+#[test]
+fn no_crate_but_noted_git_names_the_runner_of_tests() {
+    for name in crate_names() {
+        if name == "noted-git" {
+            continue;
+        }
+        let mut files = Vec::new();
+        rust_files(&crates_dir().join(&name).join("src"), &mut files);
+        if name == "noted" || name == "noted-tui" {
+            rust_files(&crates_dir().join(&name).join("tests"), &mut files);
+        }
+        for file in files {
+            let text = read(&file);
+            for word in ["for_tests", "TestSetup"] {
+                assert!(
+                    !text.contains(word),
+                    "{} names {word}, the runner of the tests of noted-git",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn real_git_new_allows_exactly_http_https_ssh() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use noted_core::ItemId;
+    use noted_git::{Calls, Cancel, GitRunner, Mode, RealGit};
+
+    let root = fs::canonicalize(std::env::temp_dir())
+        .expect("temp dir")
+        .join(format!("noted-git-boundary-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let bin = root.join("bin");
+    let store = root.join("store");
+    fs::create_dir_all(&bin).expect("bin dir");
+    fs::create_dir_all(store.join(".noted/repos")).expect("repos dir");
+    let script = bin.join("git");
+    fs::write(&script, "#!/bin/sh\necho \"$GIT_ALLOW_PROTOCOL\"\n").expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let calls = Calls::with_lookup(
+        &store,
+        &ItemId::from_parts(1_700_000_000_000, 7),
+        "abc123",
+        Mode::Batch,
+        &|name| (name == "PATH").then(|| path.clone().into()),
+    )
+    .expect("calls");
+    let output = RealGit::new()
+        .run(&calls.version(), &Cancel::new(), &mut |_| {})
+        .expect("the script ran");
+    assert_eq!(output.stdout, b"http:https:ssh\n");
+    fs::remove_dir_all(&root).expect("remove temp dir");
 }
