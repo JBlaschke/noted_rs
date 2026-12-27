@@ -1884,6 +1884,7 @@ dependencies = [
  "jiff",
  "noted-archive",
  "noted-core",
+ "noted-git",
  "noted-server",
  "noted-sync",
  "noted-tui",
@@ -1951,6 +1952,15 @@ dependencies = [
  "tracing",
  "ulid",
  "whoami",
+]
+
+[[package]]
+name = "noted-git"
+version = "0.1.0"
+dependencies = [
+ "noted-core",
+ "rustix",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2035,6 +2045,7 @@ dependencies = [
  "jiff",
  "noted-archive",
  "noted-core",
+ "noted-git",
  "noted-highlight",
  "noted-sync",
  "open",

@@ -4755,21 +4755,38 @@ pub trait GitRunner: Send + Sync {
 pub struct RealGit;                       // RealGit::new(): GIT_ALLOW_PROTOCOL = `http:https:ssh`, exactly;
                                           // RealGit::for_tests(TestSetup): adds `file`, for tests only
 pub struct FakeGit { /* a queue of answers, a log of the calls */ }   // not behind a feature: other crates' tests use it
+                                          // new(), with_answers(..), push(a), calls(), kinds(), unused(); `run` logs, runs `audit`
+                                          // (a call that is not C0 to C10 is `GitError::NotAllowed`, the answer stays), then answers
+pub struct FakeAnswer { pub result: Result<GitOutput, GitError>, pub progress: Vec<String>, pub expect: Option<CallKind> }
+                                          // ok(stdout), code(n, stderr), signalled(stderr), error(e), .with_progress(..), .expecting(kind)
 pub enum Mode { Batch, Interactive }      // Copy; choose_mode(flag, stdin_is_tty, stderr_is_tty) -> Mode, pure
 pub enum CallKind { Version, Clone, HasCommit, FetchTip, FetchCommit, Switch, State, Origin, Orphan, Ancestor, Count, Shallow }
 pub struct GitArg(/* OsString */);        // GitArg::flag(&'static str); GitArg::value(&str) refuses a leading '-'
 pub struct GitCall { pub kind: CallKind, pub args: Vec<GitArg>, pub dir: PathBuf,
-                     pub env: Vec<(OsString, OsString)>, pub mode: Mode, pub timeout: Duration }
+                     pub env: Vec<(OsString, OsString)>, pub mode: Mode, pub timeout: Duration,
+                     pub size_watch: Option<SizeWatch> }   // WP-174a: `Some` on C1 in batch mode only, else `None`
+pub struct SizeWatch { pub dir: PathBuf, pub max_bytes: u64 }   // the directory whose size WP-174b's supervisor reads (`N`) and its limit
 pub struct GitOutput { pub code: Option<i32>, pub stdout: Vec<u8>, pub stderr_tail: Vec<String> }
 pub struct Cancel(/* Arc<AtomicBool> */); // new(), cancel(), is_cancelled()
+pub enum GitError { Spawn(String), Io(String), Stopped, TimedOut(Duration), TooBig(u64),
+                    NotAllowed(String), NoAnswer }   // what a runner returns; `From<GitError> for GitFailure`
 pub fn clean_line(raw: &str) -> String;   // pure: CSI, OSC, every control, bidi controls, 300 characters (§6.7 of the design doc)
+pub fn explain(output: &GitOutput, ctx: &Explain<'_>) -> GitFailure;   // WP-174a: the sentence of §6.9 for a failed call (Explain: host, git_ref, item, rid)
+pub fn check_version(stdout: &[u8]) -> Result<(u32, u32), GitFailure>;  // WP-174a: C0's answer; below 2.30 is refused with a sentence
+// GitCall::args_lossy() -> Vec<String> and GitCall::env_value(name) -> Option<&OsStr> are for tests and logs; GitArg::as_os_str()
 
 pub struct Target { pub item: ItemId, pub rid: String, pub address: String,
                     pub git_ref: Option<String>, pub pin: Option<String>, pub hash: Hash }
 pub struct CloneOptions { pub depth: Option<u32>, pub max_bytes: Option<u64>, pub mode: Mode }
 pub struct UpdateOptions { pub to: Option<String>, pub mode: Mode }
-pub enum CloneState { NoClone, Broken, Elsewhere { origin: String }, NoPin, AtPin { branch: Option<String>, tracked_changes: bool },
-                      Behind(u64), Ahead(u64), Diverged, PinMissing }   // Display writes the sentence; flags: shallow, head on no ref, an operation in progress (rebase, merge, cherry-pick, revert, bisect)
+pub enum CloneState { NoClone, Broken, Elsewhere { origin: String, expected: String }, NoPin { flags: CloneFlags },
+                      AtPin { commit: String, branch: Option<String>, flags: CloneFlags },
+                      Behind { by: u64, flags: CloneFlags }, Ahead { by: u64, flags: CloneFlags },
+                      Diverged { head: String, pin: String, flags: CloneFlags },
+                      PinMissing { pin: String, flags: CloneFlags } }   // Display writes the sentence (WP-174a)
+pub struct CloneFlags { pub tracked_changes: bool, pub head_on_no_ref: bool, pub shallow: bool,
+                        pub operation: Option<Operation> }   // Copy, Default; what is true of a clone that has one
+pub enum Operation { Rebase, Merge, CherryPick, Revert, Bisect }   // Display: "a rebase", "a merge", …
 pub enum CloneOutcome { Cloned { commit: String, pinned: bool }, Moved { commit: String }, AlreadyAtPin, NotMoved(String), PinMissing }
 pub enum UpdateOutcome { Pinned { commit: String, moved: bool }, AlreadyTip, PinnedNotMoved { commit: String, why: String } }
 pub enum GitReport { Cloned(CloneOutcome), Updated(UpdateOutcome), State(CloneState) }
@@ -4780,7 +4797,38 @@ pub fn clone_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts:
     cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<CloneOutcome, GitFailure>;
 pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts: UpdateOptions,
     cancel: &Cancel, progress: &mut dyn FnMut(&str)) -> Result<UpdateOutcome, GitFailure>;
+
+// WP-174a: the builders of C0 to C10 and the environment (pure; none starts a process)
+pub struct Calls { /* the clone's name ITEMID-RID, STORE/.noted/repos, the two environments */ }
+impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other call is batch
+             pub fn new(store_dir: &Path, item: &ItemId, rid: &str, mode: Mode) -> Result<Calls, GitFailure>;   // this process's environment
+             pub fn with_lookup(store_dir: &Path, item: &ItemId, rid: &str, mode: Mode,
+                                lookup: &dyn Fn(&str) -> Option<OsString>) -> Result<Calls, GitFailure>;   // tests
+             pub fn version(&self) -> GitCall;                                                              // C0
+             pub fn clone_new(&self, repo: &Repository<'_>, depth: Option<u32>, max_bytes: Option<u64>) -> Result<GitCall, GitFailure>;  // C1
+             pub fn has_commit(&self, at: Place, commit: &str) -> Result<GitCall, GitFailure>;              // C2
+             pub fn fetch_tip(&self, at: Place, source: TipSource<'_>) -> Result<GitCall, GitFailure>;      // C3
+             pub fn fetch_commit(&self, at: Place, pin: &str) -> Result<GitCall, GitFailure>;               // C3b
+             pub fn switch(&self, at: Place, commit: &str) -> Result<GitCall, GitFailure>;                  // C4
+             pub fn status(&self, at: Place) -> Result<GitCall, GitFailure>;                                // C5
+             pub fn origin(&self, at: Place) -> Result<GitCall, GitFailure>;                                // C6
+             pub fn orphan(&self, at: Place) -> Result<GitCall, GitFailure>;                                // C7
+             pub fn ancestor(&self, at: Place, ancestor: &str, descendant: &str) -> Result<GitCall, GitFailure>;  // C8
+             pub fn count(&self, at: Place, from: &str, to: &str) -> Result<GitCall, GitFailure>;           // C9 (FROM..TO)
+             pub fn shallow(&self, at: Place) -> Result<GitCall, GitFailure>;                               // C10
+             /* repos_dir, clone_dir, new_dir, lock_path: the paths of item 7 */ }
+pub enum Place { Clone, New }   pub enum TipSource<'a> { Branch(&'a str), Tag(&'a str), Head }
+pub fn command_env(mode: Mode, state_dir: &Path, lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)>;
+pub fn process_env(mode: Mode, state_dir: &Path) -> Vec<(OsString, OsString)>;   // command_env fed from std::env::var_os
+pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that is exactly one of C0 to C10; FakeGit runs it
 ```
+
+Two choices of WP-174a that the list above shows. The flags of a clone (`CloneFlags`, one value
+carried by every variant that describes a clone that exists) replace `AtPin`'s `tracked_changes`,
+so that `Behind`, `Ahead`, `Diverged`, `PinMissing` and `NoPin` can say them too. `GitCall::size_watch`
+is the only field that tells the supervisor which directory to measure. `command_env` takes the caller's
+environment as a lookup because setting a variable of this process needs `unsafe`, which the crate
+forbids; a test passes a table and reads the result.
 
 1. **Arguments.** A call is an argument vector, never a shell string. Every value that comes from a
    store, a typed text or a directory is a `GitArg::value`, which refuses a leading `-` a second
@@ -4849,7 +4897,10 @@ pub fn update_repository(runner: &dyn GitRunner, store: &Store, t: &Target, opts
    `refs/remotes/origin/*` (`repositories.md` §6.2a and §6.4). C7 counts only branches, tags, remote-tracking refs and
    `noted`'s own `refs/noted/tip` and `refs/noted/pin` (not `refs/stash` or `refs/bisect/*`, which
    do not keep work; `repositories.md` §6.4), so C3b writes `refs/noted/pin`.
-10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write;
+10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write
+    (WP-174a: `tests/calls.rs` the vector of each of C0 to C10 and what `GitArg::value` refuses, `tests/env.rs`
+    the environment of each mode and that no caller variable leaks, `tests/clean.rs` `clean_line` and the
+    sentences, `tests/boundary.rs` the manifests);
     `tests/real_git.rs` runs `RealGit::for_tests` against a local repository in a temporary
     directory, with no network, and needs `git` 2.30 or newer; `network_clone` is `#[ignore]`d.
 

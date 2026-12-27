@@ -20,6 +20,7 @@ noted-sync.workspace = true
 noted-archive.workspace = true
 noted-server.workspace = true
 noted-tui.workspace = true
+noted-git = { path = "../noted-git" }
 clap.workspace = true
 tokio.workspace = true
 serde.workspace = true
