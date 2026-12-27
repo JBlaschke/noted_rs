@@ -25,7 +25,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -1617,11 +1617,36 @@ fn leader_group(file: &Path) -> Group {
     Group::from_file(file, Duration::from_secs(1)).expect("the script wrote its group")
 }
 
+/// Prints the device and inode of the standard input of the script and of `/dev/null` (`stat`
+/// of GNU first, then the one of BSD and macOS), and what `cat` reads from the standard input.
+const STDIN_PROBE: &str = "id() { stat -L -c %d:%i \"$1\" 2>/dev/null || stat -L -f %d:%i \"$1\"; }
+echo \"stdin-id $(id /dev/stdin)\"
+echo \"null-id $(id /dev/null)\"
+echo \"stdin-bytes $(cat | wc -c | tr -d ' ')\"";
+
+/// Asserts that the probe saw `/dev/null` as standard input and read nothing from it.
+fn assert_stdin_is_dev_null(printed: &str) {
+    let find = |key: &str| {
+        printed
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no {key} line in {printed:?}"))
+    };
+    let (stdin_id, null_id) = (find("stdin-id "), find("null-id "));
+    assert!(
+        stdin_id.contains(':') && null_id.contains(':'),
+        "stat gave no ids: {printed:?}"
+    );
+    assert_eq!(stdin_id, null_id, "the child's stdin is not /dev/null");
+    assert_eq!(find("stdin-bytes "), "0", "the child read from stdin");
+}
+
 #[test]
 fn the_child_leads_a_group_of_its_own_in_batch_mode_and_reads_nothing_from_stdin() {
     let sb = Sandbox::new("group");
     let call = sb.fake_call(
-        "echo \"pid $$\"\necho \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"\necho \"stdin $(cat | wc -c | tr -d ' ')\"",
+        &format!("echo \"pid $$\"\necho \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"\n{STDIN_PROBE}"),
         Mode::Batch,
     );
     let ran = run(&RealGit::new(), &call);
@@ -1636,7 +1661,48 @@ fn the_child_leads_a_group_of_its_own_in_batch_mode_and_reads_nothing_from_stdin
         .expect("pgid");
     assert_eq!(pid, pgid, "{printed}");
     assert_ne!(pgid, getpgrp().as_raw_nonzero().get().to_string());
-    assert!(printed.contains("stdin 0\n"), "{printed}");
+    assert_stdin_is_dev_null(&printed);
+}
+
+const STDIN_TEST: &str = "the_child_gets_dev_null_as_stdin_whatever_the_test_process_has";
+
+fn role_stdin() {
+    let sb = Sandbox::make("stdin-role", false);
+    let ran = run(&RealGit::new(), &sb.fake_call(STDIN_PROBE, Mode::Batch));
+    assert_stdin_is_dev_null(&ran.stdout());
+    println!("ROLE-OK stdin");
+}
+
+/// The test harness may give this process `/dev/null` as stdin, and then a child that inherited
+/// it would look right. So the case starts the test binary again with a pipe that holds bytes as
+/// its stdin: a runner that let the child inherit would show that pipe to the probe.
+#[test]
+fn the_child_gets_dev_null_as_stdin_whatever_the_test_process_has() {
+    if std::env::var(ROLE).as_deref() == Ok("stdin") {
+        return role_stdin();
+    }
+    let exe = std::env::current_exe().expect("test binary");
+    let mut child = Command::new(&exe)
+        .args(["--exact", STDIN_TEST, "--nocapture", "--test-threads=1"])
+        .env(ROLE, "stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the test binary");
+    let mut pipe = child.stdin.take().expect("stdin pipe");
+    pipe.write_all(b"bytes that the git child must never read\n")
+        .expect("write to the pipe");
+    drop(pipe);
+    let out = child.wait_with_output().expect("wait for the test binary");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("ROLE-OK stdin"),
+        "the role failed:\n{stdout}\n{stderr}"
+    );
 }
 
 #[test]
@@ -1694,6 +1760,43 @@ fn a_missing_git_and_a_missing_directory_are_spawn_errors() {
         matches!(ran.error(), GitError::Spawn(text) if text.contains("does not exist")),
         "{:?}",
         ran.error()
+    );
+}
+
+#[test]
+fn an_escape_sequence_in_the_name_of_the_missing_directory_is_cleaned_out_of_the_spawn_error() {
+    let sb = Sandbox::new("spawn-clean");
+    // A store whose name holds a terminal title sequence and a bell; it is never created, so the
+    // start fails and the sentence names the directory.
+    let store = sb
+        .root
+        .join("store-\u{1b}]0;title\u{7}-end\u{1b}[31m!\u{1b}[0m");
+    let calls = Calls::with_lookup(
+        &store,
+        &item(),
+        RID,
+        Mode::Batch,
+        &sb.lookup(process_path()),
+    )
+    .expect("calls");
+    let call = calls.version();
+    assert!(
+        call.dir.as_os_str().as_encoded_bytes().contains(&0x1b),
+        "the case has no escape in the directory"
+    );
+    assert!(call.dir.ends_with(".noted/repos"));
+    let ran = run(&RealGit::new(), &call);
+    let GitError::Spawn(text) = ran.error() else {
+        panic!("not a Spawn error: {:?}", ran.error());
+    };
+    eprintln!("Spawn text: {text}");
+    assert!(
+        text.ends_with("store--end!/.noted/repos does not exist"),
+        "{text:?}"
+    );
+    assert!(
+        !text.chars().any(char::is_control),
+        "a control character is left: {text:?}"
     );
 }
 

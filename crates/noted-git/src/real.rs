@@ -787,6 +787,31 @@ mod sys {
             fs::remove_dir_all(&outside).unwrap();
         }
 
+        #[test]
+        fn the_text_of_an_io_error_and_of_a_spawn_error_is_cleaned() {
+            // An escape sequence, a title sequence with a bell, a carriage return and a newline.
+            let dirty =
+                || io::Error::other("bad \u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{7}thing\r\nnext");
+            let GitError::Io(text) = io_error(&dirty()) else {
+                panic!("not an Io error");
+            };
+            assert_eq!(text, "bad red thingnext");
+
+            let call = GitCall {
+                kind: CallKind::Version,
+                args: Vec::new(),
+                dir: std::path::PathBuf::from("/"),
+                env: Vec::new(),
+                mode: Mode::Batch,
+                timeout: Duration::ZERO,
+                size_watch: None,
+            };
+            let GitError::Spawn(text) = spawn_error(&dirty(), &call) else {
+                panic!("not a Spawn error");
+            };
+            assert_eq!(text, "bad red thingnext");
+        }
+
         fn tempfile_dir(name: &str) -> std::path::PathBuf {
             let dir = std::env::temp_dir().join(format!(
                 "noted-git-real-{name}-{}-{:?}",
