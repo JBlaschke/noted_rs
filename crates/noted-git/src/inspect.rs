@@ -8,7 +8,8 @@
 //! * C5 prints its `# branch.*` headers first, a few hundred bytes; a cut can only lose entries
 //!   behind them, and an answer as long as the bound is read as `tracked changes`. That check is
 //!   what makes the runner's exception safe.
-//! * C6 prints one value (it can print more only when a clone's configuration holds several).
+//! * C6 (`--get`) prints one value; it passes the bound only for a value longer than that (a
+//!   configuration edited by hand), and the action then stops with the sentence of the runner.
 //! * C7 is `--count=1`: one name, or nothing.
 //! * C2, C8, C9 and C10 print one id, nothing, one number and one word.
 

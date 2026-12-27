@@ -4969,7 +4969,10 @@ forbids; a test passes a table and reads the result.
       moves `refs/noted/tip` off the commit that `noted`'s own detached HEAD sits on and leaves
       that commit with no ref (git 2.54.0); a C7 run after it would call `noted`'s own HEAD the
       person's. After the fetch C5 and the six names are read again, and a detached HEAD at the
-      same commit as before keeps the verdict taken before (`history_rewritten_upstream_…`).
+      same commit as before keeps the verdict taken before (`history_rewritten_upstream_…`). That
+      verdict is not taken again after the fetch: a person who removes the only ref that holds a
+      detached HEAD while the fetch runs gets the move, and the commit is then held only by the
+      reflog of HEAD (a stronger re-check is not built).
     * **Order of an action.** The directory of the calls, C0, the checks of the stored values
       (the address alone, then the reference, then the pin, then the three together), the lock
       (`Busy` is `another noted process is working on this clone`, after C0 and before any other
@@ -4983,12 +4986,47 @@ forbids; a test passes a table and reads the result.
       a moment and a cancel is too late. An `update` that is stopped before its pin is written
       leaves the pin and the clone as they were; after the write a failed or stopped move is
       `PinnedNotMoved`. A `.new-ITEMID-RID` found at the start is removed by the next clone of the
-      same resource; one that is not a directory stops it.
-    * **Output that the runner may cut** (stdout is cut at `GIT_MAX_OUTPUT_BYTES` and no flag
-      says so). C5 prints its headers first, so a cut loses only entries after them and an answer
-      as long as the bound is read as tracked changes; a C6 value that was cut never equals an
-      address of at most `MAX_GIT_ADDRESS_BYTES`, so it reads as another origin; C7 has
-      `--count=1`; C2, C8, C9 and C10 print one id, nothing, one number and one word.
+      same resource; one that is not a directory stops it. A link that is put at `.new-ITEMID-RID`
+      while `git clone` runs is never followed by `noted`; if that clone is then stopped, git's own
+      cleanup of the directory it was given follows it. A `clone` whose pin write is refused as
+      stale (the item changed while git ran) keeps its clone and answers `NotMoved("the clone is
+      made at COMMIT; the item changed while git was running, so the pin was not written; noted
+      repo update pins the tip")`, with COMMIT the short id; the `Stale` failure of `update` is as
+      before.
+    * **The directories that an action reads.** `X` (the clone) and `X/.git` are read by
+      `symlink_metadata` in `find` at the start of every state read of `inspect`, `clone` and
+      `update`, before the first call that runs inside `X` (C0 does not): a link or a file at
+      either is a broken clone, and nothing follows it. `.new-ITEMID-RID` (`N`) is read
+      before `git clone` starts (`clear_stale`: a real directory is removed, a link or a file
+      stops the action), again right after `git clone` returns and right before the rename
+      (`check_new`: anything but a real directory stops the action and nothing at that name is
+      removed). A swap after a check is followed by the later calls of the same action, and `update`
+      does not read `X` again after its fetch (`recheck` runs C5 and C4 against what is at `X`
+      then). A local actor who can write `.noted/repos` can do the same by hand, and can write the
+      clone, its configuration and the pin directly.
+    * **What C5 does not see.** A file marked `assume-unchanged` or `skip-worktree` is not in its
+      answer, and a changed submodule is left out by `--ignore-submodules=all`, so none of them is
+      `tracked changes`. C4 never changes a submodule (`--no-recurse-submodules`) and git's own
+      check in C4 refuses to overwrite a file of the first two kinds (git 2.54.0: `Your local
+      changes to the following files would be overwritten by checkout`): the move is then
+      `NotMoved` for `clone` and `PinnedNotMoved` for `update`, with the line git gave, and the
+      file is as it was.
+    * **C6 and a rewrite rule (a written limit).** C6 reads the `remote.origin.url` values of the
+      clone's own configuration. A `url.X.insteadOf` rule in any configuration that git reads (the
+      person's own, which D52 keeps, or the clone's) sends `fetch origin` to another address while
+      C6 still shows the stored one, and `update` then pins what the rewritten address gives. That
+      stays: a rewrite rule is how a person reaches the same repository over another transport,
+      and whoever can write the clone's `.git/config` can write the pin directly. Whether a rule
+      in the clone's own configuration should make the state `Elsewhere` is the owner's question.
+    * **Output past the bound.** Only C5 comes back cut: the runner keeps the first
+      `GIT_MAX_OUTPUT_BYTES` of its stdout and says nothing, and C5 prints its headers first, so a
+      cut loses only entries after them and an answer as long as the bound is read as tracked
+      changes. Every other call whose stdout passes the bound is a `GitError::Io` of the runner,
+      and the action stops with `git could not be run: the answer on standard output was longer
+      than 256 KiB and was not used`, having written nothing. Of the calls that are read only C6
+      could meet it, and only for one value longer than the bound (C6 is `--get`; a configuration
+      edited by hand); C7 has `--count=1`, and C2, C8, C9 and C10 print one id, nothing, one
+      number and one word.
     * **Texts and values.** The actor of the write is `"git"` (`noted-core` has no actor for this
       crate). A commit that `update --to` cannot find is `the commit XXXXXXX is not in the clone
       and the host did not give it: …`. A commit is looked for by C2, then C3 and C2, then C3b

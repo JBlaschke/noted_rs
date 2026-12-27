@@ -7,12 +7,11 @@
 //! clone that grew too big removes `.new-ITEMID-RID` and leaves no clone and no pin. Right after
 //! `git clone` returns, and again right before the rename, `.new-ITEMID-RID` must still be a real
 //! directory (`check_new`): a link put there meanwhile is not read through and not moved, and
-//! nothing at that name is removed. After the
-//! last call the action finishes (the rename and the write are a moment) and a cancel that
-//! arrives then is too late: the clone is complete and its pin, if it had none, is written. When
-//! the item changed meanwhile that write is refused as stale: the clone stays, no pin is written
-//! (there is no second try with a newer hash) and the answer is [`CloneOutcome::NotMoved`] with
-//! the way on, `noted repo update`.
+//! nothing at that name is removed. After the last call the action finishes (the rename and the
+//! write are a moment) and a cancel that arrives then is too late: the clone is complete and its
+//! pin, if it had none, is written. When the item changed meanwhile that write is refused as
+//! stale: the clone stays, no pin is written (there is no second try with a newer hash) and the
+//! answer is [`CloneOutcome::NotMoved`] with the way on, `noted repo update`.
 
 use std::fs::{self, File};
 use std::io;
