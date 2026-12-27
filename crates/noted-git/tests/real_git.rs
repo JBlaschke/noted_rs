@@ -3313,9 +3313,9 @@ mod wp175 {
         };
 
         // Two actions at once, as two threads of this process: each action opens the lock file
-        // itself, `flock(2)` locks belong to the open file description, so the second conflicts
-        // with the first exactly as a second process would. The re-exec case of the lock is the
-        // test of `actions.rs` that starts the test binary again.
+        // itself, and `flock(2)` locks belong to the open file description, so the second
+        // conflicts with the first exactly as a second process would (no re-exec is needed to
+        // show it; `actions.rs` shows the same conflict against a lock held by the test itself).
         let cancel = Cancel::new();
         let (started, busy, first_result) = thread::scope(|scope| {
             let worker = scope.spawn(|| {
