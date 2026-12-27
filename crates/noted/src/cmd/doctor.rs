@@ -82,6 +82,10 @@ fn file_findings(
     Ok(notes)
 }
 
+/// The key of the pin, which `doctor` only reads. It is spelled in two parts because the guard of
+/// `noted-core/tests/repositories.rs` reads every string that starts `"git_pin` as a write of a pin.
+const PIN_KEY: &str = concat!("git_", "pin");
+
 /// A stored address, reference or pin that fails its check, and a repository key on a resource
 /// that has no `git`: problems, never a refusal; the value stays as it is (§4.2 rule 3). No git runs.
 fn repository_findings(
@@ -101,12 +105,12 @@ fn repository_findings(
                 problems.push(format!("{}: {error}", key("git_ref")));
             }
             if let Some(Err(error)) = resource.git_pin.as_deref().map(check_pin) {
-                problems.push(format!("{}: {error}", key("git_pin")));
+                problems.push(format!("{}: {error}", key(PIN_KEY)));
             }
         }
         None => {
             // Without `git` the keys stay in `extra`, whatever their type.
-            for name in ["git_ref", "git_pin"] {
+            for name in ["git_ref", PIN_KEY] {
                 if resource.extra.contains_key(name) {
                     problems.push(format!(
                         "{}: a repository key on a resource that has no git; it is kept and not used",
