@@ -3505,3 +3505,245 @@ fn lazy_open_streams_only_the_blob_and_cached_open_works_offline() {
     assert_eq!(docs(&client), docs_before);
     assert_eq!(client.head_seq(), seq);
 }
+
+// --- repository resources (M12, D50; §4.2, §7.5) ---
+//
+// An item with `git`, `git_ref` and `git_pin` is a doc like any other: it travels as bytes, it
+// asks for no blob and it merges as §7.3 says. Sync starts no `git` and reads no address.
+
+const PIN: &str = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4";
+
+fn repository_block(git: &str, git_ref: Option<&str>, git_pin: Option<&str>) -> String {
+    let mut block = format!("[[resources]]\nid = 'r4m7qa'\ngit = '{git}'\n");
+    if let Some(git_ref) = git_ref {
+        block.push_str(&format!("git_ref = '{git_ref}'\n"));
+    }
+    if let Some(git_pin) = git_pin {
+        block.push_str(&format!("git_pin = '{git_pin}'\n"));
+    }
+    block.push_str("title = 'noted source'\n");
+    block
+}
+
+// A note whose front matter ends with `resources`, saved through the op that writes a whole file.
+fn note_with(store: &Store, title: &str, resources: &str) -> (ItemId, DocPath) {
+    let (id, _) = ops::create_item(
+        store,
+        &Index::build(store).unwrap(),
+        NewItem {
+            kind: Kind::Note,
+            title: title.into(),
+            ..Default::default()
+        },
+        "laptop",
+    )
+    .unwrap();
+    let (item, hash) = ops::load_item(store, &id).unwrap();
+    let text = String::from_utf8(item.to_bytes()).unwrap();
+    let edited = text.replacen("\n+++\n", &format!("\n{resources}+++\n"), 1);
+    assert_ne!(text, edited);
+    let item = Item::parse(edited.as_bytes()).unwrap();
+    ops::save_edited_item(store, &id, &item.to_bytes(), hash, "laptop").unwrap();
+    let path = DocPath::item(&id);
+    (id, path)
+}
+
+fn edit_resource(store: &Store, id: &ItemId, change: impl FnOnce(&mut noted_core::Resource)) {
+    let (mut item, hash) = ops::load_item(store, id).unwrap();
+    change(&mut item.resources[0]);
+    ops::save_edited_item(store, id, &item.to_bytes(), hash, "laptop").unwrap();
+}
+
+fn blob_calls(probe: &Probe<'_>) -> usize {
+    probe
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, Call::HeadBlob | Call::GetBlob | Call::PutBlob))
+        .count()
+}
+
+#[test]
+fn a_repository_item_travels_as_one_document_and_asks_for_no_blob() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let phone = site.clone("phone");
+    let (id, path) = note_with(
+        &laptop,
+        "Where the code lives",
+        &repository_block("git@example.org:team/noted_rs.git", Some("main"), Some(PIN)),
+    );
+    assert_eq!(laptop.config().unwrap().schema, 3);
+    assert_eq!(site.server.config().unwrap().schema, 1);
+
+    let push = recorded(&site.remote);
+    let report = sync(&laptop, &push, &options()).unwrap();
+    assert!(report.pending.is_empty() && report.parked.is_empty());
+    assert_eq!(bytes(&site.server, &path), bytes(&laptop, &path));
+    assert_eq!(site.server.config().unwrap().schema, 3);
+    {
+        let calls = push.calls.borrow();
+        let at = |wanted: Call| calls.iter().position(|c| *c == wanted).unwrap();
+        assert!(at(Call::Put(DocPath::config())) < at(Call::Put(path.clone())));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| **c == Call::Put(path.clone()))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(blob_calls(&push), 0, "{:?}", push.calls.borrow());
+
+    let pull = recorded(&site.remote);
+    sync(&phone, &pull, &options()).unwrap();
+    assert_eq!(bytes(&phone, &path), bytes(&laptop, &path));
+    assert_eq!(phone.config().unwrap().schema, 3);
+    assert_eq!(blob_calls(&pull), 0, "{:?}", pull.calls.borrow());
+    let (item, _) = ops::load_item(&phone, &id).unwrap();
+    let repository = item.resources[0].repository().unwrap();
+    assert_eq!(repository.address, "git@example.org:team/noted_rs.git");
+    assert_eq!(repository.git_ref, Some("main"));
+    assert_eq!(repository.pin, Some(PIN));
+
+    // Nothing is left to do, and an idle round asks for no blob either.
+    let idle = recorded(&site.remote);
+    let report = sync(&phone, &idle, &options()).unwrap();
+    assert!(report.actions.is_empty() && report.pending.is_empty());
+    assert_eq!(blob_calls(&idle), 0);
+    assert_eq!(docs(&phone), docs(&site.server));
+    assert_eq!(docs(&laptop), docs(&site.server));
+}
+
+#[test]
+fn a_branch_and_a_title_changed_on_two_devices_merge_and_a_branch_on_both_parks_the_local_one() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let phone = site.clone("phone");
+    let (id, path) = note_with(
+        &laptop,
+        "Where the code lives",
+        &repository_block("git@example.org:team/noted_rs.git", Some("main"), None),
+    );
+    sync(&laptop, &site.remote, &options()).unwrap();
+    sync(&phone, &site.remote, &options()).unwrap();
+    assert_eq!(docs(&phone), docs(&laptop));
+
+    // A new branch here, a new title there: one merge, no conflict, one `git` and both changes.
+    edit_resource(&laptop, &id, |r| r.git_ref = Some("dev".into()));
+    edit_resource(&phone, &id, |r| r.title = Some("Source".into()));
+    sync(&laptop, &site.remote, &options()).unwrap();
+    let probe = recorded(&site.remote);
+    let report = sync(&phone, &probe, &options()).unwrap();
+    assert_eq!((report.merged, report.parked.len()), (1, 0));
+    assert_eq!(blob_calls(&probe), 0);
+    sync(&laptop, &site.remote, &options()).unwrap();
+    let (item, _) = ops::load_item(&site.server, &id).unwrap();
+    let resource = &item.resources[0];
+    assert_eq!(
+        resource.git.as_deref(),
+        Some("git@example.org:team/noted_rs.git")
+    );
+    assert_eq!(resource.git_ref.as_deref(), Some("dev"));
+    assert_eq!(resource.title.as_deref(), Some("Source"));
+    assert_eq!(docs(&laptop), docs(&site.server));
+    assert_eq!(docs(&phone), docs(&site.server));
+
+    // A branch moved on both devices: the triple is one value, the server's wins, the local
+    // version is parked and names the key.
+    edit_resource(&laptop, &id, |r| r.git_ref = Some("next".into()));
+    edit_resource(&phone, &id, |r| r.git_ref = Some("stable".into()));
+    sync(&laptop, &site.remote, &options()).unwrap();
+    let report = sync(&phone, &site.remote, &options()).unwrap();
+    assert_eq!(report.parked.len(), 1);
+    assert_eq!(report.parked[0].path, path);
+    let keys: Vec<_> = report.parked[0]
+        .conflicts
+        .iter()
+        .map(|c| c.key.as_str())
+        .collect();
+    assert_eq!(keys, ["resources[r4m7qa].git"]);
+    let (item, _) = ops::load_item(&phone, &id).unwrap();
+    assert_eq!(item.resources[0].git_ref.as_deref(), Some("next"));
+    assert_eq!(bytes(&phone, &path), bytes(&site.server, &path));
+}
+
+#[test]
+fn an_address_that_fails_its_check_travels_byte_for_byte() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let phone = site.clone("phone");
+    let hostile = [
+        (
+            "--upload-pack=touch /tmp/x",
+            Some("--force"),
+            Some("not-a-hash"),
+        ),
+        ("file:///etc/passwd", None, None),
+        ("ext::sh -c x", Some("main"), None),
+        ("-oProxyCommand=x", None, Some("ZZZZ")),
+        ("", None, None),
+    ];
+    let mut written = Vec::new();
+    for (n, (git, git_ref, git_pin)) in hostile.into_iter().enumerate() {
+        let (id, path) = note_with(
+            &laptop,
+            &format!("Hostile {n}"),
+            &repository_block(git, git_ref, git_pin),
+        );
+        let (item, _) = ops::load_item(&laptop, &id).unwrap();
+        assert_eq!(item.resources[0].git.as_deref(), Some(git), "{git:?}");
+        written.push((path, git, git_ref, git_pin));
+    }
+    let push = recorded(&site.remote);
+    let report = sync(&laptop, &push, &options()).unwrap();
+    assert!(report.pending.is_empty() && report.parked.is_empty());
+    assert_eq!(blob_calls(&push), 0);
+    let pull = recorded(&site.remote);
+    sync(&phone, &pull, &options()).unwrap();
+    assert_eq!(blob_calls(&pull), 0);
+    for (path, git, git_ref, git_pin) in written {
+        assert_eq!(bytes(&site.server, &path), bytes(&laptop, &path), "{git:?}");
+        assert_eq!(bytes(&phone, &path), bytes(&laptop, &path), "{git:?}");
+        let item = Item::parse(&bytes(&phone, &path)).unwrap();
+        let resource = &item.resources[0];
+        assert_eq!(resource.git.as_deref(), Some(git));
+        assert_eq!(resource.git_ref.as_deref(), git_ref);
+        assert_eq!(resource.git_pin.as_deref(), git_pin);
+    }
+    assert_eq!(docs(&phone), docs(&site.server));
+}
+
+#[test]
+fn a_git_ref_beside_a_link_is_an_unknown_key_that_travels_and_raises_nothing() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let phone = site.clone("phone");
+    let (id, path) = note_with(
+        &laptop,
+        "A link with a stray key",
+        "[[resources]]\nid = 'r4m7qa'\nurl = 'https://example.org/'\ngit_ref = 'main'\ngit_pin = 'zz'\ntitle = 'site'\n",
+    );
+    assert_eq!(laptop.config().unwrap().schema, 1);
+    let (item, _) = ops::load_item(&laptop, &id).unwrap();
+    assert!(item.resources[0].git_ref.is_none() && !item.needs_schema_3());
+    let source = bytes(&laptop, &path);
+    let text = String::from_utf8(source.clone()).unwrap();
+    assert!(text.contains("git_ref = \"main\"") && text.contains("git_pin = \"zz\""));
+
+    let push = recorded(&site.remote);
+    let report = sync(&laptop, &push, &options()).unwrap();
+    assert!(report.pending.is_empty());
+    assert_eq!(blob_calls(&push), 0);
+    assert_eq!(bytes(&site.server, &path), source);
+    sync(&phone, &site.remote, &options()).unwrap();
+    assert_eq!(bytes(&phone, &path), source);
+    assert_eq!(
+        (
+            site.server.config().unwrap().schema,
+            laptop.config().unwrap().schema,
+            phone.config().unwrap().schema
+        ),
+        (1, 1, 1)
+    );
+}
