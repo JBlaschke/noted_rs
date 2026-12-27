@@ -1845,7 +1845,10 @@ fn a_member_that_holds_the_pipe_and_ignores_term_is_killed_after_the_grace() {
 #[test]
 fn a_stopped_child_is_continued_so_that_term_ends_it_before_the_grace() {
     let sb = Sandbox::new("stopped");
-    let (script, group_file) = group_script(&sb, "kill -STOP $$\nsleep 30");
+    // The child handles `TERM`, so a `TERM` that reaches a stopped child stays pending (it
+    // runs the handler only when it runs again) and only `CONT` lets it end; a child with the
+    // default action is ended by `TERM` alone on some systems, which would show nothing.
+    let (script, group_file) = group_script(&sb, "trap 'exit 0' TERM\nkill -STOP $$\nsleep 30");
     let mut call = sb.fake_call(&script, Mode::Batch);
     call.timeout = SCRIPT_TIMEOUT;
     // A runner that took a stopped child for an exited one would wait for ever in `wait`.
@@ -1855,8 +1858,8 @@ fn a_stopped_child_is_continued_so_that_term_ends_it_before_the_grace() {
     assert!(matches!(ran.error(), GitError::TimedOut(_)));
     assert!(ran.elapsed >= SCRIPT_TIMEOUT, "{:?}", ran.elapsed);
     assert!(
-        ran.elapsed < SCRIPT_TIMEOUT + limits::GIT_STOP_GRACE,
-        "KILL was needed: {:?}",
+        ran.elapsed < SCRIPT_TIMEOUT + limits::GIT_STOP_GRACE / 2,
+        "the child was not continued, and ended only by KILL after the grace: {:?}",
         ran.elapsed
     );
     group.assert_gone("stopped child");
