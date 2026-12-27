@@ -26,7 +26,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -1279,6 +1279,68 @@ fn a_clone_that_ends_past_the_limit_is_too_big() {
     ok.success();
 }
 
+/// The sum of the lengths of the files under `root`, and the sum of the bytes that the volume
+/// gave them (blocks of 512 bytes); links are not followed.
+fn tree_bytes(root: &Path) -> (u64, u64) {
+    let (mut apparent, mut allocated) = (0, 0);
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir").map(Result::unwrap) {
+            let meta = entry.metadata().expect("metadata");
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                apparent += meta.len();
+                allocated += meta.blocks() * 512;
+            }
+        }
+    }
+    (apparent, allocated)
+}
+
+#[test]
+fn a_clone_of_many_small_files_is_judged_by_the_space_it_takes_not_by_their_lengths() {
+    let sb = Sandbox::new("small-files");
+    let files: Vec<(String, String)> = (0..2000)
+        .map(|n| (format!("d{}/f{n}.txt", n % 20), format!("file {n}\n")))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    sb.commit(&files, "many small files");
+    // One pack: the local `clone --bare` of thousands of loose objects failed on macOS ("failed to copy file").
+    sb.git(&sb.work, &["repack", "-q", "-a", "-d"]);
+    sb.publish();
+    sb.use_source(ADDRESS, "");
+    let limit = 1024 * 1024;
+
+    // The control: the same clone without a limit works, and its lengths are far below the limit
+    // while the space it takes is far above it, so that only the blocks can stop it.
+    let calls = sb.calls_on(process_path(), "ssss01", Mode::Batch);
+    let whole = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None));
+    whole.success();
+    let (apparent, allocated) = tree_bytes(&calls.new_dir());
+    eprintln!("small files: lengths {apparent} bytes, allocated {allocated} bytes, limit {limit}");
+    assert!(
+        apparent < limit / 2,
+        "the lengths alone are near the limit: {apparent}"
+    );
+    assert!(
+        allocated > 4 * limit,
+        "this volume gives a small file no block of its own: the case shows nothing ({allocated})"
+    );
+
+    let calls = sb.calls_on(process_path(), "ssss02", Mode::Batch);
+    let ran = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, Some(limit)));
+    show("C1 clone (2000 small files, limit of 1 MiB)", &ran);
+    assert!(
+        matches!(ran.error(), GitError::TooBig(max) if *max == limit),
+        "{:?}",
+        ran.error()
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // The caller's environment
 // ---------------------------------------------------------------------------------------------
@@ -1560,22 +1622,74 @@ fn a_missing_git_and_a_missing_directory_are_spawn_errors() {
 }
 
 #[test]
-fn the_two_streams_are_read_together_and_the_output_is_kept_within_its_bound() {
+fn the_two_streams_are_read_together_and_the_tail_of_stderr_is_kept_within_its_bound() {
     let sb = Sandbox::new("output");
     // 1 MB on standard error first: a reader that waited for standard output would wait for ever.
+    // Standard output is within its bound (what passes it is the next case).
     let call = sb.fake_call(
-        "yes err | head -c 1000000 >&2\nyes out | head -c 1000000",
+        "yes err | head -c 1000000 >&2\nyes out | head -c 100000",
         Mode::Batch,
     );
     let ran = run(&RealGit::new(), &call);
     let output = ran.success();
-    assert_eq!(output.stdout.len(), limits::GIT_MAX_OUTPUT_BYTES);
+    assert_eq!(output.stdout.len(), 100_000);
     assert!(output.stdout.starts_with(b"out\nout\n"));
     let tail_bytes: usize = output.stderr_tail.iter().map(String::len).sum();
     assert!(tail_bytes <= limits::GIT_MAX_OUTPUT_BYTES && tail_bytes > 200_000);
     assert!(output.stderr_tail.iter().all(|line| line == "err"));
     assert!(!ran.lines.is_empty() && ran.lines.iter().all(|line| line == "err"));
     assert!(ran.elapsed < Duration::from_secs(20), "{:?}", ran.elapsed);
+}
+
+#[test]
+fn an_answer_on_stdout_of_exactly_the_limit_is_kept_whole_and_one_byte_more_is_an_error() {
+    let sb = Sandbox::new("answer-limit");
+    let limit = limits::GIT_MAX_OUTPUT_BYTES;
+    let at_the_limit = run(
+        &RealGit::new(),
+        &sb.fake_call(&format!("yes out | head -c {limit}"), Mode::Batch),
+    );
+    let output = at_the_limit.success();
+    assert_eq!(output.stdout.len(), limit);
+    assert_eq!(output.stdout, "out\n".repeat(limit / 4).into_bytes());
+
+    let past = run(
+        &RealGit::new(),
+        &sb.fake_call(&format!("yes out | head -c {}", limit + 1), Mode::Batch),
+    );
+    show("one byte past the limit", &past);
+    assert!(
+        matches!(past.error(), GitError::Io(_)),
+        "{:?}",
+        past.error()
+    );
+}
+
+#[test]
+fn an_answer_on_stdout_past_the_limit_is_an_error_and_nothing_of_it_comes_back() {
+    let sb = Sandbox::new("answer-past");
+    // 300 KiB, then a marker that a silent cut would have lost and a returned answer would show.
+    let call = sb.fake_call(
+        "yes out | head -c 307200\necho marker-after-the-cut\necho 'a line of stderr' >&2",
+        Mode::Batch,
+    );
+    let ran = run(&RealGit::new(), &call);
+    show("300 KiB on stdout", &ran);
+    let GitError::Io(text) = ran.error() else {
+        panic!("not an Io error: {:?}", ran.error());
+    };
+    assert_eq!(
+        text,
+        "the answer on standard output was longer than 256 KiB and was not used"
+    );
+    assert_eq!(
+        ran.error().to_string(),
+        "git could not be run: the answer on standard output was longer than 256 KiB and was not used"
+    );
+    assert!(!format!("{:?}", ran.error()).contains("marker"));
+    // git was not stopped for it: the child ended by itself and its stderr was read to the end.
+    assert_eq!(ran.lines, ["a line of stderr"]);
+    assert!(ran.elapsed < Duration::from_secs(8), "{:?}", ran.elapsed);
 }
 
 #[test]

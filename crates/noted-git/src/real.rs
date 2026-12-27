@@ -132,6 +132,7 @@ mod sys {
     use std::ffi::OsString;
     use std::fs;
     use std::io::{self, ErrorKind, Read};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::path::Path;
@@ -166,6 +167,8 @@ mod sys {
     /// How often the size of a clone is summed, and the most time one sum may take.
     const SIZE_EVERY: Duration = Duration::from_secs(2);
     const SCAN_BUDGET: Duration = Duration::from_millis(250);
+    /// The unit of `MetadataExt::blocks`, on Linux and on macOS.
+    const BLOCK: u64 = 512;
     /// Reads: bytes per read, reads per stream before the other stream and the clock are looked at.
     const READ_CHUNK: usize = 8192;
     const READS_PER_PUMP: usize = 16;
@@ -470,6 +473,12 @@ mod sys {
         {
             return Err(GitError::TooBig(watch.max_bytes));
         }
+        if capture.over {
+            return Err(GitError::Io(format!(
+                "the answer on standard output was longer than {} KiB and was not used",
+                limits::GIT_MAX_OUTPUT_BYTES / 1024
+            )));
+        }
         Ok(GitOutput {
             code: status.code(),
             stdout: capture.stdout,
@@ -477,8 +486,14 @@ mod sys {
         })
     }
 
-    /// The sum of the apparent sizes of the files under `root` (`metadata.len()`, links not
-    /// followed); it stops at `limit`, and when `budget` is used up it returns what it has.
+    /// What one entry takes: the larger of its length and the blocks the volume gave it (a file of
+    /// ten bytes takes a whole block, and a tree of small files is far larger than its lengths).
+    fn entry_size(meta: &fs::Metadata) -> u64 {
+        meta.len().max(meta.blocks().saturating_mul(BLOCK))
+    }
+
+    /// The sum of `entry_size` of every entry under `root` (links not followed); it stops at
+    /// `limit`, and when `budget` is used up it returns what it has.
     fn tree_size(root: &Path, budget: Duration, limit: u64) -> u64 {
         let started = Instant::now();
         let mut total = 0u64;
@@ -498,11 +513,10 @@ mod sys {
                 };
                 if meta.is_dir() {
                     dirs.push(entry.path());
-                } else {
-                    total = total.saturating_add(meta.len());
-                    if total > limit {
-                        return total;
-                    }
+                }
+                total = total.saturating_add(entry_size(&meta));
+                if total > limit {
+                    return total;
                 }
             }
         }
@@ -560,11 +574,14 @@ mod sys {
     }
 
     /// The two pipes of a batch child, read without blocking, and what they gave. Standard
-    /// output is kept as bytes; the lines of standard error go to the callback and the tail.
+    /// output is kept as bytes, up to `GIT_MAX_OUTPUT_BYTES`; `over` is set when more came (the
+    /// rest is read and dropped, so that git ends on its own). The lines of standard error go to
+    /// the callback and the tail.
     struct Capture {
         out: Option<ChildStdout>,
         err: Option<ChildStderr>,
         stdout: Vec<u8>,
+        over: bool,
         tail: Tail,
         split: Splitter,
     }
@@ -585,6 +602,7 @@ mod sys {
                 out: None,
                 err: None,
                 stdout: Vec::new(),
+                over: false,
                 tail: Tail::default(),
                 split: Splitter::default(),
             }
@@ -606,6 +624,7 @@ mod sys {
                 moved = true;
                 let room = limits::GIT_MAX_OUTPUT_BYTES.saturating_sub(self.stdout.len());
                 self.stdout.extend_from_slice(&buf[..n.min(room)]);
+                self.over |= n > room;
             }
             for _ in 0..READS_PER_PUMP {
                 let Some(n) = read_some(&mut self.err, &mut buf) else {
@@ -728,19 +747,44 @@ mod sys {
         }
 
         #[test]
-        fn the_size_of_a_tree_counts_files_and_stops_at_the_limit() {
+        fn the_size_of_a_tree_counts_each_entry_by_its_length_or_its_blocks_and_stops_at_the_limit()
+        {
             let dir = tempfile_dir("size");
             fs::create_dir_all(dir.join("a/b")).unwrap();
             fs::write(dir.join("one"), vec![0u8; 1000]).unwrap();
             fs::write(dir.join("a/two"), vec![0u8; 2000]).unwrap();
             fs::write(dir.join("a/b/three"), vec![0u8; 3000]).unwrap();
-            assert_eq!(tree_size(&dir, Duration::from_secs(5), u64::MAX), 6000);
+            let each = |path: &str| {
+                let meta = fs::symlink_metadata(dir.join(path)).unwrap();
+                meta.len().max(meta.blocks() * 512)
+            };
+            let want: u64 = ["one", "a", "a/two", "a/b", "a/b/three"]
+                .into_iter()
+                .map(each)
+                .sum();
+            assert!(want >= 6000, "{want}");
+            assert_eq!(tree_size(&dir, Duration::from_secs(5), u64::MAX), want);
             assert!(tree_size(&dir, Duration::from_secs(5), 1500) > 1500);
             assert_eq!(
                 tree_size(&dir.join("missing"), Duration::from_secs(5), 1),
                 0
             );
             fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn a_link_is_counted_as_a_link_and_never_followed() {
+            let dir = tempfile_dir("size-link");
+            let outside = tempfile_dir("size-outside");
+            fs::write(outside.join("big"), vec![0u8; 1 << 20]).unwrap();
+            fs::create_dir_all(dir.join("tree")).unwrap();
+            std::os::unix::fs::symlink(outside.join("big"), dir.join("link")).unwrap();
+            std::os::unix::fs::symlink(outside.join("big"), dir.join("tree/deep")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("dirlink")).unwrap();
+            let size = tree_size(&dir, Duration::from_secs(5), u64::MAX);
+            assert!(size < 64 * 1024, "{size}");
+            fs::remove_dir_all(&dir).unwrap();
+            fs::remove_dir_all(&outside).unwrap();
         }
 
         fn tempfile_dir(name: &str) -> std::path::PathBuf {
