@@ -4,7 +4,10 @@
 //! What a cancel does (`GitRunner::run` reads the token before it starts a call and while one
 //! runs, and `FakeGit` before it answers): a new clone is made in `.new-ITEMID-RID` and every
 //! call that can fail or be stopped runs before the rename, so a failure, a cancel, a timeout or a
-//! clone that grew too big removes `.new-ITEMID-RID` and leaves no clone and no pin. After the
+//! clone that grew too big removes `.new-ITEMID-RID` and leaves no clone and no pin. Right after
+//! `git clone` returns, and again right before the rename, `.new-ITEMID-RID` must still be a real
+//! directory (`check_new`): a link put there meanwhile is not read through and not moved, and
+//! nothing at that name is removed. After the
 //! last call the action finishes (the rename and the write are a moment) and a cancel that
 //! arrives then is too late: the clone is complete and its pin, if it had none, is written. When
 //! the item changed meanwhile that write is refused as stale: the clone stays, no pin is written
@@ -138,10 +141,32 @@ fn clear_stale(calls: &Calls) -> Result<(), GitFailure> {
         Err(error) => Err(io_failure("cannot read", &new, &error)),
         Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(&new)
             .map_err(|error| io_failure("cannot remove the unfinished clone", &new, &error)),
-        Ok(_) => Err(GitFailure::NotAllowed(format!(
-            "{} is not a directory that noted made; move it away and run noted repo clone again",
-            shell_quote(&clean_line(&new.to_string_lossy()))
-        ))),
+        Ok(_) => Err(not_made_by_noted(&new)),
+    }
+}
+
+fn not_made_by_noted(new: &Path) -> GitFailure {
+    GitFailure::NotAllowed(format!(
+        "{} is not a directory that noted made; move it away and run noted repo clone again",
+        shell_quote(&clean_line(&new.to_string_lossy()))
+    ))
+}
+
+/// `.new-ITEMID-RID` is still a real directory (`symlink_metadata`: a link is not followed). It
+/// is checked right after `git clone` returns, before a call reads from it, and again right
+/// before the rename: a link put there while git ran is refused, and nothing is removed.
+fn check_new(calls: &Calls) -> Result<(), GitFailure> {
+    let new = calls.new_dir();
+    match fs::symlink_metadata(&new) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(not_made_by_noted(&new)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(GitFailure::NotAllowed(format!(
+                "{} was taken away while git was running; run noted repo clone again",
+                shell_quote(&clean_line(&new.to_string_lossy()))
+            )))
+        }
+        Err(error) => Err(io_failure("cannot read", &new, &error)),
     }
 }
 
@@ -383,6 +408,10 @@ fn fresh(
             return Err(error);
         }
     };
+    if let Err(error) = check_new(calls) {
+        remove_new(calls);
+        return Err(error);
+    }
     let (new, dir) = (calls.new_dir(), calls.clone_dir());
     if let Err(error) = fs::rename(&new, &dir) {
         remove_new(calls);
@@ -416,6 +445,7 @@ fn build(
         .calls
         .clone_new(&ctx.repo(), opts.depth, opts.max_bytes)?;
     ctx.must(&call, &mut *progress)?;
+    check_new(ctx.calls)?;
     let head = ctx.resolve(Place::New, "HEAD")?.ok_or_else(|| {
         GitFailure::Git(
             "the repository has no commit yet, so there is nothing to clone".to_string(),

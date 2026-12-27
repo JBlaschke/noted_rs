@@ -51,7 +51,11 @@ fn files(root: &Path) -> Files {
         for entry in fs::read_dir(root.join(sub)).unwrap() {
             let entry = entry.unwrap();
             let rel = sub.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
+            if entry.file_type().unwrap().is_symlink() {
+                // A link is listed by where it points and never followed.
+                let target = fs::read_link(entry.path()).unwrap();
+                out.insert(rel, target.into_os_string().into_encoded_bytes());
+            } else if entry.file_type().unwrap().is_dir() {
                 walk(root, &rel, out);
             } else {
                 out.insert(rel, fs::read(entry.path()).unwrap());
@@ -1871,6 +1875,164 @@ fn a_link_put_at_new_while_git_runs_is_not_followed_by_the_cleanup() {
             .is_symlink(),
         "the cleanup removes a directory that it made, not a link"
     );
+}
+
+#[test]
+fn a_link_put_at_new_after_git_clone_returns_is_not_read_through_and_not_renamed() {
+    // The link goes in after call number `swap_after` (a successful one); the calls that follow
+    // it must not run, the rename must not happen, no pin is written and nothing is removed.
+    let cases: [(&str, Option<&str>, Vec<Step>, usize, &[K]); 3] = [
+        (
+            "link-after-c1",
+            None,
+            vec![c0(), c1()],
+            1,
+            &[K::Version, K::Clone],
+        ),
+        (
+            "link-after-last-read",
+            None,
+            vec![c0(), c1(), c2(H1)],
+            2,
+            &[K::Version, K::Clone, K::HasCommit],
+        ),
+        (
+            "link-after-switch",
+            Some(H2),
+            vec![c0(), c1(), c2(H1), c2(H2), c4()],
+            4,
+            &[K::Version, K::Clone, K::HasCommit, K::HasCommit, K::Switch],
+        ),
+    ];
+    for (name, pin, steps, swap_after, kinds) in cases {
+        let bed = Bed::new(name, ADDRESS, pin);
+        let victim = bed.root.join("victim");
+        fs::create_dir_all(victim.join(".git")).unwrap();
+        fs::write(victim.join("precious.txt"), "precious").unwrap();
+        let victim_before = files(&victim);
+        let before = bed.snapshot();
+        let new = bed.new_dir();
+        let target = victim.clone();
+        let runner = Scripted::new(steps).after(move |n, _| {
+            if n == swap_after {
+                fs::remove_dir_all(&new).unwrap();
+                symlink(&target, &new).unwrap();
+            }
+        });
+
+        let error = bed.run_clone(&runner).unwrap_err();
+
+        assert!(
+            matches!(&error, GitFailure::NotAllowed(text) if text.contains("not a directory that noted made")),
+            "{name}: {error:?}"
+        );
+        runner.expect(kinds);
+        assert_eq!(
+            files(&victim),
+            victim_before,
+            "{name}: the target is as it was"
+        );
+        assert!(
+            fs::symlink_metadata(bed.new_dir())
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{name}: the link is still there and was not removed"
+        );
+        assert!(
+            fs::symlink_metadata(bed.clone_dir()).is_err(),
+            "{name}: nothing was renamed"
+        );
+        assert!(bed.changed_since(&before).is_empty(), "{name}: no pin");
+    }
+}
+
+#[test]
+fn a_new_that_git_ran_beside_and_somebody_took_away_stops_the_action_and_removes_nothing() {
+    let bed = Bed::new("gone-new", ADDRESS, None);
+    let before = bed.snapshot();
+    let new = bed.new_dir();
+    let runner = Scripted::new(vec![c0(), c1()]).after(move |_, call| {
+        if call.kind == K::Clone {
+            fs::remove_dir_all(&new).unwrap();
+        }
+    });
+    let error = bed.run_clone(&runner).unwrap_err();
+    assert!(
+        matches!(&error, GitFailure::NotAllowed(text) if text.contains("was taken away while git was running")),
+        "{error:?}"
+    );
+    runner.expect(&[K::Version, K::Clone]);
+    assert!(fs::symlink_metadata(bed.new_dir()).is_err());
+    assert!(fs::symlink_metadata(bed.clone_dir()).is_err());
+    assert!(bed.changed_since(&before).is_empty());
+}
+
+#[test]
+fn a_link_at_the_clone_or_at_its_dot_git_is_broken_and_nothing_follows_it() {
+    // The directory behind each link looks like a good clone: if it were followed the action
+    // would go on. `inspect` runs no git; `clone` and `update` stop after C0.
+    for (name, at_git) in [("link-clone-dir", false), ("link-dot-git", true)] {
+        let bed = Bed::new(name, ADDRESS, Some(H1));
+        let repos = bed.calls().repos_dir().to_path_buf();
+        fs::create_dir_all(&repos).unwrap();
+        let victim = bed.root.join("victim");
+        fs::create_dir_all(victim.join(".git")).unwrap();
+        fs::write(victim.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(victim.join("mine.txt"), "my own file\n").unwrap();
+        let victim_before = files(&victim);
+        if at_git {
+            fs::create_dir_all(bed.clone_dir()).unwrap();
+            fs::write(bed.clone_dir().join("mine.txt"), "mine").unwrap();
+            symlink(victim.join(".git"), bed.clone_dir().join(".git")).unwrap();
+        } else {
+            symlink(&victim, bed.clone_dir()).unwrap();
+        }
+        let before = bed.snapshot();
+        let link = if at_git {
+            bed.clone_dir().join(".git")
+        } else {
+            bed.clone_dir()
+        };
+
+        let (state, runner) = state_of(&bed, vec![]);
+        assert!(matches!(state, CloneState::Broken), "{name}: {state:?}");
+        assert!(runner.calls().is_empty(), "{name}: inspect runs no git");
+
+        let runner = Scripted::new(vec![c0()]);
+        let error = bed.run_clone(&runner).unwrap_err();
+        assert!(
+            matches!(&error, GitFailure::NotAllowed(text) if text.contains("is not a git repository")),
+            "{name}: {error:?}"
+        );
+        runner.expect(&[K::Version]);
+
+        let runner = Scripted::new(vec![c0()]);
+        let error = bed.run_update(&runner).unwrap_err();
+        assert!(
+            matches!(&error, GitFailure::NotAllowed(text) if text.contains("is not a git repository")),
+            "{name}: {error:?}"
+        );
+        runner.expect(&[K::Version]);
+
+        assert_eq!(
+            files(&victim),
+            victim_before,
+            "{name}: the target is as it was"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{name}: the link is still there"
+        );
+        assert!(!bed.new_dir().exists(), "{name}: no `.new-` was made");
+        assert!(
+            bed.changed_since(&before).is_empty(),
+            "{name}: nothing written"
+        );
+    }
 }
 
 #[test]
