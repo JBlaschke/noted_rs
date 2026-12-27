@@ -241,13 +241,19 @@ impl Calls {
 
     /// C1: clone the address of `repo` into the `.new-` directory, on its branch or tag if it has
     /// one. `git` gets `clone_address()`, never the stored address. The size watch is set in batch
-    /// mode only: `max_bytes` (`--max-size`) or `limits::CLONE_MAX_BYTES`.
+    /// mode only: `max_bytes` (`--max-size`, from 1 byte up to `limits::CLONE_MAX_SIZE_CEILING`)
+    /// or `limits::CLONE_MAX_BYTES`; any other `max_bytes` is a `BadValue` and nothing is built.
     pub fn clone_new(
         &self,
         repo: &Repository<'_>,
         depth: Option<u32>,
         max_bytes: Option<u64>,
     ) -> Result<GitCall, GitFailure> {
+        if max_bytes.is_some_and(|bytes| !size_bound_is_allowed(bytes)) {
+            return Err(GitFailure::BadValue(
+                "a size limit is from 1 byte up to 64 GiB".to_string(),
+            ));
+        }
         if let Err(error) = repo.kind() {
             return Err(GitFailure::BadValue(format!(
                 "this address fails its check: {error}"
@@ -498,7 +504,8 @@ fn is_hex_id(text: &str) -> bool {
 ///   copied names with any value, once each, and every variable `noted` sets with its own value;
 /// * the mode is interactive only for C1, C3 and C3b; the time limit is the one `Calls` sets, or
 ///   shorter, and none for an interactive call; the size watch is on a batch C1 only, on its
-///   target, at `limits::CLONE_MAX_BYTES` or less;
+///   target, from 1 byte up to `limits::CLONE_MAX_SIZE_CEILING` (`--max-size` may raise the
+///   default `limits::CLONE_MAX_BYTES` that far);
 /// * `G(X)` with `X` directly under the working directory and named `ITEMID-RID` (C1's target
 ///   `.new-ITEMID-RID`), the `HARDEN` list, the subcommand and its operands (`--` before every
 ///   positional that has one).
@@ -691,6 +698,12 @@ fn audit_clone(tail: &[&str], dir: &Path) -> Option<PathBuf> {
         .then(|| target.to_path_buf())
 }
 
+/// The size at which a clone is stopped: at least one byte, at most what `--max-size` may raise it
+/// to. `Calls::clone_new` builds no other and `audit` passes no other.
+fn size_bound_is_allowed(max_bytes: u64) -> bool {
+    (1..=limits::CLONE_MAX_SIZE_CEILING).contains(&max_bytes)
+}
+
 /// The size watch of C1: on a batch clone, on its target, within the limit; none otherwise.
 fn audit_clone_watch(call: &GitCall, target: &Path) -> Result<(), String> {
     match (&call.size_watch, call.mode) {
@@ -700,8 +713,11 @@ fn audit_clone_watch(call: &GitCall, target: &Path) -> Result<(), String> {
         (Some(watch), Mode::Batch) => {
             if watch.dir != target {
                 Err("the size watch is not on the directory that the clone makes".to_string())
-            } else if watch.max_bytes > limits::CLONE_MAX_BYTES {
-                Err("the size watch stops the clone above limits::CLONE_MAX_BYTES".to_string())
+            } else if !size_bound_is_allowed(watch.max_bytes) {
+                Err(
+                    "the size watch is not from 1 byte up to limits::CLONE_MAX_SIZE_CEILING"
+                        .to_string(),
+                )
             } else {
                 Ok(())
             }

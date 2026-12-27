@@ -466,6 +466,7 @@ fn every_call(mode: Mode) -> Vec<GitCall> {
     for repo in [repository(None), repository(Some("main"))] {
         all.push(calls.clone_new(&repo, None, None).unwrap());
         all.push(calls.clone_new(&repo, Some(1), Some(4096)).unwrap());
+        all.push(calls.clone_new(&repo, None, Some(8 << 30)).unwrap());
     }
     for at in [Place::Clone, Place::New] {
         for commit in ["HEAD", "refs/noted/tip", PIN] {
@@ -832,34 +833,45 @@ fn audit_holds_the_size_watch_to_a_batch_clone_of_its_own_target() {
         &elsewhere("/other/.noted/repos/.new-x"),
         "not on the directory",
     );
-    let larger = changed(&clone, |call| {
-        call.size_watch = Some(SizeWatch {
-            dir: watch.dir.clone(),
-            max_bytes: limits::CLONE_MAX_BYTES + 1,
-        });
-    });
-    refused(&larger, "CLONE_MAX_BYTES");
-    let unbounded = changed(&clone, |call| {
-        call.size_watch = Some(SizeWatch {
-            dir: watch.dir.clone(),
-            max_bytes: u64::MAX,
-        });
-    });
-    refused(&unbounded, "CLONE_MAX_BYTES");
-    // A smaller bound is stricter, and so is the one that `Calls` takes from its caller.
-    for max_bytes in [4096, 1, limits::CLONE_MAX_BYTES] {
-        accepted(&changed(&clone, |call| {
+    // The bound is from one byte up to the ceiling that `--max-size` may raise the default to.
+    let bounded = |max_bytes: u64| {
+        changed(&clone, |call| {
             call.size_watch = Some(SizeWatch {
                 dir: watch.dir.clone(),
                 max_bytes,
             });
-        }));
+        })
+    };
+    for max_bytes in [
+        1,
+        4096,
+        limits::CLONE_MAX_BYTES,
+        8 << 30,
+        limits::CLONE_MAX_SIZE_CEILING,
+    ] {
+        accepted(&bounded(max_bytes));
     }
-    let small = calls_in(Mode::Batch)
-        .clone_new(&repository(None), None, Some(4096))
-        .unwrap();
-    assert_eq!(small.size_watch.as_ref().map(|w| w.max_bytes), Some(4096));
-    accepted(&small);
+    for max_bytes in [
+        0,
+        limits::CLONE_MAX_SIZE_CEILING + 1,
+        limits::CLONE_MAX_SIZE_CEILING * 2,
+        u64::MAX,
+    ] {
+        refused(&bounded(max_bytes), "CLONE_MAX_SIZE_CEILING");
+    }
+    // What the caller asks for reaches the watch as it is, and `audit` passes it.
+    for asked in [
+        4096,
+        limits::CLONE_MAX_BYTES,
+        8 << 30,
+        limits::CLONE_MAX_SIZE_CEILING,
+    ] {
+        let call = calls_in(Mode::Batch)
+            .clone_new(&repository(None), None, Some(asked))
+            .unwrap();
+        assert_eq!(call.size_watch.as_ref().map(|w| w.max_bytes), Some(asked));
+        accepted(&call);
+    }
 
     // An interactive clone has none, and no other call has one.
     let interactive = calls_in(Mode::Interactive)
@@ -878,6 +890,40 @@ fn audit_holds_the_size_watch_to_a_batch_clone_of_its_own_target() {
             }
             let watched = changed(&call, |call| call.size_watch = Some(watch.clone()));
             refused(&watched, "only C1 has a size watch");
+        }
+    }
+}
+
+/// `Calls` builds what `audit` passes and nothing else, so a size limit that `audit` refuses is
+/// not built, in either mode (the interactive clone has no watch, but the value is still wrong).
+#[test]
+fn clone_new_builds_no_size_limit_that_audit_refuses() {
+    assert_eq!(limits::CLONE_MAX_SIZE_CEILING, 64 * 1024 * 1024 * 1024);
+    assert!(limits::CLONE_MAX_SIZE_CEILING > limits::CLONE_MAX_BYTES);
+    for mode in [Mode::Batch, Mode::Interactive] {
+        let calls = calls_in(mode);
+        for max_bytes in [
+            0,
+            limits::CLONE_MAX_SIZE_CEILING + 1,
+            limits::CLONE_MAX_SIZE_CEILING * 2,
+            u64::MAX,
+        ] {
+            let error = calls
+                .clone_new(&repository(None), None, Some(max_bytes))
+                .expect_err("a size limit out of range builds nothing");
+            assert!(
+                matches!(error, noted_git::GitFailure::BadValue(_)),
+                "{max_bytes}: {error:?}"
+            );
+            let sentence = error.to_string();
+            assert!(sentence.contains("64 GiB"), "{sentence}");
+            assert!(!sentence.ends_with('.'), "{sentence}");
+        }
+        for max_bytes in [1, 4096, 8 << 30, limits::CLONE_MAX_SIZE_CEILING] {
+            let call = calls
+                .clone_new(&repository(None), None, Some(max_bytes))
+                .unwrap();
+            accepted(&call);
         }
     }
 }

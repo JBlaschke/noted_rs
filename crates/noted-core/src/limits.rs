@@ -127,5 +127,7 @@ pub const GIT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const GIT_MESSAGE_LINES: usize = 12;
 /// Size at which a running clone is stopped: 2 GiB.
 pub const CLONE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Most that `--max-size` may raise the size at which a running clone is stopped to: 64 GiB.
+pub const CLONE_MAX_SIZE_CEILING: u64 = 64 * 1024 * 1024 * 1024;
 /// Free space needed to start a clone: 512 MiB.
 pub const CLONE_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;

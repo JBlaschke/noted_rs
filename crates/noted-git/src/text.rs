@@ -168,7 +168,7 @@ fn size_arg(bytes: u64) -> String {
 
 /// The sentence for a clone that passed its size limit.
 pub(crate) fn too_big_sentence(limit: u64) -> String {
-    let suggestion = limit.saturating_mul(4).min(64 * GIB);
+    let suggestion = limit.saturating_mul(4).min(limits::CLONE_MAX_SIZE_CEILING);
     format!(
         "the clone passed {} and was stopped; use --depth 1, or --max-size {}",
         size_words(limit),
