@@ -2,9 +2,9 @@
 //! eleven calls C0 to C10 (`docs/DESIGN.md` §5.8 rules 1 to 5, `repositories.md` §6.3 and §6.4).
 //!
 //! Nothing here starts a process or reads a file: a builder returns a [`GitCall`], and [`audit`]
-//! checks that a call is one of the eleven and nothing else.
+//! checks that a call is one that the builders could have made, or a stricter one, and nothing else.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,16 +54,8 @@ const COPIED: [&str; 17] = [
     "SSL_CERT_DIR",
 ];
 
-/// The variables `noted` sets itself, whatever the mode.
-const SET_ALWAYS: [&str; 5] = [
-    "GIT_ALLOW_PROTOCOL",
-    "LC_ALL",
-    "GIT_OPTIONAL_LOCKS",
-    "GIT_LFS_SKIP_SMUDGE",
-    "GIT_CEILING_DIRECTORIES",
-];
-
-/// The variables `noted` sets in batch mode only (`GIT_SSH_COMMAND` is set in both, differently).
+/// The variables `noted` sets in batch mode only; the five it sets in both modes and
+/// `GIT_SSH_COMMAND`, which it sets in both differently, are those of [`command_env`].
 const SET_BATCH: [&str; 4] = [
     "GIT_TERMINAL_PROMPT",
     "GIT_ASKPASS",
@@ -249,13 +241,19 @@ impl Calls {
 
     /// C1: clone the address of `repo` into the `.new-` directory, on its branch or tag if it has
     /// one. `git` gets `clone_address()`, never the stored address. The size watch is set in batch
-    /// mode only: `max_bytes` (`--max-size`) or `limits::CLONE_MAX_BYTES`.
+    /// mode only: `max_bytes` (`--max-size`, from 1 byte up to `limits::CLONE_MAX_SIZE_CEILING`)
+    /// or `limits::CLONE_MAX_BYTES`; any other `max_bytes` is a `BadValue` and nothing is built.
     pub fn clone_new(
         &self,
         repo: &Repository<'_>,
         depth: Option<u32>,
         max_bytes: Option<u64>,
     ) -> Result<GitCall, GitFailure> {
+        if max_bytes.is_some_and(|bytes| !size_bound_is_allowed(bytes)) {
+            return Err(GitFailure::BadValue(
+                "a size limit is from 1 byte up to 64 GiB".to_string(),
+            ));
+        }
         if let Err(error) = repo.kind() {
             return Err(GitFailure::BadValue(format!(
                 "this address fails its check: {error}"
@@ -497,29 +495,24 @@ fn is_hex_id(text: &str) -> bool {
         && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Checks that `call` is one of C0 to C10 and nothing else, as built here: the working directory,
-/// `G(X)`, the `HARDEN` list, the subcommand and its operands (`--` before every positional that
-/// has one), and an environment that holds no variable outside the lists above. The message
-/// names the first rule that fails. `FakeGit` runs it on every call it records.
+/// Checks that `call` is one that [`Calls`] could have built, or a stricter one, and nothing
+/// else; the message names the first rule that fails. `FakeGit` and `RealGit` run it on every call.
+///
+/// * the working directory is `STORE/.noted/repos` and `GIT_CEILING_DIRECTORIES` is `STORE/.noted`
+///   (C0 is the one call whose directory is not looked at: `git --version` reads no repository);
+/// * the environment is exactly what [`command_env`] gives for the call's mode: the seventeen
+///   copied names with any value, once each, and every variable `noted` sets with its own value;
+/// * the mode is interactive only for C1, C3 and C3b; the time limit is the one `Calls` sets, or
+///   shorter, and none for an interactive call; the size watch is on a batch C1 only, on its
+///   target, from 1 byte up to `limits::CLONE_MAX_SIZE_CEILING` (`--max-size` may raise the
+///   default `limits::CLONE_MAX_BYTES` that far);
+/// * `G(X)` with `X` directly under the working directory and named `ITEMID-RID` (C1's target
+///   `.new-ITEMID-RID`), the `HARDEN` list, the subcommand and its operands (`--` before every
+///   positional that has one).
 pub fn audit(call: &GitCall) -> Result<(), String> {
-    for (name, value) in &call.env {
-        let name = name.to_string_lossy();
-        let known = COPIED.contains(&name.as_ref())
-            || SET_ALWAYS.contains(&name.as_ref())
-            || SET_BATCH.contains(&name.as_ref())
-            || name == "GIT_SSH_COMMAND";
-        if !known {
-            return Err(format!(
-                "the environment holds {name}, which is not on the list"
-            ));
-        }
-        if name == "GIT_ALLOW_PROTOCOL" && value != ALLOW_PROTOCOL {
-            return Err("GIT_ALLOW_PROTOCOL is not http:https:ssh".to_string());
-        }
-    }
-    if call.env_value("GIT_ALLOW_PROTOCOL").is_none() {
-        return Err("GIT_ALLOW_PROTOCOL is not set".to_string());
-    }
+    let state_dir = audit_place(call)?;
+    audit_env(call, state_dir)?;
+    audit_run(call)?;
     let args = call.args_lossy();
     if call.kind == CallKind::Version {
         return if args == ["--version"] {
@@ -540,13 +533,14 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
             return Err("--git-dir is not X/.git".to_string());
         }
         let dir = Path::new(dir);
-        let name = dir
+        let named = dir
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        if dir.parent() != Some(call.dir.as_path())
-            || name.is_none_or(|name| name.is_empty() || name.starts_with('-'))
-        {
-            return Err("X is not a directory directly under the working directory".to_string());
+            .is_some_and(|name| is_clone_dir_name(&name.to_string_lossy()));
+        if dir.parent() != Some(call.dir.as_path()) || !named {
+            return Err(
+                "X is not ITEMID-RID or .new-ITEMID-RID directly under the working directory"
+                    .to_string(),
+            );
         }
         rest = tail;
     }
@@ -569,7 +563,10 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
                 "--progress",
                 tail @ ..,
             ],
-        ) => audit_clone(tail, &call.dir),
+        ) => match audit_clone(tail, &call.dir) {
+            Some(target) => return audit_clone_watch(call, &target),
+            None => false,
+        },
         (
             CallKind::HasCommit,
             [
@@ -669,13 +666,14 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
     }
 }
 
-fn audit_clone(tail: &[&str], dir: &Path) -> bool {
+/// The target of C1's arguments after `--progress`, when they are those of `Calls::clone_new`.
+fn audit_clone(tail: &[&str], dir: &Path) -> Option<PathBuf> {
     let mut rest = tail;
     if let [first, others @ ..] = rest
         && let Some(branch) = first.strip_prefix("--branch=")
     {
         if branch.is_empty() || branch.starts_with('-') {
-            return false;
+            return None;
         }
         rest = others;
     }
@@ -683,20 +681,154 @@ fn audit_clone(tail: &[&str], dir: &Path) -> bool {
         && let Some(depth) = first.strip_prefix("--depth=")
     {
         if depth.is_empty() || !depth.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
+            return None;
         }
         rest = others;
     }
     let ["--", address, target] = rest else {
-        return false;
+        return None;
     };
     let target = Path::new(target);
-    !address.is_empty()
-        && !address.starts_with('-')
-        && target.parent() == Some(dir)
-        && target
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(".new-"))
+    let new_name = target.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .strip_prefix(".new-")
+            .is_some_and(is_clone_name)
+    });
+    (!address.is_empty() && !address.starts_with('-') && target.parent() == Some(dir) && new_name)
+        .then(|| target.to_path_buf())
+}
+
+/// The size at which a clone is stopped: at least one byte, at most what `--max-size` may raise it
+/// to. `Calls::clone_new` builds no other and `audit` passes no other.
+fn size_bound_is_allowed(max_bytes: u64) -> bool {
+    (1..=limits::CLONE_MAX_SIZE_CEILING).contains(&max_bytes)
+}
+
+/// The size watch of C1: on a batch clone, on its target, within the limit; none otherwise.
+fn audit_clone_watch(call: &GitCall, target: &Path) -> Result<(), String> {
+    match (&call.size_watch, call.mode) {
+        (None, Mode::Interactive) => Ok(()),
+        (None, Mode::Batch) => Err("a batch clone has a size watch".to_string()),
+        (Some(_), Mode::Interactive) => Err("an interactive clone has no size watch".to_string()),
+        (Some(watch), Mode::Batch) => {
+            if watch.dir != target {
+                Err("the size watch is not on the directory that the clone makes".to_string())
+            } else if !size_bound_is_allowed(watch.max_bytes) {
+                Err(
+                    "the size watch is not from 1 byte up to limits::CLONE_MAX_SIZE_CEILING"
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// `ITEMID-RID`, the name of a clone's directory as [`clone_dir_name`] makes it.
+fn is_clone_name(name: &str) -> bool {
+    name.split_once('-').is_some_and(|(item, rid)| {
+        item.parse::<ItemId>()
+            .ok()
+            .and_then(|item| clone_dir_name(&item, rid))
+            .is_some_and(|made| made == name)
+    })
+}
+
+/// `ITEMID-RID` or `.new-ITEMID-RID`, the two directories `Calls` works in.
+fn is_clone_dir_name(name: &str) -> bool {
+    is_clone_name(name) || name.strip_prefix(".new-").is_some_and(is_clone_name)
+}
+
+/// The directory of the call must be `STORE/.noted/repos` and `GIT_CEILING_DIRECTORIES` its
+/// parent, `STORE/.noted`; returns the latter. C0 is exempt from the first (not from the second:
+/// the ceiling must still be a `.noted` directory), because `git --version` reads no repository.
+fn audit_place(call: &GitCall) -> Result<&Path, String> {
+    let Some(ceiling) = call.env_value("GIT_CEILING_DIRECTORIES") else {
+        return Err("GIT_CEILING_DIRECTORIES is not set".to_string());
+    };
+    let ceiling = Path::new(ceiling);
+    if !ceiling.is_absolute() || ceiling.file_name() != Some(OsStr::new(STATE_DIR)) {
+        return Err("GIT_CEILING_DIRECTORIES is not STORE/.noted".to_string());
+    }
+    if call.kind != CallKind::Version
+        && (!call.dir.is_absolute()
+            || call.dir.file_name() != Some(OsStr::new(REPOS_DIR))
+            || call.dir.parent() != Some(ceiling))
+    {
+        return Err(
+            "the working directory is not STORE/.noted/repos, or GIT_CEILING_DIRECTORIES is not its parent"
+                .to_string(),
+        );
+    }
+    Ok(ceiling)
+}
+
+/// The environment is what [`command_env`] gives for the mode of the call, the copied names
+/// excepted, which keep whatever value they have; no name is held twice.
+fn audit_env(call: &GitCall, state_dir: &Path) -> Result<(), String> {
+    for (at, (name, _)) in call.env.iter().enumerate() {
+        if call.env[..at].iter().any(|(other, _)| other == name) {
+            return Err(format!(
+                "the environment holds {} twice",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    let want = command_env(call.mode, state_dir, &|name| {
+        call.env_value(name).map(OsStr::to_os_string)
+    });
+    for (name, value) in &call.env {
+        let text = name.to_string_lossy();
+        let Some((_, expected)) = want.iter().find(|(other, _)| other == name) else {
+            return Err(
+                if call.mode == Mode::Interactive && SET_BATCH.contains(&text.as_ref()) {
+                    format!("{text} is set in batch mode only")
+                } else {
+                    format!("the environment holds {text}, which is not on the list")
+                },
+            );
+        };
+        if !COPIED.contains(&text.as_ref()) && value != expected {
+            return Err(format!(
+                "{text} is not {:?}, the value that noted sets",
+                expected.to_string_lossy()
+            ));
+        }
+    }
+    for (name, _) in &want {
+        if !call.env.iter().any(|(other, _)| other == name) {
+            return Err(format!("{} is not set", name.to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
+/// The mode, the time limit and (for everything but C1) the absence of a size watch.
+fn audit_run(call: &GitCall) -> Result<(), String> {
+    let network = matches!(
+        call.kind,
+        CallKind::Clone | CallKind::FetchTip | CallKind::FetchCommit
+    );
+    if call.mode == Mode::Interactive && !network {
+        return Err("only C1, C3 and C3b are interactive".to_string());
+    }
+    match call.mode {
+        Mode::Batch if call.timeout.is_zero() => {
+            return Err("a batch call has a time limit".to_string());
+        }
+        Mode::Batch if call.timeout > timeout_of(call.kind, Mode::Batch) => {
+            return Err("the time limit is longer than the one noted sets".to_string());
+        }
+        Mode::Interactive if !call.timeout.is_zero() => {
+            return Err("an interactive call has no time limit".to_string());
+        }
+        _ => {}
+    }
+    if call.kind != CallKind::Clone && call.size_watch.is_some() {
+        return Err("only C1 has a size watch".to_string());
+    }
+    Ok(())
 }
 
 fn audit_tip(spec: &str) -> bool {

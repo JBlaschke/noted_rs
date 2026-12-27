@@ -427,7 +427,7 @@ to D53 and the parts of §4, §5, §6, §9, §10, §11 and §12 marked "M12" or 
 dependency line each in `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` and its
 package line in `Cargo.lock`; **no external crate is added** (`rustix` and `thiserror` are in
 `[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and
-the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
+the twelve constants of `limits` of §5.1 (the twelfth, `CLONE_MAX_SIZE_CEILING`, was lifted for the second fix of WP-174a); (3) the public items of §5.2 and §5.4 "Repositories (M12)":
 `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
 three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
 the schema levels of `store::required_schema` and `Store::inconsistent_levels` (`inconsistent_docs`
@@ -1788,7 +1788,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   GIT_STOP_GRACE (3 s) and GIT_POLL (100 ms), all `Duration`: the limits of a `git` child
 //   (§5.8); GIT_MAX_OUTPUT_BYTES (256 KiB; usize) kept of one call's output; GIT_MESSAGE_LINES
 //   (12; usize) lines of git's text in an error; CLONE_MAX_BYTES (2 GiB; u64) at which a
-//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one
+//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one;
+//   CLONE_MAX_SIZE_CEILING (64 GiB; u64) that `--max-size` may raise that size to
 ```
 
 ### 5.2 `noted-core`: model
@@ -4815,7 +4816,7 @@ impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other c
              pub fn with_lookup(store_dir: &Path, item: &ItemId, rid: &str, mode: Mode,
                                 lookup: &dyn Fn(&str) -> Option<OsString>) -> Result<Calls, GitFailure>;   // tests
              pub fn version(&self) -> GitCall;                                                              // C0
-             pub fn clone_new(&self, repo: &Repository<'_>, depth: Option<u32>, max_bytes: Option<u64>) -> Result<GitCall, GitFailure>;  // C1
+             pub fn clone_new(&self, repo: &Repository<'_>, depth: Option<u32>, max_bytes: Option<u64>) -> Result<GitCall, GitFailure>;  // C1; a max_bytes of 0 or above CLONE_MAX_SIZE_CEILING is BadValue
              pub fn has_commit(&self, at: Place, commit: &str) -> Result<GitCall, GitFailure>;              // C2
              pub fn fetch_tip(&self, at: Place, source: TipSource<'_>) -> Result<GitCall, GitFailure>;      // C3
              pub fn fetch_commit(&self, at: Place, pin: &str) -> Result<GitCall, GitFailure>;               // C3b
@@ -4830,7 +4831,7 @@ impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other c
 pub enum Place { Clone, New }   pub enum TipSource<'a> { Branch(&'a str), Tag(&'a str), Head }
 pub fn command_env(mode: Mode, state_dir: &Path, lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)>;
 pub fn process_env(mode: Mode, state_dir: &Path) -> Vec<(OsString, OsString)>;   // command_env fed from std::env::var_os
-pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that is exactly one of C0 to C10; FakeGit runs it
+pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that Calls could have built (C0 to C10) or a stricter one: its place, environment values, mode, time limit, size watch and arguments; RealGit and FakeGit run it first
 ```
 
 Two choices of WP-174a that the list above shows. The flags of a clone (`CloneFlags`, one value
@@ -4850,7 +4851,10 @@ forbids; a test passes a table and reads the result.
    never reach git. It sets `GIT_ALLOW_PROTOCOL=http:https:ssh`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
    `GIT_LFS_SKIP_SMUDGE=1`, `GIT_CEILING_DIRECTORIES`, and, in batch mode, `GIT_TERMINAL_PROMPT=0`,
    empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never` and a `GIT_SSH_COMMAND` with
-   `BatchMode=yes` (interactive: the same without the three that stop a prompt).
+   `BatchMode=yes` (interactive: the same without the three that stop a prompt). The ceiling is
+   `STORE/.noted`, the parent of the working directory, and git reads the value as a list split at `:`, so
+   with a `:` in the store's path it holds two entries and the ceiling does not hold; what holds instead
+   is that every call but C0 and C1 names its repository with `--git-dir`, and that `clone` and `--version` discover none.
 3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
    `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
    -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
@@ -4880,7 +4884,9 @@ forbids; a test passes a table and reads the result.
    and never deletes anything in it. It removes only the `N` it made (R4).
 5. **Time.** C1 has `GIT_CLONE_TIMEOUT`, C3 and C3b `GIT_FETCH_TIMEOUT`, every other call
    `GIT_LOCAL_TIMEOUT` (batch mode only; interactive has none). `Cancel` is polled every
-   `GIT_POLL`. A cancel, a timeout or a clone that grows past `CLONE_MAX_BYTES` sends `TERM` to
+   `GIT_POLL`. A cancel, a timeout or a clone that grows past its size limit (`CLONE_MAX_BYTES`, or
+   the `--max-size` of the command, from 1 byte up to `CLONE_MAX_SIZE_CEILING`; `clone_new` builds
+   no other and `audit` passes no other) sends `TERM` to
    the child's **process group**, then `CONT`, waits `GIT_STOP_GRACE`, then `KILL`, then waits for the
    child; `N` is then removed (by the action of WP-175, not by the runner, which knows `N` only as
    `SizeWatch::dir`). The supervisor is `noted-git`'s own (`real.rs`, `rustix`).
