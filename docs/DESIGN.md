@@ -4830,7 +4830,7 @@ impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other c
 pub enum Place { Clone, New }   pub enum TipSource<'a> { Branch(&'a str), Tag(&'a str), Head }
 pub fn command_env(mode: Mode, state_dir: &Path, lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)>;
 pub fn process_env(mode: Mode, state_dir: &Path) -> Vec<(OsString, OsString)>;   // command_env fed from std::env::var_os
-pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that is exactly one of C0 to C10; FakeGit runs it
+pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that Calls could have built (C0 to C10) or a stricter one: its place, environment values, mode, time limit, size watch and arguments; RealGit and FakeGit run it first
 ```
 
 Two choices of WP-174a that the list above shows. The flags of a clone (`CloneFlags`, one value
@@ -4850,7 +4850,10 @@ forbids; a test passes a table and reads the result.
    never reach git. It sets `GIT_ALLOW_PROTOCOL=http:https:ssh`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
    `GIT_LFS_SKIP_SMUDGE=1`, `GIT_CEILING_DIRECTORIES`, and, in batch mode, `GIT_TERMINAL_PROMPT=0`,
    empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never` and a `GIT_SSH_COMMAND` with
-   `BatchMode=yes` (interactive: the same without the three that stop a prompt).
+   `BatchMode=yes` (interactive: the same without the three that stop a prompt). The ceiling is
+   `STORE/.noted`, the parent of the working directory, and git reads the value as a list split at `:`, so
+   with a `:` in the store's path it holds two entries and the ceiling does not hold; what holds instead
+   is that every call but C0 and C1 names its repository with `--git-dir`, and that `clone` and `--version` discover none.
 3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
    `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
    -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
