@@ -319,8 +319,15 @@ impl Scripted {
             if call.kind == K::Origin {
                 let args = call.args_lossy();
                 assert_eq!(
-                    args[args.len() - 5..],
-                    ["config", "--local", "--get", "-z", "remote.origin.url"]
+                    args[args.len() - 6..],
+                    [
+                        "config",
+                        "--local",
+                        "--includes",
+                        "--get-all",
+                        "-z",
+                        "remote.origin.url"
+                    ]
                 );
             }
         }
