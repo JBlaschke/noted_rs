@@ -4768,6 +4768,9 @@ pub struct Cancel(/* Arc<AtomicBool> */); // new(), cancel(), is_cancelled()
 pub enum GitError { Spawn(String), Io(String), Stopped, TimedOut(Duration), TooBig(u64),
                     NotAllowed(String), NoAnswer }   // what a runner returns; `From<GitError> for GitFailure`
 pub fn clean_line(raw: &str) -> String;   // pure: CSI, OSC, every control, bidi controls, 300 characters (§6.7 of the design doc)
+pub fn explain(output: &GitOutput, ctx: &Explain<'_>) -> GitFailure;   // WP-174a: the sentence of §6.9 for a failed call (Explain: host, git_ref, item, rid)
+pub fn check_version(stdout: &[u8]) -> Result<(u32, u32), GitFailure>;  // WP-174a: C0's answer; below 2.30 is refused with a sentence
+// GitCall::args_lossy() -> Vec<String> and GitCall::env_value(name) -> Option<&OsStr> are for tests and logs; GitArg::as_os_str()
 
 pub struct Target { pub item: ItemId, pub rid: String, pub address: String,
                     pub git_ref: Option<String>, pub pin: Option<String>, pub hash: Hash }
