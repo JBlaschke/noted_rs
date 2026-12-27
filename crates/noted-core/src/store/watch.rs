@@ -335,6 +335,202 @@ mod tests {
         ));
     }
 
+    /// R174a-W1: which paths of an event are a doc directory itself.
+    #[test]
+    fn doc_dirs_named_has_this_truth_table() {
+        let root = Path::new("/store");
+        let named = |relative: &[&str]| doc_dirs_named(root, &paths(root, relative));
+        assert_eq!(named(&["items"]), [root.join("items")]);
+        assert_eq!(named(&["workflows"]), [root.join("workflows")]);
+        assert_eq!(named(&["blobs"]), [root.join("blobs")]);
+        // A trailing slash is the same directory.
+        assert_eq!(
+            doc_dirs_named(root, &[PathBuf::from("/store/items/")]),
+            [root.join("items")]
+        );
+        for relative in [
+            "",
+            "items/x.md",
+            "items/a/b",
+            "blobs/ab",
+            ".noted",
+            ".noted/repos",
+            "items.bak",
+            "workflows.old",
+            "noted.toml",
+            "README.md",
+            "other/items",
+        ] {
+            assert!(
+                named(&[relative]).is_empty(),
+                "{relative:?} is not a doc directory itself"
+            );
+        }
+        assert!(doc_dirs_named(root, &[PathBuf::from("/elsewhere/items")]).is_empty());
+        assert!(doc_dirs_named(root, &[PathBuf::from("/storeitems")]).is_empty());
+        assert!(doc_dirs_named(root, &[PathBuf::from("items")]).is_empty());
+        assert!(doc_dirs_named(root, &[]).is_empty());
+        // Each directory once, in the order of `DOC_DIRS`, from any position of a rename.
+        assert_eq!(
+            named(&["blobs", "x", "items", "blobs"]),
+            [root.join("items"), root.join("blobs")]
+        );
+    }
+
+    #[test]
+    fn only_a_create_a_remove_or_a_rename_can_replace_a_path() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, RemoveKind, RenameMode,
+        };
+        for kind in [
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Create(CreateKind::Any),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            assert!(replaces_a_path(&kind), "{kind:?}");
+        }
+        for kind in [
+            EventKind::Any,
+            EventKind::Other,
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Any),
+        ] {
+            assert!(!replaces_a_path(&kind), "{kind:?}");
+        }
+    }
+
+    /// What the callback decides from an event, with no watcher: the wake is the old rule, and
+    /// the new part is which doc directories are marked.
+    #[test]
+    fn an_event_is_heard_as_a_wake_and_the_doc_directories_to_forget() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, Flag, MetadataKind, RemoveKind,
+            RenameMode,
+        };
+        let root = Path::new("/store");
+        let event = |kind: EventKind, relative: &[&str]| {
+            let mut event = Event::new(kind);
+            for r in relative {
+                event = event.add_path(root.join(r));
+            }
+            Ok(event)
+        };
+        let heard = |scan: bool, forget: &[&str]| Heard {
+            scan,
+            forget: forget.iter().map(|name| root.join(name)).collect(),
+        };
+        let folder = EventKind::Create(CreateKind::Folder);
+        let removed = EventKind::Remove(RemoveKind::Folder);
+        let renamed = |mode| EventKind::Modify(ModifyKind::Name(mode));
+
+        assert_eq!(
+            hear(root, &event(folder, &["items"])),
+            heard(true, &["items"])
+        );
+        assert_eq!(
+            hear(root, &event(folder, &["workflows"])),
+            heard(true, &["workflows"])
+        );
+        assert_eq!(
+            hear(root, &event(removed, &["blobs"])),
+            heard(true, &["blobs"])
+        );
+        assert_eq!(
+            hear(root, &event(renamed(RenameMode::From), &["items"])),
+            heard(true, &["items"])
+        );
+        assert_eq!(
+            hear(root, &event(renamed(RenameMode::To), &["items"])),
+            heard(true, &["items"])
+        );
+        // A rename names both ends: the directory is the one that is moved away or back.
+        assert_eq!(
+            hear(root, &event(renamed(RenameMode::Both), &["items", "x"])),
+            heard(true, &["items"])
+        );
+        assert_eq!(
+            hear(root, &event(renamed(RenameMode::Both), &["x", "items"])),
+            heard(true, &["items"])
+        );
+        assert_eq!(
+            hear(root, &event(renamed(RenameMode::Both), &["items", "blobs"])),
+            heard(true, &["items", "blobs"])
+        );
+
+        // The old rule, unchanged, and nothing forgotten for what is inside a doc directory.
+        assert_eq!(hear(root, &event(folder, &["items/sub"])), heard(true, &[]));
+        assert_eq!(
+            hear(
+                root,
+                &event(EventKind::Create(CreateKind::File), &["items/x.md"])
+            ),
+            heard(true, &[])
+        );
+        assert_eq!(
+            hear(
+                root,
+                &event(
+                    EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                    &["noted.toml"]
+                )
+            ),
+            heard(true, &[])
+        );
+        assert_eq!(
+            hear(
+                root,
+                &event(
+                    EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+                    &["items"]
+                )
+            ),
+            heard(true, &[]),
+            "a change of metadata wakes the worker but the watch is still there"
+        );
+        // Nothing under `.noted/` and no look-alike wakes or forgets anything.
+        for relative in [".noted", ".noted/repos", "items.bak", "README.md"] {
+            assert_eq!(
+                hear(root, &event(folder, &[relative])),
+                heard(false, &[]),
+                "{relative:?}"
+            );
+            assert_eq!(
+                hear(root, &event(removed, &[relative])),
+                heard(false, &[]),
+                "{relative:?}"
+            );
+        }
+        // Reading a directory is not a change, even of a doc directory.
+        assert_eq!(
+            hear(
+                root,
+                &event(
+                    EventKind::Access(AccessKind::Open(AccessMode::Any)),
+                    &["items"]
+                )
+            ),
+            heard(false, &[])
+        );
+        // An error, or events lost: scan; after a loss every doc directory is watched again.
+        assert_eq!(
+            hear(root, &Err(notify::Error::generic("a failure"))),
+            heard(true, &[])
+        );
+        let lost = Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+        assert_eq!(
+            hear(root, &lost),
+            heard(true, &["items", "workflows", "blobs"])
+        );
+    }
+
     fn make_dirs(root: &Path, relative: &[&str]) {
         for r in relative {
             fs::create_dir_all(root.join(r)).unwrap();
@@ -492,19 +688,113 @@ mod tests {
         assert!(events.recv_timeout(WAKE).is_ok());
     }
 
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let until = Instant::now() + WAKE;
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Nothing here says that the identity of the new directory differs: a file system may give
+    /// it the inode of the old one, and then only the events say that it was replaced (R174a-W1).
     #[test]
     fn a_directory_that_is_replaced_is_watched_again() {
         let (_dir, root, mut watching, events, _wake) = watcher_on(&["items"]);
-        let before = watching.watched[&root.join("items")];
-        fs::remove_dir(root.join("items")).unwrap();
-        fs::create_dir(root.join("items")).unwrap();
+        let items = root.join("items");
+        fs::remove_dir(&items).unwrap();
+        fs::create_dir(&items).unwrap();
         assert!(events.recv_timeout(WAKE).is_ok());
-        assert!(watching.arm(&root).unwrap());
-        assert_ne!(watching.watched[&root.join("items")], before);
+        wait_until("an event named items/ and the callback marked it", || {
+            lock(&watching.marked).contains(&items)
+        });
+        assert!(watching.arm(&root).unwrap(), "items/ is watched again");
+        assert!(watching.watched.contains_key(&items));
         std::thread::sleep(std::time::Duration::from_millis(500));
         while events.try_recv().is_ok() {}
-        fs::write(root.join("items/y.md"), b"y").unwrap();
+        fs::write(items.join("y.md"), b"y").unwrap();
         assert!(events.recv_timeout(WAKE).is_ok());
+    }
+
+    /// The directory is not replaced here, so its identity is the same before and after: only the
+    /// mark makes `arm` watch it again. The watch is dropped by hand, as inotify drops the watch
+    /// of a directory that is deleted or moved away.
+    #[test]
+    fn a_marked_directory_is_watched_again_though_it_is_the_same_directory() {
+        let (_dir, root, mut watching, events, _wake) = watcher_on(&["items"]);
+        let items = root.join("items");
+        let held = watching.watched[&items];
+        watching.watcher.unwatch(&items).expect("it was watched");
+        fs::write(items.join("a.md"), b"a").unwrap();
+        assert!(
+            events.recv_timeout(QUIET).is_err(),
+            "the watch is gone: a write in items/ is not heard"
+        );
+
+        // Without a mark `arm` trusts the identity, which is the same: it does nothing. (The
+        // set is emptied first: FSEvents may have reported a stale CREATE of `items/`, made a
+        // moment before the stream started.)
+        lock(&watching.marked).clear();
+        assert!(!watching.arm(&root).unwrap());
+
+        // Marks go into a set: a flood of events names the directory many times.
+        for _ in 0..1000 {
+            lock(&watching.marked).insert(items.clone());
+        }
+        assert_eq!(lock(&watching.marked).len(), 1);
+        assert!(watching.arm(&root).unwrap(), "watched again");
+        assert_eq!(watching.watched[&items], held, "the same directory");
+        assert!(lock(&watching.marked).is_empty(), "one arm takes the marks");
+        assert!(
+            !watching.arm(&root).unwrap(),
+            "and the next has nothing to do"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        while events.try_recv().is_ok() {}
+        fs::write(items.join("b.md"), b"b").unwrap();
+        assert!(
+            events.recv_timeout(WAKE).is_ok(),
+            "heard through the new watch"
+        );
+    }
+
+    #[test]
+    fn a_marked_directory_that_is_absent_is_forgotten_and_watched_when_it_is_back() {
+        let (_dir, root, mut watching, events, _wake) = watcher_on(&["items", "blobs"]);
+        let items = root.join("items");
+        fs::remove_dir(&items).unwrap();
+        lock(&watching.marked).insert(items.clone());
+        // What `arm` returns is not asserted: FSEvents may add a stale mark of its own (a
+        // CREATE for `blobs/`, made a moment before the stream started), which is watched again.
+        watching.arm(&root).unwrap();
+        assert!(
+            !watching.watched.contains_key(&items),
+            "forgotten, and not watched while it is absent"
+        );
+        assert!(watching.watched.contains_key(&root.join("blobs")));
+
+        fs::create_dir(&items).unwrap();
+        assert!(watching.arm(&root).unwrap(), "it is back");
+        assert!(watching.watched.contains_key(&items));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        while events.try_recv().is_ok() {}
+        fs::write(items.join("c.md"), b"c").unwrap();
+        assert!(events.recv_timeout(WAKE).is_ok());
+    }
+
+    /// A direct child of the root that is named `.noted` is not store data, though the root
+    /// watch reports it; this fails if the rule of `needs_scan` starts to accept it.
+    #[test]
+    fn a_noted_directory_made_after_the_start_gives_no_wake() {
+        let (_dir, root, _watching, events, _wake) = watcher_on(&["items"]);
+        fs::create_dir_all(root.join(".noted/repos/A-B")).unwrap();
+        fs::write(root.join(".noted/index.json"), b"{}").unwrap();
+        fs::rename(root.join(".noted"), root.join(".noted-moved")).unwrap();
+        assert!(
+            events.recv_timeout(QUIET).is_err(),
+            "making, filling and moving .noted woke the worker"
+        );
     }
 
     #[test]
