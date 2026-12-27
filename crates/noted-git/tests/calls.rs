@@ -364,7 +364,14 @@ fn c6_origin_is_a_read_of_one_key() {
         join(&[
             global(&dir()),
             harden(),
-            strings(&["config", "--local", "--get", "-z", "remote.origin.url"]),
+            strings(&[
+                "config",
+                "--local",
+                "--includes",
+                "--get-all",
+                "-z",
+                "remote.origin.url"
+            ]),
         ])
     );
 }
@@ -845,6 +852,76 @@ fn audit_refuses_what_is_not_one_of_c0_to_c10() {
 }
 
 #[test]
+fn audit_wants_c6_to_read_every_value_of_the_key_and_refuses_the_last_one_only() {
+    let origin = calls(Mode::Batch).origin(Place::Clone).unwrap();
+    let words = origin.args_lossy();
+    let at = words.iter().position(|w| w == "config").unwrap();
+    assert_eq!(
+        words[at..],
+        [
+            "config",
+            "--local",
+            "--includes",
+            "--get-all",
+            "-z",
+            "remote.origin.url"
+        ]
+    );
+    assert_eq!(audit(&origin), Ok(()));
+
+    let get = mutated(&origin, |args| {
+        args.remove(at + 2);
+        args[at + 2] = GitArg::flag("--get");
+    });
+    assert_eq!(
+        get.args_lossy()[at..],
+        ["config", "--local", "--get", "-z", "remote.origin.url"]
+    );
+    let without_includes = mutated(&origin, |args| {
+        args.remove(at + 2);
+    });
+    assert_eq!(
+        without_includes.args_lossy()[at..],
+        ["config", "--local", "--get-all", "-z", "remote.origin.url"]
+    );
+    let refused = [
+        ("--get, the v1 vector: the last value", get),
+        (
+            "--get-all without --includes, the round 3 vector: it skips an included url",
+            without_includes,
+        ),
+        (
+            "--no-includes in the place of --includes",
+            mutated(&origin, |args| args[at + 2] = GitArg::flag("--no-includes")),
+        ),
+        (
+            "--get-all without -z",
+            mutated(&origin, |args| {
+                args.remove(at + 4);
+            }),
+        ),
+        (
+            "--get before --get-all",
+            mutated(&origin, |args| args.insert(at + 3, GitArg::flag("--get"))),
+        ),
+        (
+            "--get-regexp",
+            mutated(&origin, |args| args[at + 3] = GitArg::flag("--get-regexp")),
+        ),
+        (
+            "another key",
+            mutated(&origin, |args| {
+                args[at + 5] = GitArg::flag("remote.origin.pushurl")
+            }),
+        ),
+    ];
+    for (what, call) in refused {
+        let message = audit(&call).expect_err(what);
+        assert!(message.contains("Origin"), "{what}: {message}");
+    }
+}
+
+#[test]
 fn audit_refuses_a_kind_that_does_not_match_the_arguments() {
     let calls = calls(Mode::Batch);
     let mut call = calls.status(Place::Clone).unwrap();
@@ -989,7 +1066,14 @@ fn the_subcommands_of_the_eleven_calls_are_the_allowed_ten_and_config_is_the_rea
         [join(&[
             global(&dir()),
             harden(),
-            strings(&["config", "--local", "--get", "-z", "remote.origin.url"]),
+            strings(&[
+                "config",
+                "--local",
+                "--includes",
+                "--get-all",
+                "-z",
+                "remote.origin.url"
+            ]),
         ])]
     );
     for subcommand in [
