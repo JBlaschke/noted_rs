@@ -213,17 +213,23 @@ fn found_in_item(target: &Target, item: &Item) -> Result<Found, &'static str> {
                 .iter()
                 .find(|r| r.id == *resource)
                 .ok_or(RESOURCE_GONE)?;
+            let title = resource
+                .title
+                .clone()
+                .or_else(|| {
+                    resource
+                        .repository()
+                        .and_then(|r| r.host().map(str::to_owned))
+                })
+                .unwrap_or_else(|| resource.url.clone());
             Found {
                 lead: Some("Note".into()),
-                title: resource
-                    .title
-                    .clone()
-                    .or_else(|| {
-                        resource
-                            .repository()
-                            .and_then(|r| r.host().map(str::to_owned))
-                    })
-                    .unwrap_or_else(|| resource.url.clone()),
+                // A repository with a bad address has neither a title nor a link address.
+                title: if title.is_empty() {
+                    "repository".to_owned()
+                } else {
+                    title
+                },
                 text: resource.note.clone().unwrap_or_default(),
             }
         }
