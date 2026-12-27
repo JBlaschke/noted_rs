@@ -5027,22 +5027,35 @@ forbids; a test passes a table and reads the result.
       changes to the following files would be overwritten by checkout`): the move is then
       `NotMoved` for `clone` and `PinnedNotMoved` for `update`, with the line git gave, and the
       file is as it was.
-    * **C6 and a rewrite rule (a written limit).** C6 reads the `remote.origin.url` values of the
-      clone's own configuration. A `url.X.insteadOf` rule in any configuration that git reads (the
-      person's own, which D52 keeps, or the clone's) sends `fetch origin` to another address while
-      C6 still shows the stored one, and `update` then pins what the rewritten address gives. That
-      stays: a rewrite rule is how a person reaches the same repository over another transport,
-      and whoever can write the clone's `.git/config` can write the pin directly. Whether a rule
-      in the clone's own configuration should make the state `Elsewhere` is the owner's question.
+    * **The reader of C6.** `inspect` reads the standard output of C6 as a list of values, each
+      ended by a NUL, and compares exactly one value with the address. Anything else is
+      `Elsewhere` and never the address's: two or more values (also the same one twice), one
+      empty value, no NUL at all, bytes after the last NUL; exit code 1 (no value) stays
+      `Elsewhere` with `(none)`. For two or more values `origin` is `more than one address (N):`
+      and the first three values in the order git printed them, each through `clean_line`, an empty
+      one as `(empty)`, then `, and K more`, so that the sentence reads `the clone's origin is more
+      than one address (2): A, B; the reference says R` and never shows only the value that equals
+      the address; for an answer that is not a list it is `an answer of git that is not a list of
+      addresses` with the bytes, a NUL written `\0`. `clone` and `update` then stop after C0 and
+      C6 (no C3, C3b or C4, no pin). For several values and for an answer that is not a list the
+      sentence offers only to move the directory away: `git remote set-url` stops on several values
+      in the clone's own file and leaves an included one, so it cannot make the clone the
+      address's; for one empty value it offers both ways out, as for any other address.
+    * **C6 and a rewrite rule (a written limit).** What C6 reads and what it does not see is in
+      the paragraph under the table of calls. For `update` it means: a `url.X.insteadOf` rule that
+      git reads (the person's own, which D52 keeps, or the clone's) sends `fetch origin` to another
+      address while C6 shows the stored one, and `update` then pins what that address gives. That
+      stays, as that paragraph says. Whether a rule in the clone's own configuration should make
+      the state `Elsewhere` is the owner's question.
     * **Output past the bound.** Only C5 comes back cut: the runner keeps the first
       `GIT_MAX_OUTPUT_BYTES` of its stdout and says nothing, and C5 prints its headers first, so a
       cut loses only entries after them and an answer as long as the bound is read as tracked
       changes. Every other call whose stdout passes the bound is a `GitError::Io` of the runner,
       and the action stops with `git could not be run: the answer on standard output was longer
       than 256 KiB and was not used`, having written nothing. Of the calls that are read only C6
-      could meet it, and only for one value longer than the bound (C6 is `--get`; a configuration
-      edited by hand); C7 has `--count=1`, and C2, C8, C9 and C10 print one id, nothing, one
-      number and one word.
+      could meet it, and only for values that together are longer than the bound (C6 is
+      `--get-all`; a configuration edited by hand); C7 has `--count=1`, and C2, C8, C9 and C10
+      print one id, nothing, one number and one word.
     * **Texts and values.** The actor of the write is `"git"` (`noted-core` has no actor for this
       crate). A commit that `update --to` cannot find is `the commit XXXXXXX is not in the clone
       and the host did not give it: …`. A commit is looked for by C2, then C3 and C2, then C3b
