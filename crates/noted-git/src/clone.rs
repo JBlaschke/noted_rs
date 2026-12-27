@@ -6,7 +6,10 @@
 //! call that can fail or be stopped runs before the rename, so a failure, a cancel, a timeout or a
 //! clone that grew too big removes `.new-ITEMID-RID` and leaves no clone and no pin. After the
 //! last call the action finishes (the rename and the write are a moment) and a cancel that
-//! arrives then is too late: the clone is complete and its pin, if it had none, is written.
+//! arrives then is too late: the clone is complete and its pin, if it had none, is written. When
+//! the item changed meanwhile that write is refused as stale: the clone stays, no pin is written
+//! (there is no second try with a newer hash) and the answer is [`CloneOutcome::NotMoved`] with
+//! the way on, `noted repo update`.
 
 use std::fs::{self, File};
 use std::io;
@@ -20,6 +23,7 @@ use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
 
 use crate::inspect::{Ctx, Read, Seen, read_state};
+use crate::text::short_commit;
 use crate::{
     Calls, Cancel, CloneOptions, CloneOutcome, CloneState, GitFailure, GitOutput, GitRunner,
     Operation, Place, Target, TipSource, clean_line,
@@ -390,10 +394,16 @@ fn fresh(
             commit,
             pinned: false,
         }),
-        Built::Head(commit) => {
-            let pinned = write_pin(store, ctx.t, &commit)?;
-            Ok(CloneOutcome::Cloned { commit, pinned })
-        }
+        Built::Head(commit) => match write_pin(store, ctx.t, &commit) {
+            Ok(pinned) => Ok(CloneOutcome::Cloned { commit, pinned }),
+            // The clone is made and stays: the answer says so, and that no pin was written.
+            Err(GitFailure::Stale) => Ok(CloneOutcome::NotMoved(format!(
+                "the clone is made at {}; the item changed while git was running, so the pin \
+                 was not written; noted repo update pins the tip",
+                short_commit(&commit)
+            ))),
+            Err(other) => Err(other),
+        },
     }
 }
 

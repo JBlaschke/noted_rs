@@ -651,14 +651,35 @@ fn a_stale_write_leaves_the_clone_and_says_so() {
 
     let result = bed.run_clone_with(&runner, &t, &Cancel::new());
 
-    assert!(matches!(result, Err(GitFailure::Stale)), "{result:?}");
+    // The clone exists by now, so this is an answer and not an error: it says what is true.
     assert_eq!(
-        result.unwrap_err().to_string(),
-        "the item changed while git was running; nothing was written; run it again"
+        result.unwrap(),
+        CloneOutcome::NotMoved(
+            "the clone is made at 1111111; the item changed while git was running, so the pin \
+             was not written; noted repo update pins the tip"
+                .into()
+        )
     );
+    runner.expect(&[K::Version, K::Clone, K::HasCommit]);
     assert!(bed.clone_dir().join(".git").is_dir(), "the clone stays");
+    assert!(!bed.new_dir().exists());
     assert!(bed.changed_since(&before).is_empty(), "nothing was written");
-    assert_eq!(bed.resource().git_pin, None);
+    assert_eq!(
+        bed.resource().git_pin,
+        None,
+        "one attempt, no second try with the newer hash: a retry would have written the pin"
+    );
+
+    // The way on that the sentence names: `clone` now finds a clone without a pin and says the
+    // same thing as for any clone without one.
+    let runner = Scripted::new(joined(vec![
+        vec![c0()],
+        reads_no_pin(H1, Some("main"), "", None),
+    ]));
+    let CloneOutcome::NotMoved(text) = bed.run_clone(&runner).unwrap() else {
+        panic!("a clone without a pin is not moved");
+    };
+    assert!(text.contains("noted repo update"), "{text}");
 }
 
 // ---------------------------------------------------------------------------------------------
