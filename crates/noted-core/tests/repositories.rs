@@ -312,7 +312,9 @@ fn add_repository_raises_a_schema_1_store_to_3() {
 }
 
 #[test]
-fn add_repository_with_expect_any_and_to_a_todo_appends_no_event() {
+fn add_repository_with_expect_any_to_a_todo_appends_no_event_of_its_own() {
+    // The shared write path may append the `state` event of a todo whose stored state is stale
+    // (as `add_resource` does); this todo's is not, and the op adds none of its own.
     let (_dir, s) = v12();
     let todo = id(TODO);
     let log = DocPath::events(&todo);
@@ -866,6 +868,134 @@ fn edit_and_pin_on_a_hand_placed_repository_of_a_schema_2_store_raise_it_in_the_
     }
 }
 
+#[test]
+fn a_patch_that_repeats_a_padded_or_blank_stored_part_is_not_a_change_of_it() {
+    // The three stored forms of readable damage: a padded address, a padded branch, a blank one.
+    let forms = [
+        (format!(" {ADDRESS} "), "main".to_owned(), "padded address"),
+        (ADDRESS.to_owned(), " main".to_owned(), "padded branch"),
+        (ADDRESS.to_owned(), String::new(), "blank branch"),
+    ];
+    for (git, git_ref, form) in forms {
+        let keys = format!(
+            "git = \"{git}\"\ngit_ref = \"{git_ref}\"\ngit_pin = \"{PIN1}\"\ntitle = \"T\"\n"
+        );
+        let start = repository_item(&keys);
+        let setup = || {
+            let (dir, s) = v12();
+            let item_id = place(&s, &start);
+            (dir, s, item_id)
+        };
+        let doc = DocPath::item(&id(HOSTILE_ID));
+        let kept = |s: &Store, item_id: &ItemId| {
+            let r = resource(s, item_id, "r4m7qa");
+            assert_eq!(r.git.as_deref(), Some(git.as_str()), "{form}: git");
+            assert_eq!(
+                r.git_ref.as_deref(),
+                Some(git_ref.as_str()),
+                "{form}: git_ref"
+            );
+            assert_eq!(r.git_pin.as_deref(), Some(PIN1), "{form}: git_pin");
+            let now = text(s, &DocPath::item(item_id));
+            for line in keys.lines().filter(|l| !l.starts_with("title")) {
+                assert!(
+                    now.contains(line),
+                    "{form}: {line} stays byte for byte:\n{now}"
+                );
+            }
+        };
+        // What the patch carries back: the stored bytes as typed, and trimmed.
+        let carried = [
+            (git.clone(), Some(git_ref.clone())),
+            (git.trim().to_owned(), Some(git_ref.trim().to_owned())),
+            (
+                git.clone(),
+                (!git_ref.trim().is_empty()).then(|| git_ref.clone()),
+            ),
+        ];
+        for (address, patch_ref) in carried {
+            // A new title beside them: the title is written, the three keys are not.
+            let (_dir, s, item_id) = setup();
+            let patch = RepositoryPatch {
+                address: Some(address.clone()),
+                git_ref: Some(patch_ref.clone()),
+                title: Some(Some("New title".into())),
+                note: None,
+            };
+            let p = probe(&s);
+            edit(&s, &item_id, "r4m7qa", patch).unwrap().unwrap();
+            p.assert_wrote(&s, &[&doc, &DocPath::config()]);
+            kept(&s, &item_id);
+            let r = resource(&s, &item_id, "r4m7qa");
+            assert_eq!(r.title.as_deref(), Some("New title"), "{form}");
+
+            // Nothing else: no change, nothing written.
+            let (_dir, s, item_id) = setup();
+            let patch = RepositoryPatch {
+                address: Some(address),
+                git_ref: Some(patch_ref),
+                ..Default::default()
+            };
+            let p = probe(&s);
+            assert!(
+                edit(&s, &item_id, "r4m7qa", patch).unwrap().is_none(),
+                "{form}"
+            );
+            p.assert_untouched(&s);
+            kept(&s, &item_id);
+        }
+
+        // A real change of either part still drops the pin and writes the new value trimmed.
+        let (_dir, s, item_id) = setup();
+        let patch = RepositoryPatch {
+            address: Some(format!("  {OTHER}\n")),
+            ..Default::default()
+        };
+        edit(&s, &item_id, "r4m7qa", patch).unwrap().unwrap();
+        let r = resource(&s, &item_id, "r4m7qa");
+        assert_eq!(r.git.as_deref(), Some(OTHER), "{form}");
+        assert_eq!(r.git_pin, None, "{form}");
+
+        let (_dir, s, item_id) = setup();
+        let patch = RepositoryPatch {
+            git_ref: Some(Some(" next ".into())),
+            ..Default::default()
+        };
+        edit(&s, &item_id, "r4m7qa", patch).unwrap().unwrap();
+        let r = resource(&s, &item_id, "r4m7qa");
+        assert_eq!(r.git_ref.as_deref(), Some("next"), "{form}");
+        assert_eq!(r.git_pin, None, "{form}");
+        assert_eq!(
+            r.git.as_deref(),
+            Some(git.as_str()),
+            "{form}: not asked to change"
+        );
+    }
+}
+
+#[test]
+fn pin_repository_takes_the_stored_bytes_of_a_padded_part() {
+    // A caller that read the item passes the stored address and branch as they are, padded or
+    // not, so the byte-for-byte comparison never locks it out.
+    let (_dir, s) = v12();
+    let keys = format!("git = \" {ADDRESS} \"\ngit_ref = \" main\"\ntitle = \"T\"\n");
+    let item_id = place(&s, &repository_item(&keys));
+    let r = resource(&s, &item_id, "r4m7qa");
+    pin_to(
+        &s,
+        &item_id,
+        "r4m7qa",
+        r.git.as_deref().unwrap(),
+        r.git_ref.as_deref(),
+        Some(PIN1),
+    )
+    .unwrap()
+    .unwrap();
+    let r = resource(&s, &item_id, "r4m7qa");
+    assert_eq!(r.git_pin.as_deref(), Some(PIN1));
+    assert_eq!(r.git.as_deref(), Some(format!(" {ADDRESS} ").as_str()));
+}
+
 // ----- pin_repository -----
 
 #[test]
@@ -1143,7 +1273,12 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 // Whether a line of source writes a pin: assigns it, builds a resource with one, names the key
-// as text, or takes it out by `&mut`.
+// as text, or takes it out by `&mut` or a mutating method.
+//
+// A line scan cannot see struct update syntax (`Resource { id, ..other.clone() }` copies the
+// pin of `other` without naming it), a write through a `&mut Resource` alias under another
+// name, or a pin that is moved into a variable and written on another line. The self-checks
+// below show the forms that it does see.
 fn writes_a_pin(line: &str) -> bool {
     let line = line.trim_start();
     if line.starts_with("//") || !line.contains("git_pin") {
@@ -1155,9 +1290,19 @@ fn writes_a_pin(line: &str) -> bool {
         .skip(1)
         .any(|rest| !rest.trim_start().starts_with("None"));
     let text = line.contains("\"git_pin");
-    let mutated = [".take()", ".replace(", ".insert(", ".get_or_insert", "&mut"]
-        .iter()
-        .any(|m| line.contains(m));
+    let mutated = [
+        ".take()",
+        ".replace(",
+        ".insert(",
+        ".get_or_insert",
+        ".clone_from(",
+        ".as_mut()",
+        ".get_mut(",
+        ".as_deref_mut(",
+        "&mut",
+    ]
+    .iter()
+    .any(|m| line.contains(m));
     assigned || built || text || mutated
 }
 
@@ -1178,7 +1323,6 @@ fn the_writes_of_git_pin_in_the_sources_are_pin_repository_alone() {
     let allowed = |rel: &str| {
         rel == "noted-core/src/ops.rs"
             || rel.starts_with("noted-core/src/ops/")
-            || rel == "noted-core/src/item.rs"
             || rel == "noted-core/src/merge/item.rs"
     };
     let mut offenders = Vec::new();
@@ -1191,7 +1335,26 @@ fn the_writes_of_git_pin_in_the_sources_are_pin_repository_alone() {
         if allowed(&rel) {
             continue;
         }
-        for (n, line) in fs::read_to_string(path).unwrap().lines().enumerate() {
+        let source = fs::read_to_string(path).unwrap();
+        // `item.rs` is scanned too: the struct's field, the writer of the key and the reader's
+        // `fields.optional` are the three lines that name a pin; `normalize` or any other
+        // function there must not set one.
+        let source = if rel == "noted-core/src/item.rs" {
+            source.split("\n#[cfg(test)]\n").next().unwrap().to_owned()
+        } else {
+            source
+        };
+        for (n, line) in source.lines().enumerate() {
+            if rel == "noted-core/src/item.rs"
+                && [
+                    "pub git_pin: Option<String>,",
+                    "self.optional(\"git_pin\", &resource.git_pin);",
+                    "(fields.optional(\"git_ref\")?, fields.optional(\"git_pin\")?)",
+                ]
+                .contains(&line.trim())
+            {
+                continue;
+            }
             if writes_a_pin(line) {
                 offenders.push(format!("{rel}:{}: {}", n + 1, line.trim()));
             }
@@ -1230,6 +1393,19 @@ fn the_writes_of_git_pin_in_the_sources_are_pin_repository_alone() {
     assert!(writes_a_pin("    let k = \"git_pin\";"));
     assert!(writes_a_pin("    let p = &mut r.git_pin;"));
     assert!(writes_a_pin("    r.git_pin.take();"));
+    assert!(writes_a_pin("    r.git_pin.clone_from(x);"));
+    assert!(writes_a_pin(
+        "    if let Some(p) = r.git_pin.as_mut() { p.push('0') }"
+    ));
+    assert!(writes_a_pin(
+        "    if let Some(p) = map.get_mut(\"x\") { r.git_pin = p; }"
+    ));
+    assert!(writes_a_pin(
+        "    r.git_pin.get_or_insert_with(String::new);"
+    ));
+    assert!(writes_a_pin("    r.git_pin.insert(String::new());"));
+    assert!(writes_a_pin("    let old = r.git_pin.replace(x);"));
+    assert!(writes_a_pin("    let p = r.git_pin.as_deref_mut();"));
     assert!(!writes_a_pin("    git_pin: None,"));
     assert!(!writes_a_pin("    let p = r.git_pin.as_deref();"));
     assert!(!writes_a_pin("    if a.git_pin == b.git_pin {"));
