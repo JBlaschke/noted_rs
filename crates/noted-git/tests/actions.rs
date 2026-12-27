@@ -1107,6 +1107,54 @@ fn update_when_git_refuses_the_move_keeps_the_pin_and_says_what_git_said() {
 }
 
 #[test]
+fn update_does_not_move_a_clone_whose_head_is_not_where_it_was_when_the_fetch_began() {
+    // The fetch may take minutes. C5 after it shows another commit, or the same commit on no
+    // branch: the pin is written (it is what the host has), no move is run, and the sentence says
+    // that the clone changed.
+    for (name, now, entries) in [
+        (
+            "update-head-moved",
+            c5(H3, Some("main"), ""),
+            vec![] as Vec<Step>,
+        ),
+        (
+            "update-head-detached",
+            c5(H1, None, ""),
+            vec![c7("refs/heads/main")],
+        ),
+    ] {
+        let bed = bed_with_clone(name, Some(H1));
+        let before = bed.snapshot();
+        let runner = Scripted::new(joined(vec![
+            vec![c0()],
+            reads_at_h1(),
+            vec![c3(), c2(H2)],
+            vec![now],
+            entries,
+        ]));
+
+        let outcome = bed.run_update(&runner).unwrap();
+
+        assert_eq!(
+            outcome,
+            UpdateOutcome::PinnedNotMoved {
+                commit: H2.into(),
+                why: "the clone changed while git was running".into()
+            },
+            "{name}"
+        );
+        assert!(runner.call(K::Switch).is_empty(), "{name}: no C4");
+        assert_eq!(bed.resource().git_pin.as_deref(), Some(H2), "{name}");
+        assert_eq!(
+            bed.changed_since(&before),
+            BTreeSet::from([bed.item_file()]),
+            "{name}: the pin is written once and nothing else"
+        );
+        assert_eq!(head_file(&bed), b"ref: refs/heads/main\n", "{name}");
+    }
+}
+
+#[test]
 fn update_when_the_pin_is_the_tip_writes_nothing_and_does_not_move() {
     let bed = bed_with_clone("update-same", Some(H2));
     let before = bed.snapshot();
