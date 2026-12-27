@@ -151,6 +151,40 @@ fn a_workflows_directory_made_after_the_start_is_watched() {
     assert!(took < WATCH_RESCAN_INTERVAL, "{took:?}");
 }
 
+/// R174a-W1: a doc directory that is deleted and made again, or moved away and back, within one
+/// debounce. On ext4 and XFS the new one often has the inode of the old one, and inotify drops
+/// the watch of a directory that goes away; the root watch does not recurse, so only the events
+/// that name the directory can make the worker watch it again. The write that follows must reach
+/// the subscriber before the periodic scan would find it. (On macOS the watch is by path and
+/// this passes either way; it is the Linux CI that this case is written for.)
+#[test]
+fn a_doc_directory_replaced_while_subscribed_is_watched_again() {
+    let _guard = serial();
+    let (_dir, store) = new_store();
+    let rx = store.subscribe();
+    settle();
+    let items = store.dir().join("items");
+
+    fs::remove_dir_all(&items).unwrap();
+    fs::create_dir(&items).unwrap();
+    // The scan that the events lead to has watched the new directory; the next write is its own
+    // event.
+    settle();
+    let first = item_doc(3);
+    write_doc(&store, &first, b"after rm and mkdir");
+    let took = arrives_within(&rx, BY_THE_WATCHER, &first);
+    assert!(took < WATCH_RESCAN_INTERVAL, "{took:?}");
+
+    let away = store.dir().join("items-away");
+    fs::rename(&items, &away).unwrap();
+    fs::rename(&away, &items).unwrap();
+    settle();
+    let second = item_doc(4);
+    write_doc(&store, &second, b"after a move away and back");
+    let took = arrives_within(&rx, BY_THE_WATCHER, &second);
+    assert!(took < WATCH_RESCAN_INTERVAL, "{took:?}");
+}
+
 #[cfg(target_os = "linux")]
 fn inotify_watches() -> usize {
     let mut count = 0;
