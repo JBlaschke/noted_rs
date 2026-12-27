@@ -1988,7 +1988,7 @@ fn a_result_with_two_kinds_or_none_is_the_unmergeable_pair() {
 
     // A base that has two kinds, and two sides that each drop one: nothing is left.
     let hand_made = both.clone();
-    unmergeable("no kind is left", &hand_made, &as_repo, &BASE.to_owned());
+    unmergeable("no kind is left", &hand_made, &as_repo, BASE);
 }
 
 #[test]
