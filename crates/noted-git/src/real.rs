@@ -473,7 +473,9 @@ mod sys {
         {
             return Err(GitError::TooBig(watch.max_bytes));
         }
-        if capture.over {
+        // C5 alone keeps what came: its headers are first and its reader takes an answer as long
+        // as the bound as tracked changes, so a cut prefix is never read as a clean tree.
+        if capture.over && call.kind != CallKind::State {
             return Err(GitError::Io(format!(
                 "the answer on standard output was longer than {} KiB and was not used",
                 limits::GIT_MAX_OUTPUT_BYTES / 1024
@@ -575,8 +577,8 @@ mod sys {
 
     /// The two pipes of a batch child, read without blocking, and what they gave. Standard
     /// output is kept as bytes, up to `GIT_MAX_OUTPUT_BYTES`; `over` is set when more came (the
-    /// rest is read and dropped, so that git ends on its own). The lines of standard error go to
-    /// the callback and the tail.
+    /// rest is read and dropped, so that git ends on its own; `finish` makes an error of it, except
+    /// for C5). The lines of standard error go to the callback and the tail.
     struct Capture {
         out: Option<ChildStdout>,
         err: Option<ChildStderr>,

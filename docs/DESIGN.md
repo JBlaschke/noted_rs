@@ -4913,7 +4913,10 @@ forbids; a test passes a table and reads the result.
    that prints more is not stopped for it (it ends by itself and leaves no lock behind), the rest
    is read and dropped, and the call ends in `GitError::Io("the answer on standard output was
    longer than 256 KiB and was not used")`: no part of such an answer is returned, and an answer
-   of exactly the limit is. `SizeWatch` is summed (for every entry the larger of its length and
+   of exactly the limit is. **C5** (`status`) alone is the exception: it returns the first
+   `GIT_MAX_OUTPUT_BYTES` of its answer, because its reader takes an answer as long as the limit
+   as tracked changes (the `# branch.*` headers come first, so a cut loses only entries); every
+   other call is an error. `SizeWatch` is summed (for every entry the larger of its length and
    the blocks the volume gave it, so that a tree of many small files counts as the space it
    takes; links not followed) every 2 s within 250 ms, and once more after a clone exits; more
    than `max_bytes` stops the child (`TooBig`). **Stop:** `TERM` to the group, `CONT`, both

@@ -329,7 +329,7 @@ of `url`, `file`, `git`, or none, is unmergeable and both copies are kept (the r
 | `GIT_LOCAL_TIMEOUT` | 30 seconds | every command that does not use the network |
 | `GIT_STOP_GRACE` | 3 seconds | between the `TERM` and the `KILL` |
 | `GIT_POLL` | 100 milliseconds | the supervisor's tick |
-| `GIT_MAX_OUTPUT_BYTES` | 256 KiB | kept of one command's output; more on standard output is an error (`GitError::Io`), the last lines of standard error are kept |
+| `GIT_MAX_OUTPUT_BYTES` | 256 KiB | kept of one command's output; more on standard output is an error (`GitError::Io`) except for C5, which returns the first 256 KiB, the last lines of standard error are kept |
 | `GIT_MESSAGE_LINES` | 12 | lines of git's text shown in an error |
 | `CLONE_MAX_BYTES` | 2 GiB | the size at which a running clone is stopped (§6.8) |
 | `CLONE_MAX_SIZE_CEILING` | 64 GiB | the most `--max-size` may raise `CLONE_MAX_BYTES` to |

@@ -578,6 +578,13 @@ fn big_source(sb: &Sandbox) {
 
 const SMALL_LIMIT: u64 = 4096;
 
+/// The limit of the case that stops a clone while it runs, and what its upload side sends before
+/// it stalls. The limit is far above what an empty clone takes on any volume (its blocks count,
+/// and the first scan comes after 2 s, perhaps before a slow hook has started) and far below what
+/// is sent, so that only the data of the hook can pass it.
+const GROWING_LIMIT: u64 = 128 * 1024;
+const GROWING_SENT: usize = 300_000;
+
 // ---------------------------------------------------------------------------------------------
 // The version check and the calls of the table
 // ---------------------------------------------------------------------------------------------
@@ -1619,25 +1626,50 @@ fn a_helper_that_ignores_term_is_killed_after_the_grace_and_nothing_is_left() {
     eprintln!("what KILL left of the clone: {}", calls.new_dir().exists());
 }
 
+/// What an empty repository takes by the runner's rule (the larger of the length and the blocks
+/// of every entry, directories too).
+fn space_of_an_empty_repository(sb: &Sandbox) -> u64 {
+    sb.git(&sb.root, &["init", "-q", "--template=", "skeleton"]);
+    let mut total = 0;
+    let mut dirs = vec![sb.root.join("skeleton")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir").map(Result::unwrap) {
+            let meta = entry.metadata().expect("metadata");
+            total += meta.len().max(meta.blocks() * 512);
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
 #[test]
 fn a_clone_that_grows_past_the_limit_is_stopped_while_it_runs() {
     let sb = Sandbox::new("growing");
     big_source(&sb);
-    let (config, group_file) = sb.upload_hook("\"$@\" | { head -c 60000; sleep 30; }");
+    let skeleton = space_of_an_empty_repository(&sb);
+    eprintln!("an empty repository takes {skeleton} bytes here, the limit is {GROWING_LIMIT}");
+    assert!(
+        skeleton * 2 <= GROWING_LIMIT,
+        "an empty clone alone takes {skeleton} bytes on this volume: the limit would stop it before any data came"
+    );
+    let (config, group_file) =
+        sb.upload_hook(&format!("\"$@\" | {{ head -c {GROWING_SENT}; sleep 30; }}"));
     sb.use_source(ADDRESS, &config);
     let calls = sb.calls(Mode::Batch);
-    let mut call = sb.clone_call(&calls, ADDRESS, Some(SMALL_LIMIT));
+    let mut call = sb.clone_call(&calls, ADDRESS, Some(GROWING_LIMIT));
     assert_eq!(
         call.size_watch.as_ref().map(|watch| watch.max_bytes),
-        Some(SMALL_LIMIT)
+        Some(GROWING_LIMIT)
     );
     call.timeout = Duration::from_secs(60);
     let ran = run(&sb.runner(), &call);
     let group = Group::from_file(&group_file, Duration::from_secs(1)).expect("group file");
-    show("C1 clone (stalled, limit of 4 KiB)", &ran);
+    show("C1 clone (stalled, limit of 128 KiB)", &ran);
     eprintln!("size: returned after {:?}", ran.elapsed);
     assert!(
-        matches!(ran.error(), GitError::TooBig(limit) if *limit == SMALL_LIMIT),
+        matches!(ran.error(), GitError::TooBig(limit) if *limit == GROWING_LIMIT),
         "{:?}",
         ran.error()
     );
@@ -2190,6 +2222,65 @@ fn an_answer_on_stdout_past_the_limit_is_an_error_and_nothing_of_it_comes_back()
     // git was not stopped for it: the child ended by itself and its stderr was read to the end.
     assert_eq!(ran.lines, ["a line of stderr"]);
     assert!(ran.elapsed < Duration::from_secs(8), "{:?}", ran.elapsed);
+}
+
+#[test]
+fn a_status_answer_past_the_limit_comes_back_cut_to_the_limit_and_every_other_call_is_an_error() {
+    let sb = Sandbox::new("answer-c5");
+    let limit = limits::GIT_MAX_OUTPUT_BYTES;
+    // The headers of `status --porcelain=v2 --branch -z` first, then 300 KiB of entries, then a
+    // marker that a returned answer must not hold.
+    let header = "# branch.oid 0123456789abcdef0123456789abcdef01234567\0# branch.head main\0";
+    let entry = "1 .M N... 100644 100644 100644 aaaa bbbb file\0";
+    let body = r#"printf '# branch.oid 0123456789abcdef0123456789abcdef01234567\0# branch.head main\0'
+yes '1 .M N... 100644 100644 100644 aaaa bbbb file' | tr '\n' '\0' | head -c 307200
+echo marker-after-the-cut
+echo 'a line of stderr' >&2"#;
+    let calls = sb.calls_on(sb.fake_git(body), RID, Mode::Batch);
+    let real = RealGit::new();
+
+    let status = run(&real, &calls.status(Place::Clone).expect("status call"));
+    show("C5 with 300 KiB on stdout", &status);
+    let output = status.success();
+    let mut first = header.as_bytes().to_vec();
+    first.extend(entry.bytes().cycle().take(limit - header.len()));
+    assert_eq!(output.stdout.len(), limit);
+    assert_eq!(output.stdout, first, "not the first bytes of the answer");
+    // git was not stopped for it: it ended by itself and its stderr was read to the end.
+    assert_eq!(output.stderr_tail, ["a line of stderr"]);
+    assert_eq!(status.lines, ["a line of stderr"]);
+    assert!(
+        status.elapsed < Duration::from_secs(8),
+        "{:?}",
+        status.elapsed
+    );
+
+    let id = "a".repeat(40);
+    let at = Place::Clone;
+    let others = [
+        ("C0", calls.version()),
+        ("C1", sb.clone_call(&calls, ADDRESS, None)),
+        ("C2", calls.has_commit(at, "HEAD").expect("C2")),
+        ("C3", calls.fetch_tip(at, TipSource::Head).expect("C3")),
+        ("C3b", calls.fetch_commit(at, &id).expect("C3b")),
+        ("C4", calls.switch(at, &id).expect("C4")),
+        ("C6", calls.origin(at).expect("C6")),
+        ("C7", calls.orphan(at).expect("C7")),
+        ("C8", calls.ancestor(at, &id, "HEAD").expect("C8")),
+        ("C9", calls.count(at, &id, "HEAD").expect("C9")),
+        ("C10", calls.shallow(at).expect("C10")),
+    ];
+    for (name, call) in &others {
+        let ran = run(&real, call);
+        show(&format!("{name} with the same 300 KiB on stdout"), &ran);
+        let GitError::Io(text) = ran.error() else {
+            panic!("{name}: not an Io error: {:?}", ran.error());
+        };
+        assert_eq!(
+            text, "the answer on standard output was longer than 256 KiB and was not used",
+            "{name}"
+        );
+    }
 }
 
 #[test]
