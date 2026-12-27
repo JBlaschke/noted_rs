@@ -174,12 +174,13 @@ impl Watching {
     /// new. A refusal of the root is an error; one of a doc directory is logged once and tried
     /// again at the next scan.
     fn arm(&mut self, root: &Path) -> notify::Result<bool> {
-        // A directory that is deleted or moved away loses its watch (inotify drops it), and one
-        // made at its path is announced to the root watch only, which does not recurse. Its
-        // identity may be the same (inodes are reused), so the events decide, not the identity.
-        // A mark is made before its wake and taken here once: one made while this arm runs is
-        // taken by the next, which its own wake brings. A marked directory that is absent is
-        // only forgotten; its `CREATE` marks it again and it is watched then.
+        // inotify drops the watch of a doc directory that is deleted or moved away, and the
+        // non-recursive root watch does not add the one made at its path; the new directory may
+        // even have the old inode, so the marks of the events decide, not the identity. A mark is
+        // made before its wake: a `CREATE` heard before this arm is taken here, one heard while
+        // it runs or after it by the next arm, which its own wake brings. An arm makes no event
+        // that names a doc directory, so a mark is one re-arm. A marked directory that is absent
+        // is only forgotten; its `CREATE` marks it again and it is watched then.
         let marked = std::mem::take(&mut *lock(&self.marked));
         for path in marked {
             if self.watched.remove(&path).is_some() {
