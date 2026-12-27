@@ -4977,6 +4977,100 @@ forbids; a test passes a table and reads the result.
    `refs/remotes/origin/*` (`repositories.md` §6.2a and §6.4). C7 counts only branches, tags, remote-tracking refs and
    `noted`'s own `refs/noted/tip` and `refs/noted/pin` (not `refs/stash` or `refs/bisect/*`, which
    do not keep work; `repositories.md` §6.4), so C3b writes `refs/noted/pin`.
+
+    *As built (WP-175), what rules 7 to 9 leave open.*
+
+    * **C7 runs before the fetch (tier H).** "HEAD is held by no ref" is the verdict of the `inspect`
+      state read *before* C3. A forced `+…:refs/noted/tip` fetch, after the host rewrote history,
+      moves `refs/noted/tip` off the commit that `noted`'s own detached HEAD sits on and leaves
+      that commit with no ref (git 2.54.0); a C7 run after it would call `noted`'s own HEAD the
+      person's. After the fetch C5 and the six names are read again, and a detached HEAD at the
+      same commit as before keeps the verdict taken before (`history_rewritten_upstream_…`). That
+      verdict is not taken again after the fetch: a person who removes the only ref that holds a
+      detached HEAD while the fetch runs gets the move, and the commit is then held only by the
+      reflog of HEAD (a stronger re-check is not built).
+    * **Order of an action.** The directory of the calls, C0, the checks of the stored values
+      (the address alone, then the reference, then the pin, then the three together), the lock
+      (`Busy` is `another noted process is working on this clone`, after C0 and before any other
+      call), then `inspect`'s reads. The lock file is opened with `O_NOFOLLOW` and no `git` child
+      inherits it (close-on-exec; a test starts a child while it is held). `inspect` itself runs
+      no `git` for a clone that does not exist, not even C0, and never touches the network.
+    * **A cancel.** A new clone is made in `N` and every call that can fail or be stopped runs
+      before the rename, so a failure, cancel, timeout or size stop removes `N` (a real directory
+      that is a direct child of `.noted/repos`; a link of that name is neither followed nor
+      removed) and leaves no clone and no pin; after the last call the rename and the write are
+      a moment and a cancel is too late. An `update` that is stopped before its pin is written
+      leaves the pin and the clone as they were; after the write a failed or stopped move is
+      `PinnedNotMoved`. A `.new-ITEMID-RID` found at the start is removed by the next clone of the
+      same resource; one that is not a directory stops it. A link that is put at `.new-ITEMID-RID`
+      while `git clone` runs is never followed by `noted`; if that clone is then stopped, git's own
+      cleanup of the directory it was given follows it. A `clone` whose pin write is refused as
+      stale (the item changed while git ran) keeps its clone and answers `NotMoved("the clone is
+      made at COMMIT; the item changed while git was running, so the pin was not written; noted
+      repo update pins the tip")`, with COMMIT the short id; the `Stale` failure of `update` is as
+      before.
+    * **The directories that an action reads.** `X` (the clone) and `X/.git` are read by
+      `symlink_metadata` in `find` at the start of every state read of `inspect`, `clone` and
+      `update`, before the first call that runs inside `X` (C0 does not): a link or a file at
+      either is a broken clone, and nothing follows it. `.new-ITEMID-RID` (`N`) is read
+      before `git clone` starts (`clear_stale`: a real directory is removed, a link or a file
+      stops the action), again right after `git clone` returns and right before the rename
+      (`check_new`: anything but a real directory stops the action and nothing at that name is
+      removed). A swap after a check is followed by the later calls of the same action, and `update`
+      does not read `X` again after its fetch (`recheck` runs C5 and C4 against what is at `X`
+      then). A local actor who can write `.noted/repos` can do the same by hand, and can write the
+      clone, its configuration and the pin directly.
+    * **What C5 does not see.** A file marked `assume-unchanged` or `skip-worktree` is not in its
+      answer, and a changed submodule is left out by `--ignore-submodules=all`, so none of them is
+      `tracked changes`. C4 never changes a submodule (`--no-recurse-submodules`) and git's own
+      check in C4 refuses to overwrite a file of the first two kinds (git 2.54.0: `Your local
+      changes to the following files would be overwritten by checkout`): the move is then
+      `NotMoved` for `clone` and `PinnedNotMoved` for `update`, with the line git gave, and the
+      file is as it was.
+    * **The reader of C6.** `inspect` reads the standard output of C6 as a list of values, each
+      ended by a NUL, and compares exactly one value with the address. Anything else is
+      `Elsewhere` and never the address's: two or more values (also the same one twice), one
+      empty value, no NUL at all, bytes after the last NUL; exit code 1 (no value) stays
+      `Elsewhere` with `(none)`. For two or more values `origin` is `more than one address (N):`
+      and the first three values in the order git printed them, each through `clean_line`, an empty
+      one as `(empty)`, then `, and K more`, so that the sentence reads `the clone's origin is more
+      than one address (2): A, B; the reference says R` and never shows only the value that equals
+      the address; for an answer that is not a list it is `an answer of git that is not a list of
+      addresses` with the bytes, a NUL written `\0`. `clone` and `update` then stop after C0 and
+      C6 (no C3, C3b or C4, no pin). For several values and for an answer that is not a list the
+      sentence offers only to move the directory away: `git remote set-url` stops on several values
+      in the clone's own file and leaves an included one, so it cannot make the clone the
+      address's; for one empty value it offers both ways out, as for any other address.
+    * **C6 and a rewrite rule (a written limit).** What C6 reads and what it does not see is in
+      the paragraph under the table of calls. For `update` it means: a `url.X.insteadOf` rule that
+      git reads (the person's own, which D52 keeps, or the clone's) sends `fetch origin` to another
+      address while C6 shows the stored one, and `update` then pins what that address gives. That
+      stays, as that paragraph says. Whether a rule in the clone's own configuration should make
+      the state `Elsewhere` is the owner's question.
+    * **Output past the bound.** Only C5 comes back cut: the runner keeps the first
+      `GIT_MAX_OUTPUT_BYTES` of its stdout and says nothing, and C5 prints its headers first, so a
+      cut loses only entries after them and an answer as long as the bound is read as tracked
+      changes. Every other call whose stdout passes the bound is a `GitError::Io` of the runner,
+      and the action stops with `git could not be run: the answer on standard output was longer
+      than 256 KiB and was not used`, having written nothing. Of the calls that are read only C6
+      could meet it, and only for values that together are longer than the bound (C6 is
+      `--get-all`; a configuration edited by hand); C7 has `--count=1`, and C2, C8, C9 and C10
+      print one id, nothing, one number and one word.
+    * **Texts and values.** The actor of the write is `"git"` (`noted-core` has no actor for this
+      crate). A commit that `update --to` cannot find is `the commit XXXXXXX is not in the clone
+      and the host did not give it: …`. A commit is looked for by C2, then C3 and C2, then C3b
+      and C2 (a C3b that exits with a failure is not followed by a C2). A refused C4 (exit code 1
+      or 128) is `nothing was moved: git said …` for `clone` and `git said: …` in the brackets of
+      `update`; a HEAD that is not where `inspect` saw it after the fetch is `the clone changed
+      while git was running` (`update` only: it has pinned, and says so; a `clone` that fetched
+      reads the state again and decides on that). Every text that git gave goes through
+      `clean_line` before it is put in a failure or an outcome.
+    * **The R1 tests are split.** `noted-git/tests/actions.rs` drives `Store::open`, `Index::build`,
+      `ops::load_item`, `Store::inconsistent_docs`, `ops::edit_repository` and `inspect` on a missing
+      clone with a recording `git` first on `PATH` and a `FakeGit` that panics when called, and reads
+      every `Command::new(` of `crates/*/src` against a list in which none is `git`; the process-level
+      half (`noted show`, `doctor`, `sync`, a page of the server, with the same recording `git`) is
+      WP-176's, which owns the binary.
 10. **Tests.** `FakeGit` shows the vectors, the environment, the mode, the order and the single write
     (WP-174a: `tests/calls.rs` the vector of each of C0 to C10 and what `GitArg::value` refuses, `tests/env.rs`
     the environment of each mode and that no caller variable leaks, `tests/clean.rs` `clean_line` and the
@@ -10082,10 +10176,15 @@ a later package may extend it, never weaken it.
   or get weakened to pass)**; `GitArg::value` refuses a leading `-`; `clean_line` on ESC, OSC,
   8-bit CSI, bidi controls, `\r` progress and an over-long line; `choose_mode`; every failure sentence
   of §6.9 of the design doc; the order of the actions and **the one `pin_repository` call with
-  `Expect::Hash(t.hash)`**, a stale write (`GitFailure::Stale`, the clone kept); **the R1 tests**: a
-  `FakeGit` that panics when called is driven through `Store::open`, a sync round against a test
-  server, `noted doctor`, `noted show`, every page of the server and the TUI's `Tick`, `Reloaded`,
-  view changes, item opening and pastes; none calls it. *With `RealGit::for_tests`* (no network:
+  `Expect::Hash(t.hash)`**, a stale write (`GitFailure::Stale`, the clone kept); **the R1 tests, in
+  three parts, none of which calls `git`**: WP-175 (`actions.rs`, which owns no binary and has no
+  dev-dependency on the other crates) drives `Store::open`, `Index::build`, `ops::load_item`,
+  `Store::inconsistent_docs`, `ops::edit_repository` and `inspect` on a missing clone with a
+  recording `git` first on `PATH` and with a `FakeGit` that panics when called, and reads
+  `crates/*/src` to show that no source outside `noted-git` starts a process that is `git`; WP-176
+  owns the process-level half (the recording `git` on `PATH` through `noted show`, `noted doctor`,
+  `noted sync` and every page of `noted serve`); WP-177b the TUI's `Tick`, `Reloaded`, view
+  changes, item opening and pastes. *With `RealGit::for_tests`* (no network:
   the address is `https://example.org/team/repo.git`, rewritten to a local bare repository by
   `url.….insteadOf` in a temporary `HOME`, and `file` is allowed for that runner only): a clone at the tip
   and at an older pin; `update` with a new commit in the source (the pin moves, HEAD moves); an
