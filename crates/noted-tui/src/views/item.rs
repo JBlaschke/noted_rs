@@ -189,6 +189,8 @@ pub struct ItemState {
     /// The graph of the Stages panel holds its focus: the keys walk its nodes, and the cursor row
     /// is the selected node's. Only while the wide layout draws a graph (see [`rebuild`]).
     graph_focus: bool,
+    /// The message of a repository write that the reload it causes must not replace.
+    keep_message: bool,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
@@ -522,7 +524,9 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 && Some(detail.hash) != hash
             {
                 state.item.detail = None;
+                let keep = std::mem::take(&mut state.item.keep_message);
                 if state.view == OWNER
+                    && !keep
                     && !state.shared.message.as_ref().is_some_and(|msg| msg.error)
                 {
                     state.shared.message = Some(Message::notice("item changed; reloading"));
@@ -873,6 +877,7 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
             }
             if let Some(message) = repository_message(&done.request, ok) {
                 state.shared.message = Some(message);
+                state.item.keep_message = true;
             }
             None
         }
@@ -2014,7 +2019,7 @@ fn rows(
                 "No resources. a adds a link, g a repository, f attaches a file.",
                 theme.dim(),
             ),
-            side,
+            u16::try_from(row_width).unwrap_or(u16::MAX),
         ) {
             push("Resources", first.take(), line);
         }

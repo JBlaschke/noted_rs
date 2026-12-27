@@ -14,7 +14,7 @@ colour 120x40
  │   ○ Test  not started waiting ← Reinstall                        │╰────────────────────────────────────────────────╯
  │     └ Check the marker: …                                        │╭ Resources 0 ───────────────────────────────────╮
  ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, g a repository, │
-                                                                     │   attaches a file.                             │
+                                                                     │   f attaches a file.                           │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -56,7 +56,7 @@ plain 120x40
  │   ○ Test  not started waiting ← Reinstall                        │╰────────────────────────────────────────────────╯
  │     └ Check the marker: …                                        │╭ Resources 0 ───────────────────────────────────╮
  ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, g a repository, │
-                                                                     │   attaches a file.                             │
+                                                                     │   f attaches a file.                           │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -98,7 +98,7 @@ ascii 120x40
  |   [ ] Test  not started waiting <- Reinstall                     |+------------------------------------------------+
  |     `- Check the marker: ~                                       |+ Resources 0 -----------------------------------+
  +------------------------------------------------------------------+|   No resources. a adds a link, g a repository, |
-                                                                     |   attaches a file.                             |
+                                                                     |   f attaches a file.                           |
                                                                      +------------------------------------------------+
 
 
