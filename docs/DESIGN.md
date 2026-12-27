@@ -3089,7 +3089,7 @@ pub fn shell_quote(value: &str) -> String;                // single quotes alway
 pub fn clone_dir_name(item: &ItemId, rid: &str) -> Option<String>;    // `ITEMID-RID`; None unless both parse
 pub fn clone_dirs(store: &Store) -> BTreeSet<String>;     // the names under .noted/repos; a readdir, no process
 
-// ops/repositories.rs (WP-173); `ops.rs` declares it and re-exports the three ops
+// ops.rs (WP-173), beside `edit_resource`
 pub struct NewRepository { pub input: RepoInput, pub title: Option<String>, pub note: Option<String> }
 pub struct RepositoryPatch {              // Default
     pub address: Option<String>,          // None: unchanged
@@ -3187,15 +3187,22 @@ pub fn pin_repository(store: &Store, id: &ItemId, resource: &str, change: PinCha
   `check_address` and `check_ref` (`Invalid`, keys `resources[n].git`, `.git_ref`); a title is one
   line of at most `MAX_TITLE_CHARS` characters and optional (`Invalid`, key `resources[n].title`).
   `git` is stored as typed. A repository that equals one already on the item is added again: the
-  author may want two titles, and the op does not guess.
+  author may want two titles, and the op does not guess. None of the three ops appends an event
+  of its own; the shared write path's `state` event for a todo whose stored state is stale is
+  appended as for `add_resource`.
 * **`edit_repository`** changes the address, the reference, the title and the note in one write
   that checks `expect`. `UnknownResource` for an id the item lacks, `Invalid` (key
   `resources[n].git`, "a link is not a repository") for one that is not a repository. A new
   address or reference passes the checks above. **When the address or the reference changes, the
   pin is dropped in the same write** (a pin names a commit of the old reference; the front ends
   say so before the save). A patch that equals the stored values writes nothing and returns
-  `Ok(None)`. A patch that touches only the title or the note checks no stored part and leaves the
-  three keys as they are, even when one fails its check (§4.2 rule 3).
+  `Ok(None)`. An address or reference of the patch is compared with the stored one after both
+  are trimmed, a blank reference being absent, so a form that sends back a stored part that has
+  white space at an end, or a blank stored reference, changes nothing and keeps the stored bytes
+  and the pin (R173-1). A patch that touches only the title or the note checks no stored part and
+  leaves the three keys as they are, even when one fails its check (§4.2 rule 3). The write
+  expects the hash that the op's own first read saw, also under `Expect::Any`: a write that lands
+  between the two is `Stale`, here and in `pin_repository`.
 * **`pin_repository`** is the only op that writes `git_pin`, one write that checks `expect`. It
   refuses (nothing is written): an absent resource (`UnknownResource`), a resource that is not a
   repository (`Invalid`), an `address` or `git_ref` of the `PinChange` that is not the stored one
@@ -9964,7 +9971,7 @@ a later package may extend it, never weaken it.
   until `doctor --fix`.
 * **The three ops** (WP-173; `noted-core/tests/repositories.rs`, new): `add_repository` writes
   exactly the item (`items/ID.md`) and, on a schema 2 store, `noted.toml` with `schema = 3` **in the same batch**
-  (the paths written are checked), no event, no pin; a stale `expect` writes nothing; a bad address
+  (the paths written are checked), no event of its own, no pin; a stale `expect` writes nothing; a bad address
   or branch is `Invalid` with the key and the sentence and writes nothing; two equal repositories are
   two resources; `edit_repository` changes address, branch, title and note, **drops the pin when
   the address or the branch changes** and keeps it when only the title or note does, writes nothing
