@@ -13,8 +13,11 @@ const MAX_LINE_CHARS: usize = 300;
 
 /// Cleans one line of untrusted text (git's output, a stored value, a directory name) for a
 /// terminal, a screen or a log: removes complete CSI and OSC sequences, then every remaining
-/// control character (`U+0000`–`U+001F`, `U+007F`–`U+009F`, so an 8-bit CSI too), the
-/// bidirectional controls, trims, and cuts at 300 characters with `…`.
+/// control character (`U+0000`–`U+001F`, `U+007F`–`U+009F`, so an 8-bit CSI too), the line and
+/// paragraph separators (`U+2028`, `U+2029`) and every format character (general category Cf:
+/// the bidirectional controls, zero-width space, joiner and non-joiner, word joiner, soft
+/// hyphen, byte order mark, tag characters), trims, and cuts at 300 characters with `…`. A
+/// joiner holds an emoji sequence together, so such a sequence comes out as its single emoji.
 pub fn clean_line(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
     let mut out = String::with_capacity(raw.len().min(2 * MAX_LINE_CHARS));
@@ -41,7 +44,7 @@ pub fn clean_line(raw: &str) -> String {
                 _ => {}
             }
         }
-        if !c.is_control() && !is_bidi_control(c) {
+        if !c.is_control() && !is_invisible(c) {
             out.push(c);
         }
         i += 1;
@@ -56,10 +59,36 @@ pub fn clean_line(raw: &str) -> String {
     }
 }
 
-fn is_bidi_control(c: char) -> bool {
+/// The characters that draw nothing, or that move what is around them, and that are not
+/// controls: the line and paragraph separators (Zl, Zp) and every format character (Cf). The
+/// standard library has no table of categories, so the ranges are written out, from the Unicode
+/// Character Database 17.0.0 (170 format characters); a character that a later version adds to
+/// Cf is not removed until this list is updated.
+fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{061c}'
+        '\u{2028}'..='\u{2029}' // Zl, Zp
+            | '\u{00ad}' // soft hyphen
+            | '\u{0600}'..='\u{0605}' // Arabic number signs
+            | '\u{061c}' // Arabic letter mark
+            | '\u{06dd}' // Arabic end of ayah
+            | '\u{070f}' // Syriac abbreviation mark
+            | '\u{0890}'..='\u{0891}' // Arabic pound and piastre marks
+            | '\u{08e2}' // Arabic disputed end of ayah
+            | '\u{180e}' // Mongolian vowel separator
+            | '\u{200b}'..='\u{200f}' // zero-width space, non-joiner, joiner, LRM, RLM
+            | '\u{202a}'..='\u{202e}' // embeddings and overrides
+            | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
+            | '\u{2066}'..='\u{206f}' // isolates and deprecated format characters
+            | '\u{feff}' // byte order mark, zero-width no-break space
+            | '\u{fff9}'..='\u{fffb}' // interlinear annotation
+            | '\u{110bd}' // Kaithi number sign
+            | '\u{110cd}' // Kaithi number sign above
+            | '\u{13430}'..='\u{1343f}' // Egyptian hieroglyph format controls
+            | '\u{1bca0}'..='\u{1bca3}' // shorthand format controls
+            | '\u{1d173}'..='\u{1d17a}' // musical symbol format controls
+            | '\u{e0001}' // language tag
+            | '\u{e0020}'..='\u{e007f}' // tag characters
     )
 }
 
