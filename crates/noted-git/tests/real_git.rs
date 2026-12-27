@@ -2570,6 +2570,7 @@ fn network_clone() {
 mod wp175 {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::time::SystemTime;
 
     use noted_core::ops::{self, NewRepository, PinChange};
     use noted_core::repository::{RepoInput, shell_quote};
@@ -4167,11 +4168,21 @@ mod wp175 {
         group_file: &Path,
         action: impl FnOnce(&Cancel) -> T,
     ) -> (T, Duration, Group) {
+        run_then_cancel_after(group_file, group_file, action)
+    }
+
+    /// As [`run_then_cancel`], but the cancel waits for `ready` instead of the group file: for a
+    /// hook that records its group first and does something else (here: ignores TERM) after it.
+    fn run_then_cancel_after<T>(
+        ready: &Path,
+        group_file: &Path,
+        action: impl FnOnce(&Cancel) -> T,
+    ) -> (T, Duration, Group) {
         let cancel = Cancel::new();
         let cancelled_at = Mutex::new(None);
         let result = thread::scope(|scope| {
             scope.spawn(|| {
-                let started = wait_for(group_file, START);
+                let started = wait_for(ready, START);
                 *cancelled_at.lock().expect("time") = Some(Instant::now());
                 cancel.cancel();
                 assert!(started.is_some(), "the sleeping upload-pack did not start");
@@ -4185,6 +4196,24 @@ mod wp175 {
             .elapsed();
         let group = Group::from_file(group_file, Duration::from_secs(1)).expect("group file");
         (result, after, group)
+    }
+
+    /// The timeouts of the two cases that need the upload side to be running when the time is up.
+    /// A case begins with one second and goes on to a longer time only after a run in which the
+    /// host had not started yet (nothing of the behaviour was shown then): under a load of 70 on
+    /// 14 cores the hook of the host started up to 3.8 s after the call began, which is more than
+    /// three runs of one second can wait for. The claim of each run is the same.
+    const TIMEOUT_STEPS: [u64; 3] = [1, 3, 9];
+
+    fn seconds_words(secs: u64) -> String {
+        format!("{secs} second{}", if secs == 1 { "" } else { "s" })
+    }
+
+    /// How long after `began` the hook of the upload side recorded its group: the log of the
+    /// timed cases shows how much of their second the start of the host took.
+    fn started_after(group_file: &Path, began: SystemTime) -> Option<Duration> {
+        let written = fs::metadata(group_file).ok()?.modified().ok()?;
+        written.duration_since(began).ok()
     }
 
     /// A clone of `source3` that has a sleeping upload side, and a new commit upstream so that
@@ -4292,25 +4321,31 @@ mod wp175 {
     #[test]
     fn a_clone_that_takes_longer_than_its_time_is_stopped_and_leaves_nothing() {
         let (act, group_file, _) = act_with_a_sleeping_host("timeout-clone", SLEEPING_HOOK, false);
-        let runner = Logged::with_timeout(&act.sb, K::Clone, Duration::from_secs(1));
         let before = act.store_files();
-        // On a loaded machine the upload side may not be running after 1 s: then nothing of the
-        // behaviour under test was shown, and the case is run again (at most three times).
-        for attempt in 1..=3 {
+        for (attempt, secs) in (1..).zip(TIMEOUT_STEPS) {
+            let limit = Duration::from_secs(secs);
+            let runner = Logged::with_timeout(&act.sb, K::Clone, limit);
             let _ = fs::remove_file(&group_file);
-            let started = Instant::now();
+            let (began, started) = (SystemTime::now(), Instant::now());
             let failure = act.clone(&runner).expect_err("the clone takes too long");
             let elapsed = started.elapsed();
-            eprintln!("timeout (attempt {attempt}): returned after {elapsed:?}");
+            eprintln!(
+                "timeout (attempt {attempt}): returned after {elapsed:?}, the upload side \
+                 started {:?} after the call began",
+                started_after(&group_file, began)
+            );
             assert!(
-                matches!(failure, GitFailure::TimedOut(limit) if limit == Duration::from_secs(1)),
+                matches!(failure, GitFailure::TimedOut(stopped) if stopped == limit),
                 "{failure:?}"
             );
             assert_eq!(
                 failure.to_string(),
-                "git took longer than 1 second and was stopped"
+                format!(
+                    "git took longer than {} and was stopped",
+                    seconds_words(secs)
+                )
             );
-            assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(8));
+            assert!(elapsed >= limit && elapsed < limit + Duration::from_secs(7));
             assert!(!act.new_dir().exists() && !act.dir().exists());
             assert_eq!(act.changed_since(&before), BTreeSet::new());
             assert_eq!(act.pin(), None);
@@ -4321,27 +4356,32 @@ mod wp175 {
             group.assert_gone("clone timeout");
             return;
         }
-        panic!("the sleeping upload-pack did not start within 1 s in three runs");
+        panic!("the sleeping upload-pack did not start within {TIMEOUT_STEPS:?} s");
     }
 
     #[test]
     fn an_update_that_takes_longer_than_its_time_is_stopped_and_pins_nothing() {
         let (act, group_file, _) = act_with_a_sleeping_host("timeout-update", SLEEPING_HOOK, true);
-        let runner = Logged::with_timeout(&act.sb, K::FetchTip, Duration::from_secs(1));
         let (head, item) = (act.head(), act.item_bytes());
-        for attempt in 1..=3 {
+        for (attempt, secs) in (1..).zip(TIMEOUT_STEPS) {
+            let limit = Duration::from_secs(secs);
+            let runner = Logged::with_timeout(&act.sb, K::FetchTip, limit);
             let _ = fs::remove_file(&group_file);
-            let started = Instant::now();
+            let (began, started) = (SystemTime::now(), Instant::now());
             let failure = act
                 .update(&runner, None)
                 .expect_err("the fetch takes too long");
             let elapsed = started.elapsed();
-            eprintln!("timeout (attempt {attempt}): returned after {elapsed:?}");
+            eprintln!(
+                "timeout (attempt {attempt}): returned after {elapsed:?}, the upload side \
+                 started {:?} after the call began",
+                started_after(&group_file, began)
+            );
             assert!(
-                matches!(failure, GitFailure::TimedOut(limit) if limit == Duration::from_secs(1)),
+                matches!(failure, GitFailure::TimedOut(stopped) if stopped == limit),
                 "{failure:?}"
             );
-            assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(8));
+            assert!(elapsed >= limit && elapsed < limit + Duration::from_secs(7));
             assert_eq!((act.head(), act.item_bytes()), (head.clone(), item.clone()));
             assert!(!runner.ran(K::Switch), "no move was tried");
             let Some(group) = Group::from_file(&group_file, Duration::from_millis(300)) else {
@@ -4351,7 +4391,7 @@ mod wp175 {
             group.assert_gone("update timeout");
             return;
         }
-        panic!("the sleeping upload-pack did not start within 1 s in three runs");
+        panic!("the sleeping upload-pack did not start within {TIMEOUT_STEPS:?} s");
     }
 
     #[test]
@@ -4389,12 +4429,16 @@ mod wp175 {
 
     #[test]
     fn a_clone_whose_helper_ignores_term_is_killed_and_its_new_directory_removed() {
-        // `trap '' TERM` is inherited by what the hook starts: only KILL can end them.
-        let hook = "trap '' TERM\nsleep 30\nexec \"$@\"";
+        // `trap '' TERM` is inherited by what the hook starts: only KILL can end them. The hook
+        // records its group before it runs this body, so the cancel waits for `ready`, which the
+        // body writes after the trap: a cancel that came between the two would end the hook by
+        // TERM at once and show nothing of the grace.
+        let hook = "trap '' TERM\necho ready > \"$(dirname \"$0\")/ready\"\nsleep 30\nexec \"$@\"";
         let (act, group_file, _) = act_with_a_sleeping_host("killed", hook, false);
+        let ready = group_file.with_file_name("ready");
         let runner = Logged::new(&act.sb);
         let before = act.store_files();
-        let (result, after, group) = run_then_cancel(&group_file, |cancel| {
+        let (result, after, group) = run_then_cancel_after(&ready, &group_file, |cancel| {
             act.clone_with(&runner, batch(), cancel)
         });
         eprintln!("kill: returned {after:?} after the cancel");
