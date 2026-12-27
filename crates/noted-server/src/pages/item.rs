@@ -6,7 +6,7 @@
 use crate::pages::{
     activity, files,
     layout::{escape_nuls, lf},
-    stages,
+    repositories, stages,
 };
 use crate::render::{MarkdownPage, RenderCtx};
 use axum::http::StatusCode;
@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Redirect};
 use maud::{Html, html};
 use noted_core::{
     Expect, Hash, Index, Item, ItemId, Store,
+    item::ResourceKind,
     ops::{self, DeleteMode, OpError, Placement},
 };
 
@@ -347,6 +348,9 @@ async fn resource_post(
                 ResourceAction::Archive(rid, _) => {
                     let r = item.resource(rid)
                         .ok_or_else(|| PageError::BadRequest("unknown resource".into()))?;
+                    if r.kind() == ResourceKind::Repository {
+                        return Err(PageError::BadRequest("a repository has no archived copy".into()));
+                    }
                     (rid.clone(), r.url.clone(), current)
                 }
             };
@@ -576,6 +580,12 @@ pub(super) enum Typed {
     ResourceDelete { resource: String },
     /// The `title` typed into the Attach file form (`None`: not sent); the file is not kept.
     Attach { title: Option<String> },
+    /// The form of the Add repository pop-over (`resource` is `None`) or of the Edit pop-over of
+    /// the repository `resource`.
+    Repository {
+        resource: Option<String>,
+        form: super::repositories::RepositoryForm,
+    },
 }
 
 /// A refused row form (409 or 422): the page is drawn again with its panel open.
@@ -590,13 +600,13 @@ pub(super) struct Draft {
 impl Draft {
     /// The version the redrawn form carries: the current one after a 409, so that Save applies
     /// the typed values to what the page now shows, and the posted one after a 422.
-    fn version(&self, current: Hash) -> String {
+    pub(super) fn version(&self, current: Hash) -> String {
         match self.hash.as_deref().filter(|h| h.parse::<Hash>().is_ok()) {
             Some(posted) if self.status != StatusCode::CONFLICT => posted.to_owned(),
             _ => current.to_string(),
         }
     }
-    fn alert(&self) -> Html {
+    pub(super) fn alert(&self) -> Html {
         html! { p.errors role="alert" { (&self.reason) } }
     }
 }
@@ -616,7 +626,7 @@ fn pencil(what: &str) -> Html {
 
 /// Cancel of a pop-over in a resource card: the item page again. The empty query keeps the href
 /// from being the exact `/items/ID` of the links that the notes in the list make (`tests/render.rs`).
-fn card_cancel(id: ItemId) -> Html {
+pub(super) fn card_cancel(id: ItemId) -> Html {
     html! { a.btn.secondary data-cancel href={"/items/" (id) "?"} { "Cancel" } }
 }
 
@@ -907,10 +917,10 @@ impl Cards<'_> {
             form method="post" action={"/items/" (item.id) "/resources/" (&r.id)} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
                 (layout::csrf_field(self.user)) (layout::version_field(&version, None))
                 @if let Some((d, ..)) = typed { (d.alert()) }
-                @if r.file.is_none() {
+                @if r.kind() == ResourceKind::Link {
                     label { "Address" input name="url" type="url" value=(url) required autofocus[typed.is_some()]; }
                 }
-                label { "Title" input name="title" value=(title) autofocus[typed.is_some() && r.file.is_some()]; }
+                label { "Title" input name="title" value=(title) autofocus[typed.is_some() && r.kind() == ResourceKind::File]; }
                 @if r.archive.is_some() { p.resource-hint { "Changing the address removes the archived copy." } }
                 (layout::button_row(vec![
                     html! { button { @if conflict { "Apply to current version" } @else { "Save" } } },
@@ -929,8 +939,11 @@ impl Cards<'_> {
             form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/delete"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
                 (layout::csrf_field(self.user)) (layout::version_field(&version, None))
                 @if let Some(d) = typed { (d.alert()) }
-                @if r.file.is_some() { p { "Remove this file? The file stays in the store." } }
-                @else { p { "Remove this link?" } }
+                @match r.kind() {
+                    ResourceKind::File => { p { "Remove this file? The file stays in the store." } },
+                    ResourceKind::Repository => { p { "Remove this repository from the item? A clone on a device stays there." } },
+                    ResourceKind::Link => { p { "Remove this link?" } },
+                }
                 (layout::button_row(vec![
                     html! { button.danger autofocus[typed.is_some()] { "Delete" } },
                     card_cancel(item.id),
@@ -1009,9 +1022,24 @@ impl Cards<'_> {
         }
     }
 
+    /// What `pages/repositories.rs` draws its cards and pop-overs from.
+    fn repository_view(&self) -> repositories::View<'_> {
+        repositories::View {
+            user: self.user,
+            item: self.item,
+            hash: self.hash,
+            markdown: self.markdown,
+            draft: self.draft,
+        }
+    }
+
     fn card(&self, i: usize, r: &noted_core::Resource) -> Html {
-        if let Some(file) = r.file {
-            return self.file_card(i, r, file);
+        match (r.kind(), r.file) {
+            (ResourceKind::File, Some(file)) => return self.file_card(i, r, file),
+            (ResourceKind::Repository, _) => {
+                return repositories::card(&self.repository_view(), i, r, self.delete_pop(r));
+            }
+            _ => {}
         }
         let item = self.item;
         let url = url::Url::parse(&r.url)
@@ -1100,9 +1128,12 @@ fn resources(
         }
     }
     let gone = draft.filter(|d| match &d.typed {
-        Typed::ResourceEdit { resource, .. } | Typed::ResourceDelete { resource } => {
-            item.resource(resource).is_none()
-        }
+        Typed::ResourceEdit { resource, .. }
+        | Typed::ResourceDelete { resource }
+        | Typed::Repository {
+            resource: Some(resource),
+            ..
+        } => item.resource(resource).is_none(),
         _ => false,
     });
     let cards = Cards {
@@ -1130,6 +1161,7 @@ fn resources(
             div.resource-add {
                 (layout::pop(html! { "Add link" }, resource_form(user, item.id, hash, None), false))
                 (cards.attach_pop())
+                (repositories::add_pop(&cards.repository_view()))
             }
         }
     })
@@ -1375,6 +1407,12 @@ impl Typed {
                     Self::ResourceDelete { resource } => { label { "Remove the resource" (one("resource", resource)) } },
                     Self::Attach { title } => {
                         @if let Some(title) = title { label { "Title" (one("title", title)) } }
+                    },
+                    Self::Repository { form, .. } => {
+                        label { "Address" (one("address", &form.address)) }
+                        @if !form.branch.is_empty() { label { "Branch or tag" (one("branch", &form.branch)) } }
+                        @if !form.title.is_empty() { label { "Title" (one("title", &form.title)) } }
+                        @if !form.note.is_empty() { label { "Note" textarea readonly name="note" { (&form.note) } } }
                     },
                 }
                 button disabled { "Save" }
@@ -1696,7 +1734,7 @@ fn note_page(
                     div.editor-title {
                         nav.breadcrumb aria-label="Breadcrumb" { a href="/items" { "Items" }
                             @if let Some((item, _)) = snapshot { " " span aria-hidden="true" { "/" } " " a href={"/items/" (id)} { (&item.title) } }
-                            @if let Some(resource) = resource { " " span aria-hidden="true" { "/" } " " span aria-current="page" { (resource.title.as_ref().unwrap_or(&resource.url)) } }
+                            @if let Some(resource) = resource { " " span aria-hidden="true" { "/" } " " span aria-current="page" { (repositories::name(resource)) } }
                         }
                         @if resource.is_none() { span.page-muted { "The current item or resource is unavailable" } }
                     }
