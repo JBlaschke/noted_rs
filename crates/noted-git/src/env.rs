@@ -2,7 +2,7 @@
 //! eleven calls C0 to C10 (`docs/DESIGN.md` §5.8 rules 1 to 5, `repositories.md` §6.3 and §6.4).
 //!
 //! Nothing here starts a process or reads a file: a builder returns a [`GitCall`], and [`audit`]
-//! checks that a call is one of the eleven and nothing else.
+//! checks that a call is one that the builders could have made, or a stricter one, and nothing else.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
