@@ -2201,10 +2201,47 @@ async fn a_file_card_has_its_kind_type_size_and_the_buttons_of_a_file() {
         &[b"PK\x03\x04".as_slice(), &[0u8; 2400]].concat(),
         Some("Minutes of May"),
     );
+    let item: ItemId = BASIC_TODO.parse().unwrap();
+    let (_, hash) = ops::load_item(&b.store, &item).unwrap();
+    let (repo_rid, _) = ops::add_repository(
+        &b.store,
+        &item,
+        ops::NewRepository {
+            input: noted_core::repository::RepoInput {
+                address: "https://example.org/team/plan.git".into(),
+                git_ref: None,
+            },
+            title: None,
+            note: None,
+        },
+        noted_core::Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
     let page = b.get(&format!("/items/{BASIC_TODO}")).await;
 
+    // Three kinds, each counted by its own mark: a repository is neither a file nor a link.
     assert_eq!(page.select("li.resource[data-file]").length(), 2);
-    assert_eq!(page.select("li.resource:not([data-file])").length(), 2);
+    assert_eq!(page.select("li.resource[data-repo]").length(), 1);
+    assert_eq!(
+        page.select(&format!("li.resource[data-repo=\"{repo_rid}\"]"))
+            .length(),
+        1
+    );
+    assert_eq!(
+        page.select("li.resource:not([data-file]):not([data-repo])")
+            .length(),
+        2,
+        "the two links of the item"
+    );
+    assert_eq!(
+        page.select("li.resource:not([data-file]):not([data-repo]) .resource-kind")
+            .iter()
+            .map(|k| k.text().trim().to_owned())
+            .collect::<Vec<_>>(),
+        ["Link", "Link"]
+    );
+    assert_eq!(page.select("li.resource").length(), 5);
     assert_eq!(page.select("form[data-upload]").length(), 1);
     assert!(
         !page
