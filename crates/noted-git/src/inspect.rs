@@ -8,7 +8,8 @@
 //! * C5 prints its `# branch.*` headers first, a few hundred bytes; a cut can only lose entries
 //!   behind them, and an answer as long as the bound is read as `tracked changes`. That check is
 //!   what makes the runner's exception safe.
-//! * C6 (`--get`) prints one value; it passes the bound only for a value longer than that (a
+//! * C6 (`--includes --get-all -z`) prints every value, each ended by a NUL; one value is as long
+//!   as the address, and it passes the bound only for values longer than that together (a
 //!   configuration edited by hand), and the action then stops with the sentence of the runner.
 //! * C7 is `--count=1`: one name, or nothing.
 //! * C2, C8, C9 and C10 print one id, nothing, one number and one word.
@@ -174,14 +175,11 @@ impl<'a> Ctx<'a> {
         Ok(text(&output).trim() == "true")
     }
 
-    /// C6.
+    /// C6: every value of `remote.origin.url`, each ended by a NUL (see [`origin_of`]).
     fn origin(&self, at: Place) -> Result<Origin, GitFailure> {
         let output = self.local(&self.calls.origin(at)?)?;
         match output.code {
-            Some(0) => {
-                let value = output.stdout.split(|byte| *byte == 0).next().unwrap_or(&[]);
-                Ok(Origin::Url(String::from_utf8_lossy(value).into_owned()))
-            }
+            Some(0) => Ok(origin_of(&output.stdout)),
             Some(1) => Ok(Origin::Missing),
             Some(_)
                 if output
@@ -200,10 +198,62 @@ fn text(output: &GitOutput) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// What C6 said.
 enum Origin {
+    /// Exactly one value, which may be the address.
     Url(String),
+    /// Not exactly one value, or an answer that is not the form git gives: never the address's.
+    /// The text is what `CloneState::Elsewhere` shows as the origin.
+    Other(String),
     Missing,
     NotARepository,
+}
+
+/// What `Elsewhere` shows for two or more values; the text starts with it so that a line that
+/// `clean_line` cuts still says it.
+pub(crate) const SEVERAL_VALUES: &str = "more than one address";
+/// What `Elsewhere` shows for an answer that is not a list of NUL-ended values.
+pub(crate) const NOT_A_LIST: &str = "an answer of git that is not a list of addresses";
+
+/// How many values the text of `Elsewhere` names; the rest are counted.
+const VALUES_SHOWN: usize = 3;
+
+/// Reads C6's standard output on exit 0: a list of values, each followed by a NUL (`--get-all
+/// -z`). Exactly one value is compared with the address by the caller; two or more (also the
+/// same one twice), no NUL at all, and bytes after the last NUL are never the address's.
+fn origin_of(stdout: &[u8]) -> Origin {
+    let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let shown = |bytes: &[u8]| match clean_line(&lossy(bytes)) {
+        text if text.is_empty() => "(empty)".to_string(),
+        text => text,
+    };
+    let Some(body) = stdout.strip_suffix(&[0]) else {
+        let text = clean_line(&lossy(stdout).replace('\0', "\\0"));
+        return Origin::Other(if text.is_empty() {
+            NOT_A_LIST.to_string()
+        } else {
+            format!("{NOT_A_LIST}: {text}")
+        });
+    };
+    let values: Vec<&[u8]> = body.split(|byte| *byte == 0).collect();
+    match values.as_slice() {
+        [[]] => Origin::Other("(empty)".to_string()),
+        [one] => Origin::Url(lossy(one)),
+        many => {
+            let named: Vec<String> = many.iter().take(VALUES_SHOWN).map(|v| shown(v)).collect();
+            let rest = many.len().saturating_sub(VALUES_SHOWN);
+            let more = if rest > 0 {
+                format!(", and {rest} more")
+            } else {
+                String::new()
+            };
+            Origin::Other(format!(
+                "{SEVERAL_VALUES} ({}): {}{more}",
+                many.len(),
+                named.join(", ")
+            ))
+        }
+    }
 }
 
 /// What C5 said: the commit and branch of HEAD, and whether the clone looks changed.
@@ -406,6 +456,7 @@ pub(crate) fn read_state(ctx: &Ctx<'_>, before: Option<&Seen>) -> Result<Read, G
                 expected,
             }));
         }
+        Origin::Other(origin) => return Ok(Read::of(CloneState::Elsewhere { origin, expected })),
         Origin::Url(origin) if origin != expected => {
             return Ok(Read::of(CloneState::Elsewhere { origin, expected }));
         }
@@ -606,5 +657,88 @@ mod tests {
         fs::write(dir.join(".git"), b"").unwrap();
         assert_eq!(operation_in(&dir), Some(Operation::Rebase));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const ADDR: &str = "https://example.org/team/repo.git";
+    const OTHER: &str = "https://example.invalid/other/repo.git";
+
+    /// `Some(value)` for exactly one value, else `Err(text)` that `Elsewhere` would show.
+    fn read_origin(stdout: &[u8]) -> Result<String, String> {
+        match origin_of(stdout) {
+            Origin::Url(value) => Ok(value),
+            Origin::Other(text) => Err(text),
+            Origin::Missing | Origin::NotARepository => panic!("origin_of says neither"),
+        }
+    }
+
+    #[test]
+    fn exactly_one_value_is_the_value_and_nothing_else_is() {
+        assert_eq!(read_origin(format!("{ADDR}\0").as_bytes()), Ok(ADDR.into()));
+        // A value that is not valid UTF-8 is read lossily and equals no address.
+        assert_eq!(read_origin(b"\xff\0"), Ok("\u{fffd}".into()));
+        for stdout in [
+            format!("{ADDR}\0{OTHER}\0"),
+            format!("{OTHER}\0{ADDR}\0"),
+            format!("{ADDR}\0{ADDR}\0"),
+            format!("{ADDR}\0\0"),
+            "\0\0".to_string(),
+            format!("{ADDR}\0{OTHER}\0{ADDR}\0{OTHER}\0{ADDR}\0"),
+        ] {
+            let Err(text) = read_origin(stdout.as_bytes()) else {
+                panic!("{stdout:?} is not one value");
+            };
+            assert!(text.starts_with(SEVERAL_VALUES), "{text}");
+        }
+    }
+
+    #[test]
+    fn several_values_are_named_in_order_and_counted() {
+        let text = read_origin(format!("{ADDR}\0{OTHER}\0").as_bytes()).unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (2): {ADDR}, {OTHER}"));
+        let text = read_origin(format!("{OTHER}\0{ADDR}\0").as_bytes()).unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (2): {OTHER}, {ADDR}"));
+        let text = read_origin(format!("{ADDR}\0{ADDR}\0").as_bytes()).unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (2): {ADDR}, {ADDR}"));
+        let text = read_origin(b"a\0b\0c\0d\0e\0").unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (5): a, b, c, and 2 more"));
+        let text = read_origin(b"\0\0").unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (2): (empty), (empty)"));
+    }
+
+    #[test]
+    fn what_is_shown_of_several_values_is_clean_and_bounded() {
+        let text = read_origin(b"a\x1b[31mred\x1b[0m\0b\x07\0").unwrap_err();
+        assert_eq!(text, format!("{SEVERAL_VALUES} (2): ared, b"));
+        let long = "x".repeat(100_000);
+        let text = read_origin(format!("{long}\0{long}\0{long}\0{long}\0").as_bytes()).unwrap_err();
+        assert!(
+            text.starts_with(&format!("{SEVERAL_VALUES} (4): ")),
+            "{}",
+            &text[..60]
+        );
+        assert!(
+            text.chars().count() < 1_000 && !text.contains('\n'),
+            "{} characters",
+            text.chars().count()
+        );
+        assert!(text.ends_with(", and 1 more"));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_list_of_values_is_never_the_address() {
+        // No NUL at all (not what `-z` prints), bytes after the last NUL, nothing at all.
+        for (stdout, shown) in [
+            (ADDR.to_string(), format!("{NOT_A_LIST}: {ADDR}")),
+            (format!("{ADDR}\0x"), format!("{NOT_A_LIST}: {ADDR}\\0x")),
+            (format!("{ADDR}\n"), format!("{NOT_A_LIST}: {ADDR}")),
+            (String::new(), NOT_A_LIST.to_string()),
+        ] {
+            assert_eq!(read_origin(stdout.as_bytes()), Err(shown), "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn one_empty_value_is_a_value_and_not_the_address() {
+        assert_eq!(read_origin(b"\0"), Err("(empty)".to_string()));
     }
 }

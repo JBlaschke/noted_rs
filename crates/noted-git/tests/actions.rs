@@ -2163,6 +2163,96 @@ fn inspect_says_broken_when_git_says_it_is_not_a_repository_and_elsewhere_after_
     assert!(matches!(state, CloneState::Elsewhere { .. }), "{state:?}");
 }
 
+const OTHER: &str = "https://example.invalid/other/repo.git";
+
+/// The answers of C6 that are not exactly one value, with what the sentence must say, and
+/// whether it may still offer `git remote set-url` (it can only change one value).
+fn answers_that_are_not_one_value() -> Vec<(String, &'static str, bool)> {
+    const SEVERAL: &str = "more than one address";
+    const NOT_A_LIST: &str = "an answer of git that is not a list of addresses";
+    vec![
+        (format!("{ADDRESS}\0{OTHER}\0"), SEVERAL, false),
+        (format!("{OTHER}\0{ADDRESS}\0"), SEVERAL, false),
+        (format!("{ADDRESS}\0{ADDRESS}\0"), SEVERAL, false),
+        (format!("{ADDRESS}\0\0"), SEVERAL, false),
+        (
+            format!("{ADDRESS}\0{OTHER}\0{ADDRESS}\0{OTHER}\0{ADDRESS}\0"),
+            SEVERAL,
+            false,
+        ),
+        (ADDRESS.to_string(), NOT_A_LIST, false),
+        (format!("{ADDRESS}\0x"), NOT_A_LIST, false),
+        (String::new(), NOT_A_LIST, false),
+        ("\0".to_string(), "the clone's origin is (empty)", true),
+    ]
+}
+
+#[test]
+fn a_c6_that_is_not_exactly_one_value_is_elsewhere_from_c6_alone() {
+    let bed = bed_with_clone("inspect-origin-list", Some(H1));
+    for (stdout, shown, _) in answers_that_are_not_one_value() {
+        let (state, runner) = state_of(&bed, vec![(K::Origin, FakeAnswer::ok(&stdout))]);
+        let CloneState::Elsewhere { origin, expected } = &state else {
+            panic!("{stdout:?}: {state:?}");
+        };
+        assert_eq!(expected, ADDRESS);
+        let text = state.to_string();
+        assert!(
+            text.contains(shown) || origin.contains(shown),
+            "{stdout:?}: {text}"
+        );
+        assert!(!text.contains('\0') && !text.contains('\n'), "{text:?}");
+        assert!(text.chars().count() < 600, "one bounded line: {text}");
+        runner.expect(&[K::Origin]);
+    }
+
+    // Two values name both, in the order git printed them: never only the address's.
+    let (state, _) = state_of(
+        &bed,
+        vec![(K::Origin, FakeAnswer::ok(&format!("{ADDRESS}\0{OTHER}\0")))],
+    );
+    let text = state.to_string();
+    assert!(text.contains(&format!("(2): {ADDRESS}, {OTHER}")), "{text}");
+    let (state, _) = state_of(
+        &bed,
+        vec![(K::Origin, FakeAnswer::ok(&format!("{OTHER}\0{ADDRESS}\0")))],
+    );
+    let text = state.to_string();
+    assert!(text.contains(&format!("(2): {OTHER}, {ADDRESS}")), "{text}");
+
+    // Control: exactly one value that is the address is the address's, as before.
+    let (state, runner) = state_of(&bed, reads_at_pin(H1, Some("main"), "", None));
+    assert!(matches!(state, CloneState::AtPin { .. }), "{state:?}");
+    runner.expect(&[K::Origin, K::State, K::HasCommit, K::Shallow]);
+}
+
+#[test]
+fn clone_and_update_stop_on_a_c6_that_is_not_exactly_one_value_and_run_nothing_else() {
+    for (n, (stdout, shown, set_url)) in answers_that_are_not_one_value().into_iter().enumerate() {
+        let bed = bed_with_clone(&format!("origin-list-{n}"), Some(H2));
+        let before = bed.snapshot();
+        let head = head_file(&bed);
+        for action in ["clone", "update"] {
+            let runner = Scripted::new(vec![c0(), (K::Origin, FakeAnswer::ok(&stdout))]);
+            let error = match action {
+                "clone" => bed.run_clone(&runner).unwrap_err(),
+                _ => bed.run_update(&runner).unwrap_err(),
+            };
+            let GitFailure::NotAllowed(text) = &error else {
+                panic!("{action} {stdout:?}: {error:?}");
+            };
+            assert!(text.contains(shown), "{action} {stdout:?}: {text}");
+            assert!(text.contains("noted repo clone"), "{text}");
+            assert_eq!(text.contains("remote set-url"), set_url, "{text}");
+            // No C3, no C3b, no C4: the answer of C6 ends the action.
+            runner.expect(&[K::Version, K::Origin]);
+            // No pin_repository: the store is what it was, and so is the clone.
+            assert!(bed.changed_since(&before).is_empty(), "{action} {stdout:?}");
+            assert_eq!(head_file(&bed), head);
+        }
+    }
+}
+
 #[test]
 fn inspect_reads_every_state_with_local_calls_only() {
     let bed = bed_with_clone("inspect-states", Some(H2));

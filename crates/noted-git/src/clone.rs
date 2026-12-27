@@ -24,7 +24,7 @@ use noted_core::{Expect, Store};
 use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
 
-use crate::inspect::{Ctx, Read, Seen, read_state};
+use crate::inspect::{Ctx, NOT_A_LIST, Read, SEVERAL_VALUES, Seen, read_state};
 use crate::text::short_commit;
 use crate::{
     Calls, Cancel, CloneOptions, CloneOutcome, CloneState, GitFailure, GitOutput, GitRunner,
@@ -179,6 +179,16 @@ pub(crate) fn stop(ctx: &Ctx<'_>, state: &CloneState) -> GitFailure {
         CloneState::Broken => GitFailure::NotAllowed(format!(
             "the directory {dir} is not a git repository; move it away and run noted repo clone"
         )),
+        // `git remote set-url` stops with "could not set" on several values and leaves an
+        // included one alone, so for these the only way out is to move the directory away. A
+        // single stored value that starts with the same words only loses the second hint.
+        CloneState::Elsewhere { origin, .. }
+            if origin.starts_with(SEVERAL_VALUES) || origin.starts_with(NOT_A_LIST) =>
+        {
+            GitFailure::NotAllowed(format!(
+                "{state}; move the directory {dir} away and run noted repo clone"
+            ))
+        }
         CloneState::Elsewhere { expected, .. } => GitFailure::NotAllowed(format!(
             "{state}; move the directory {dir} away and run noted repo clone, or, if the old \
              address was a rename of the same repository, run git -C {dir} remote set-url origin \
