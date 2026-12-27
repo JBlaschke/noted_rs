@@ -73,7 +73,8 @@ const SET_BATCH: [&str; 4] = [
 
 const SSH_BATCH: &str =
     "ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
-const SSH_INTERACTIVE: &str = "ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
+const SSH_INTERACTIVE: &str =
+    "ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
 
 const ALLOW_PROTOCOL: &str = "http:https:ssh";
 
@@ -149,7 +150,12 @@ pub struct Calls {
 impl Calls {
     /// Builders for the clone of resource `rid` of `item`, with the environment of this process.
     /// `mode` is the mode of the network calls (C1, C3, C3b); every other call is batch.
-    pub fn new(store_dir: &Path, item: &ItemId, rid: &str, mode: Mode) -> Result<Calls, GitFailure> {
+    pub fn new(
+        store_dir: &Path,
+        item: &ItemId,
+        rid: &str,
+        mode: Mode,
+    ) -> Result<Calls, GitFailure> {
         Calls::with_lookup(store_dir, item, rid, mode, &|name| std::env::var_os(name))
     }
 
@@ -167,7 +173,9 @@ impl Calls {
             )
         })?;
         let store_dir = std::path::absolute(store_dir).map_err(|_| {
-            GitFailure::BadValue("the store directory has no absolute path; nothing was run".to_string())
+            GitFailure::BadValue(
+                "the store directory has no absolute path; nothing was run".to_string(),
+            )
         })?;
         let state_dir = store_dir.join(STATE_DIR);
         Ok(Calls {
@@ -292,9 +300,7 @@ impl Calls {
     /// C2: does the clone have `commit` (an id, `HEAD`, `refs/noted/tip` or `refs/noted/pin`).
     pub fn has_commit(&self, at: Place, commit: &str) -> Result<GitCall, GitFailure> {
         let mut args = self.start(at)?;
-        args.extend(
-            ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(GitArg::flag),
-        );
+        args.extend(["rev-parse", "--verify", "--quiet", "--end-of-options"].map(GitArg::flag));
         args.push(commit_arg("", commit, "^{commit}")?);
         Ok(self.call(CallKind::HasCommit, args, false))
     }
@@ -317,7 +323,8 @@ impl Calls {
 
     /// C3b: fetch the commit `pin` by id into `refs/noted/pin`.
     pub fn fetch_commit(&self, at: Place, pin: &str) -> Result<GitCall, GitFailure> {
-        check_pin(pin).map_err(|error| GitFailure::BadValue(format!("this pin fails its check: {error}")))?;
+        check_pin(pin)
+            .map_err(|error| GitFailure::BadValue(format!("this pin fails its check: {error}")))?;
         let spec = GitArg::joined("+", pin, ":refs/noted/pin")?;
         self.fetch(at, CallKind::FetchCommit, spec)
     }
@@ -402,7 +409,12 @@ impl Calls {
     }
 
     /// C8: is `ancestor` an ancestor of `descendant` (exit 0 yes, 1 no).
-    pub fn ancestor(&self, at: Place, ancestor: &str, descendant: &str) -> Result<GitCall, GitFailure> {
+    pub fn ancestor(
+        &self,
+        at: Place,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<GitCall, GitFailure> {
         let mut args = self.start(at)?;
         args.extend(["merge-base", "--is-ancestor"].map(GitArg::flag));
         args.push(commit_arg("", ancestor, "")?);
@@ -497,7 +509,9 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
             || SET_BATCH.contains(&name.as_ref())
             || name == "GIT_SSH_COMMAND";
         if !known {
-            return Err(format!("the environment holds {name}, which is not on the list"));
+            return Err(format!(
+                "the environment holds {name}, which is not on the list"
+            ));
         }
         if name == "GIT_ALLOW_PROTOCOL" && value != ALLOW_PROTOCOL {
             return Err("GIT_ALLOW_PROTOCOL is not http:https:ssh".to_string());
@@ -526,7 +540,9 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
             return Err("--git-dir is not X/.git".to_string());
         }
         let dir = Path::new(dir);
-        let name = dir.file_name().map(|name| name.to_string_lossy().into_owned());
+        let name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
         if dir.parent() != Some(call.dir.as_path())
             || name.is_none_or(|name| name.is_empty() || name.starts_with('-'))
         {
@@ -534,7 +550,10 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
         }
         rest = tail;
     }
-    let want: Vec<String> = harden().iter().map(|a| a.as_os_str().to_string_lossy().into_owned()).collect();
+    let want: Vec<String> = harden()
+        .iter()
+        .map(|a| a.as_os_str().to_string_lossy().into_owned())
+        .collect();
     let Some(after) = rest.strip_prefix(want.as_slice()) else {
         return Err("the HARDEN options are missing or changed".to_string());
     };
@@ -553,8 +572,16 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
         ) => audit_clone(tail, &call.dir),
         (
             CallKind::HasCommit,
-            ["rev-parse", "--verify", "--quiet", "--end-of-options", commit],
-        ) => commit.strip_suffix("^{commit}").is_some_and(is_named_commit),
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                commit,
+            ],
+        ) => commit
+            .strip_suffix("^{commit}")
+            .is_some_and(is_named_commit),
         (
             CallKind::FetchTip,
             [
@@ -595,7 +622,9 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
                 "--",
                 commit,
             ],
-        ) => commit.strip_suffix("^{commit}").is_some_and(is_named_commit),
+        ) => commit
+            .strip_suffix("^{commit}")
+            .is_some_and(is_named_commit),
         (
             CallKind::State,
             [
@@ -607,10 +636,7 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
                 "--ignore-submodules=all",
             ],
         ) => true,
-        (
-            CallKind::Origin,
-            ["config", "--local", "--get", "-z", "remote.origin.url"],
-        ) => true,
+        (CallKind::Origin, ["config", "--local", "--get", "-z", "remote.origin.url"]) => true,
         (
             CallKind::Orphan,
             [
@@ -636,27 +662,30 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
     if kind_ok {
         Ok(())
     } else {
-        Err(format!("the arguments are not those of {:?} (C0 to C10)", call.kind))
+        Err(format!(
+            "the arguments are not those of {:?} (C0 to C10)",
+            call.kind
+        ))
     }
 }
 
 fn audit_clone(tail: &[&str], dir: &Path) -> bool {
     let mut rest = tail;
-    if let [first, others @ ..] = rest {
-        if let Some(branch) = first.strip_prefix("--branch=") {
-            if branch.is_empty() || branch.starts_with('-') {
-                return false;
-            }
-            rest = others;
+    if let [first, others @ ..] = rest
+        && let Some(branch) = first.strip_prefix("--branch=")
+    {
+        if branch.is_empty() || branch.starts_with('-') {
+            return false;
         }
+        rest = others;
     }
-    if let [first, others @ ..] = rest {
-        if let Some(depth) = first.strip_prefix("--depth=") {
-            if depth.is_empty() || !depth.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            rest = others;
+    if let [first, others @ ..] = rest
+        && let Some(depth) = first.strip_prefix("--depth=")
+    {
+        if depth.is_empty() || !depth.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
+        rest = others;
     }
     let ["--", address, target] = rest else {
         return false;

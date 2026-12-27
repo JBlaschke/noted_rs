@@ -66,10 +66,16 @@ fn is_bidi_control(c: char) -> bool {
 /// The index after a complete CSI sequence whose parameters start at `from`, if there is one.
 fn csi_end(chars: &[char], from: usize) -> Option<usize> {
     let mut j = from;
-    while chars.get(j).is_some_and(|c| ('\u{30}'..='\u{3f}').contains(c)) {
+    while chars
+        .get(j)
+        .is_some_and(|c| ('\u{30}'..='\u{3f}').contains(c))
+    {
         j += 1;
     }
-    while chars.get(j).is_some_and(|c| ('\u{20}'..='\u{2f}').contains(c)) {
+    while chars
+        .get(j)
+        .is_some_and(|c| ('\u{20}'..='\u{2f}').contains(c))
+    {
         j += 1;
     }
     match chars.get(j) {
@@ -99,7 +105,7 @@ pub(crate) fn short_commit(commit: &str) -> String {
 /// `30 minutes`, `1 minute`, `45 seconds`.
 pub(crate) fn duration_words(limit: Duration) -> String {
     let secs = limit.as_secs();
-    let (n, unit) = if secs >= 60 && secs % 60 == 0 {
+    let (n, unit) = if secs >= 60 && secs.is_multiple_of(60) {
         (secs / 60, "minute")
     } else {
         (secs, "second")
@@ -114,7 +120,7 @@ const GIB: u64 = 1 << 30;
 /// `2 GiB`, `512 MiB`, `4 KiB`; a size that is not a whole number of a unit is in bytes.
 pub(crate) fn size_words(bytes: u64) -> String {
     for (unit, name) in [(GIB, "GiB"), (MIB, "MiB"), (KIB, "KiB")] {
-        if bytes >= unit && bytes % unit == 0 {
+        if bytes >= unit && bytes.is_multiple_of(unit) {
             return format!("{} {name}", bytes / unit);
         }
     }
@@ -124,7 +130,7 @@ pub(crate) fn size_words(bytes: u64) -> String {
 /// The size as `--max-size` reads it: `8G`, `500M`, `16K`.
 fn size_arg(bytes: u64) -> String {
     for (unit, letter) in [(GIB, 'G'), (MIB, 'M'), (KIB, 'K')] {
-        if bytes >= unit && bytes % unit == 0 {
+        if bytes >= unit && bytes.is_multiple_of(unit) {
             return format!("{}{letter}", bytes / unit);
         }
     }
@@ -194,10 +200,12 @@ fn sentence(code: Option<i32>, lines: &[String], ctx: &Explain<'_>) -> String {
             "ssh does not know the key of {host} yet; connect once with: ssh git@{host}"
         );
     }
-    if any(&["Repository not found", "does not appear to be a git repository"])
-        || lines
-            .iter()
-            .any(|line| line.contains("repository '") && line.contains("' not found"))
+    if any(&[
+        "Repository not found",
+        "does not appear to be a git repository",
+    ]) || lines
+        .iter()
+        .any(|line| line.contains("repository '") && line.contains("' not found"))
     {
         return "the repository was not found, or you may not read it".to_string();
     }

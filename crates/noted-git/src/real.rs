@@ -23,6 +23,12 @@ impl RealGit {
     }
 }
 
+impl Default for RealGit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GitRunner for RealGit {
     fn run(
         &self,

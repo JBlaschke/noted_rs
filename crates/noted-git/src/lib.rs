@@ -132,7 +132,11 @@ impl GitArg {
     }
 
     /// An absolute path; a relative one could start with `-`.
-    pub(crate) fn path(prefix: &str, path: &std::path::Path, suffix: &str) -> Result<GitArg, GitFailure> {
+    pub(crate) fn path(
+        prefix: &str,
+        path: &std::path::Path,
+        suffix: &str,
+    ) -> Result<GitArg, GitFailure> {
         if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
             return Err(GitFailure::BadValue(
                 "a directory for git is not an absolute path; nothing was run".to_string(),
