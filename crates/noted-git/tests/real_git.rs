@@ -43,6 +43,7 @@ use noted_git::{
     Calls, Cancel, GitCall, GitError, GitOutput, GitRunner, Mode, Place, RealGit, TestSetup,
     TipSource, check_version,
 };
+use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use rustix::process::{
     Pid, Signal, getpgrp, getpriority_pgrp, getsid, kill_process, kill_process_group,
@@ -2880,12 +2881,42 @@ mod wp175 {
             self.git_in(&["for-each-ref", "--contains", "HEAD", "--format=%(refname)"])
         }
 
+        /// Waits until the lock of this clone is free, for at most 5 s. An action that ended has
+        /// closed its lock file, but another test of this binary may have started a child between
+        /// the `fork` and the `exec` of which a copy of that descriptor still lives, and the lock
+        /// belongs to the open file description, not to the descriptor. The product's own
+        /// descriptor is close-on-exec, so such a copy ends with the child's `exec`. A lock that
+        /// is still held after 5 s is a defect of the product and stops the test with a sentence.
+        fn wait_until_the_lock_is_free(&self) {
+            let path = self.calls().lock_path();
+            let Ok(file) = fs::File::options().read(true).write(true).open(&path) else {
+                return;
+            };
+            let began = Instant::now();
+            loop {
+                match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => break,
+                    Err(Errno::WOULDBLOCK) if began.elapsed() < Duration::from_secs(5) => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("the lock {path:?} was still held after 5 s: {error:?}"),
+                }
+            }
+            if began.elapsed() >= Duration::from_millis(5) {
+                eprintln!(
+                    "the lock was held {:?} after the last action",
+                    began.elapsed()
+                );
+            }
+        }
+
         fn clone_with(
             &self,
             runner: &dyn GitRunner,
             opts: CloneOptions,
             cancel: &Cancel,
         ) -> Result<CloneOutcome, GitFailure> {
+            self.wait_until_the_lock_is_free();
             eprintln!("noted repo clone (pin {:?}):", self.pin());
             let result = clone_repository(
                 runner,
@@ -2909,6 +2940,7 @@ mod wp175 {
             to: Option<&str>,
             cancel: &Cancel,
         ) -> Result<UpdateOutcome, GitFailure> {
+            self.wait_until_the_lock_is_free();
             eprintln!("noted repo update (pin {:?}, --to {to:?}):", self.pin());
             let opts = UpdateOptions {
                 to: to.map(str::to_owned),
