@@ -2895,7 +2895,7 @@ item by item (below). These hold for every WP of this milestone:
   `crates/noted-tui/Cargo.toml` and one package line in `Cargo.lock`; **no external crate**:
   `rustix` and `thiserror` are already in `[workspace.dependencies]`), WP-174a; (2)
   `noted-core/src/repository.rs`, its `pub mod` line and the eleven constants of `limits.rs`,
-  WP-172a; (3) `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`,
+  WP-172a (a twelfth, `CLONE_MAX_SIZE_CEILING`, was lifted for the second fix of WP-174a); (3) `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`,
   `Item::needs_schema_3`, `config::SCHEMA = 3` and the levels of `store::required_schema`
   (WP-171, WP-172b); the two variants that gain fields, `StoreError::NeedsSchema { path, needs,
   states }` and `SyncError::Inconsistent { path, needs, server }` (WP-171); (4) `ops::{add_repository,

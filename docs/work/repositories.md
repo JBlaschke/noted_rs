@@ -329,9 +329,10 @@ of `url`, `file`, `git`, or none, is unmergeable and both copies are kept (the r
 | `GIT_LOCAL_TIMEOUT` | 30 seconds | every command that does not use the network |
 | `GIT_STOP_GRACE` | 3 seconds | between the `TERM` and the `KILL` |
 | `GIT_POLL` | 100 milliseconds | the supervisor's tick |
-| `GIT_MAX_OUTPUT_BYTES` | 256 KiB | kept of one command's output (the rest is read and dropped) |
+| `GIT_MAX_OUTPUT_BYTES` | 256 KiB | kept of one command's output; more on standard output is an error (`GitError::Io`), the last lines of standard error are kept |
 | `GIT_MESSAGE_LINES` | 12 | lines of git's text shown in an error |
 | `CLONE_MAX_BYTES` | 2 GiB | the size at which a running clone is stopped (§6.8) |
+| `CLONE_MAX_SIZE_CEILING` | 64 GiB | the most `--max-size` may raise `CLONE_MAX_BYTES` to |
 | `CLONE_MIN_FREE_BYTES` | 512 MiB | free space needed to start a clone |
 
 *Why these:* the owner's repositories are code; the ceilings are there for a mistaken or hostile
@@ -585,7 +586,8 @@ Before a clone: free space on the volume of `.noted/repos` (`rustix::fs::statvfs
 `not enough free space for a clone (512 MiB needed, 120 MiB free)`. During a clone the runner sums
 the sizes of the files of `.new-ITEMID-RID` every two seconds and stops git when the sum passes
 `CLONE_MAX_BYTES`: `the clone passed 2 GiB and was stopped; use --depth 1, or --max-size 8G`.
-*Weak point:* the sum is of apparent sizes (`metadata.len()`), the walk of a big tree takes
+*Weak point:* the sum counts for each entry the larger of its length and the blocks the volume
+gave it, the walk of a big tree takes
 time, and git may write a pack faster than two seconds; the ceiling is "about", and the free-space
 check is the real protection. **Default: a full clone** (§6.6 explains), `--depth N` and
 `--blobless` exist on the CLI (§9), are not stored (they are a decision of one device), and
@@ -1628,7 +1630,7 @@ the clone is and how to find it (`noted repo path`); that the clone is not synce
 | What | By |
 |---|---|
 | the crate `noted-git` (a workspace member: `crates/noted-git/{Cargo.toml,src/…}`, one dependency line in `crates/noted/Cargo.toml` and in `crates/noted-tui/Cargo.toml`, one package line in `Cargo.lock`; **no external crate is added**) | WP-174a |
-| `noted-core/src/repository.rs` and its `pub mod` line in `lib.rs`; the eleven constants of `limits.rs` of §3.6 | WP-172a |
+| `noted-core/src/repository.rs` and its `pub mod` line in `lib.rs`; the eleven constants of `limits.rs` of §3.6 (and a twelfth, `CLONE_MAX_SIZE_CEILING`, lifted for the second fix of WP-174a) | WP-172a |
 | `Resource::{git, git_ref, git_pin}`, `Resource::kind`, `ResourceKind`, `Resource::repository`, `Item::needs_schema_3`, `config::SCHEMA = 3` and the schema levels of `store::required_schema` | WP-171, WP-172b |
 | `ops::{add_repository, edit_repository, pin_repository}` with `NewRepository`, `RepositoryPatch`, `PinChange` | WP-173 |
 | the routes `POST /items/{id}/repositories` and `POST /items/{id}/repositories/{rid}`; `pages/repositories.rs`; the hooks `data-repo`, `data-clone`, `data-copy`, `data-pin`; the lines of `css/item.css` and `js/ui.js` | WP-178 |

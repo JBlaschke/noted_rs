@@ -340,7 +340,8 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     lifts" lists it item by item, `repositories.md` §14 with the package that declares each).
     Unfrozen: the crate `noted-git` and one dependency line for it in each of
     `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` (WP-174a); `noted-core/src/repository.rs`
-    and eleven constants of `limits` (WP-172a); `Resource::{git, git_ref, git_pin, kind,
+    and eleven constants of `limits` (WP-172a), with a twelfth, `CLONE_MAX_SIZE_CEILING`
+    (the second fix of WP-174a); `Resource::{git, git_ref, git_pin, kind,
     repository}`, `ResourceKind`, `Item::needs_schema_3` and `config::SCHEMA = 3` (WP-171,
     WP-172b); `ops::{add_repository, edit_repository, pin_repository}` (WP-173); two routes under
     `/items/{id}/repositories`, `pages/repositories.rs` and the hooks of §10.3 "Hooks of M12"

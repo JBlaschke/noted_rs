@@ -2361,7 +2361,7 @@ fn a_panicking_callback_stops_the_child_before_the_panic_goes_on() {
     let sb = Sandbox::new("panicking");
     let (script, group_file) = group_script(&sb, "echo one >&2\nsleep 30");
     let mut call = sb.fake_call(&script, Mode::Batch);
-    call.timeout = Duration::from_secs(60);
+    call.timeout = Duration::from_secs(20);
     let started = Instant::now();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         RealGit::new().run(&call, &Cancel::new(), &mut |_| {
