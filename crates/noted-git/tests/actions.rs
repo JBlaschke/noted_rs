@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use noted_core::ops::{self, NewRepository, PinChange, RepositoryPatch};
 use noted_core::repository::RepoInput;
@@ -1646,10 +1647,16 @@ fn the_lock_is_not_inherited_by_a_child_that_starts_while_it_is_held() {
         "the control: the child inherited the descriptor, so the lock outlives its owner"
     );
     end(child);
-    assert!(
-        lock_is_free(&control),
-        "the control: the lock goes with the child"
-    );
+    // `wait` can return before the kernel has released the descriptors of the child (seen on
+    // Darwin, up to about a millisecond), so this one check waits for it. Nothing else here retries.
+    let freed = Instant::now();
+    while !lock_is_free(&control) {
+        assert!(
+            freed.elapsed() < Duration::from_secs(5),
+            "the control: the lock goes with the child"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     // The action: a child starts during C1, while the action holds its lock.
     let children: Arc<Mutex<Vec<Child>>> = Arc::default();
