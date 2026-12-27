@@ -163,6 +163,8 @@ pub enum Command {
     Unlink(UnlinkArgs),
     /// Archive the links of an item into the store
     Archive(ArchiveArgs),
+    /// Add, clone, update and inspect the git repositories of an item
+    Repo(RepoArgs),
     /// List, create and edit workflows
     Workflow(WorkflowArgs),
     /// Validate the store, rebuild caches, report lost items
@@ -726,6 +728,144 @@ pub struct ArchiveArgs {
     /// Archive every link again, also those that have an archived copy
     #[arg(long)]
     pub all: bool,
+}
+
+/// `noted repo`
+#[derive(Debug, Args)]
+pub struct RepoArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: RepoCommand,
+}
+
+/// The subcommands of `noted repo`.
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    /// Add a repository to an item (runs no git)
+    Add {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The address, `https://HOST/OWNER/REPO.git`, `git@HOST:OWNER/REPO.git` or `OWNER/REPO`
+        /// for GitHub, with `#BRANCH` for a branch or tag; do not put a password or a token in
+        /// the address
+        #[arg(value_name = "ADDRESS[#BRANCH]")]
+        address: String,
+        /// A title for the repository
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
+        /// A note about the repository
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Change a repository of an item (runs no git)
+    Edit {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The id of the repository, as `noted show` prints it; left out when there is one
+        #[arg(value_name = "RID")]
+        rid: Option<String>,
+        /// The new address; do not put a password or a token in the address
+        #[arg(long, value_name = "ADDRESS")]
+        address: Option<String>,
+        /// The new branch or tag
+        #[arg(long, value_name = "BRANCH", conflicts_with = "no_branch")]
+        branch: Option<String>,
+        /// Use the default branch of the repository
+        #[arg(long)]
+        no_branch: bool,
+        /// The new title; empty removes it
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
+        /// The new note; empty removes it
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Clone a repository to this device, or move its clone to the pin
+    Clone {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The id of the repository; left out when there is one
+        #[arg(value_name = "RID")]
+        rid: Option<String>,
+        /// Fetch only this many commits
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        depth: Option<u32>,
+        /// Stop when the clone grows past this size, as 500M or 8G (up to 64G) [default: 2G]
+        #[arg(long, value_name = "SIZE", value_parser = clone_size)]
+        max_size: Option<u64>,
+        /// Never ask for a password or a host key
+        #[arg(long, conflicts_with = "interactive")]
+        batch: bool,
+        /// Let git use the terminal, to ask for a password or a host key
+        #[arg(long)]
+        interactive: bool,
+    },
+    /// Pin the tip of the branch and move the clone to it when nothing is lost
+    Update {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The id of the repository; left out when there is one
+        #[arg(value_name = "RID")]
+        rid: Option<String>,
+        /// Pin this commit (40 or 64 hex digits) instead of the tip
+        #[arg(long, value_name = "COMMIT")]
+        to: Option<String>,
+        /// Never ask for a password or a host key
+        #[arg(long, conflicts_with = "interactive")]
+        batch: bool,
+        /// Let git use the terminal, to ask for a password or a host key
+        #[arg(long)]
+        interactive: bool,
+    },
+    /// Show where the clone stands against the pin (never uses the network)
+    Status {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The id of the repository; left out when there is one
+        #[arg(value_name = "RID")]
+        rid: Option<String>,
+    },
+    /// Print the directory of the clone and nothing else
+    Path {
+        /// The item
+        #[arg(value_name = "ITEM")]
+        item: String,
+        /// The id of the repository; left out when there is one
+        #[arg(value_name = "RID")]
+        rid: Option<String>,
+    },
+}
+
+/// A size as `500M` or `8G` (binary units, `K`, `M` or `G`, a plain number is bytes), more than
+/// 0 and at most `limits::CLONE_MAX_SIZE_CEILING`.
+fn clone_size(text: &str) -> Result<u64, String> {
+    use noted_core::limits::CLONE_MAX_SIZE_CEILING;
+    let text = text.trim();
+    let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let unit = text[digits.len()..].to_ascii_uppercase();
+    let factor: u64 = match unit.as_str() {
+        "" | "B" => 1,
+        "K" | "KB" | "KIB" => 1 << 10,
+        "M" | "MB" | "MIB" => 1 << 20,
+        "G" | "GB" | "GIB" => 1 << 30,
+        _ => return Err("not a size; write a number and K, M or G, as 500M or 8G".into()),
+    };
+    let number: u64 = digits
+        .parse()
+        .map_err(|_| "not a size; write a number and K, M or G, as 500M or 8G".to_string())?;
+    let bytes = number
+        .checked_mul(factor)
+        .filter(|bytes| *bytes <= CLONE_MAX_SIZE_CEILING)
+        .ok_or_else(|| format!("a size limit is at most {}G", CLONE_MAX_SIZE_CEILING >> 30))?;
+    if bytes == 0 {
+        return Err("a size limit is more than 0; write a size as 500M or 8G".into());
+    }
+    Ok(bytes)
 }
 
 /// `noted workflow`
