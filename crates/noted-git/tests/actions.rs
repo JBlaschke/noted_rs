@@ -1888,30 +1888,44 @@ fn a_link_put_at_new_while_git_runs_is_not_followed_by_the_cleanup() {
 fn a_link_put_at_new_after_git_clone_returns_is_not_read_through_and_not_renamed() {
     // The link goes in after call number `swap_after` (a successful one); the calls that follow
     // it must not run, the rename must not happen, no pin is written and nothing is removed.
-    let cases: [(&str, Option<&str>, Vec<Step>, usize, &[K]); 3] = [
-        (
-            "link-after-c1",
-            None,
-            vec![c0(), c1()],
-            1,
-            &[K::Version, K::Clone],
-        ),
-        (
-            "link-after-last-read",
-            None,
-            vec![c0(), c1(), c2(H1)],
-            2,
-            &[K::Version, K::Clone, K::HasCommit],
-        ),
-        (
-            "link-after-switch",
-            Some(H2),
-            vec![c0(), c1(), c2(H1), c2(H2), c4()],
-            4,
-            &[K::Version, K::Clone, K::HasCommit, K::HasCommit, K::Switch],
-        ),
+    struct Case {
+        name: &'static str,
+        pin: Option<&'static str>,
+        steps: Vec<Step>,
+        swap_after: usize,
+        kinds: &'static [K],
+    }
+    let cases = [
+        Case {
+            name: "link-after-c1",
+            pin: None,
+            steps: vec![c0(), c1()],
+            swap_after: 1,
+            kinds: &[K::Version, K::Clone],
+        },
+        Case {
+            name: "link-after-last-read",
+            pin: None,
+            steps: vec![c0(), c1(), c2(H1)],
+            swap_after: 2,
+            kinds: &[K::Version, K::Clone, K::HasCommit],
+        },
+        Case {
+            name: "link-after-switch",
+            pin: Some(H2),
+            steps: vec![c0(), c1(), c2(H1), c2(H2), c4()],
+            swap_after: 4,
+            kinds: &[K::Version, K::Clone, K::HasCommit, K::HasCommit, K::Switch],
+        },
     ];
-    for (name, pin, steps, swap_after, kinds) in cases {
+    for Case {
+        name,
+        pin,
+        steps,
+        swap_after,
+        kinds,
+    } in cases
+    {
         let bed = Bed::new(name, ADDRESS, pin);
         let victim = bed.root.join("victim");
         fs::create_dir_all(victim.join(".git")).unwrap();
