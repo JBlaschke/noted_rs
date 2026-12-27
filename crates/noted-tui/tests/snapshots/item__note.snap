@@ -20,7 +20,7 @@ expression: "render_to_string(&state, 80, 24)"
  │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                           │
  ╰────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 0 ───────────────────────────────────────────────────────────────╮
- │   No resources. a adds a link, f attaches a file.                          │
+ │   No resources. a adds a link, g a repository, f attaches a file.          │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 

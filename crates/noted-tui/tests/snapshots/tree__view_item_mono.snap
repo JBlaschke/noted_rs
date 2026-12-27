@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                                               │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 0 ───────────────────────────────────────────────────────────────────────────────────╮
- │   No resources. a adds a link, f attaches a file.                                              │
+ │   No resources. a adds a link, g a repository, f attaches a file.                              │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -120,8 +120,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 18:0..1 Reset/Reset NONE ""
 18:1..2 Reset/Reset DIM "│"
 18:2..5 Reset/Reset NONE ""
-18:5..52 Reset/Reset DIM "No resources. a adds a link, f attaches a file."
-18:52..98 Reset/Reset NONE ""
+18:5..68 Reset/Reset DIM "No resources. a adds a link, g a repository, f attaches a file."
+18:68..98 Reset/Reset NONE ""
 18:98..99 Reset/Reset DIM "│"
 18:99..100 Reset/Reset NONE ""
 19:0..1 Reset/Reset NONE ""

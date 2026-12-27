@@ -370,8 +370,6 @@ impl ItemState {
                 self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
             }
             Action::SetStatus if self.file().is_some() => true,
-            Action::AddRepository => self.on_resources(),
-            Action::CopyPath => self.repository().is_some(),
             Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds
             | Action::Rename
@@ -1064,6 +1062,13 @@ fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
 }
 
 fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    // `g` adds a repository on the Resources panel and goes to the first row everywhere else.
+    let action = match action {
+        Action::AddRepository if !state.item.on_resources() || state.item.graph_focus => {
+            Action::First
+        }
+        action => action,
+    };
     let graph_focus = state.item.graph_focus;
     let has_graph = graph_layout(state).is_some();
     let item = &mut state.item;
@@ -2527,7 +2532,8 @@ pub fn offers(state: &State, action: Action) -> bool {
         Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
         Action::CancelReopen => detail.item.todo.is_some(),
         Action::AttachFile => state.item.on_resources(),
-        Action::AddRepository => state.item.on_resources(),
+        Action::AddRepository if state.item.on_resources() && !state.item.graph_focus => true,
+        Action::AddRepository => offers(state, Action::First),
         Action::CopyPath => state.item.clone_path(&state.shared).is_some(),
         Action::OpenFile => state
             .item

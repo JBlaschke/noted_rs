@@ -296,7 +296,7 @@ pub const BINDINGS: &[Binding] = &[
         "g",
         Action::AddRepository,
         Scope::Views(ITEM),
-        "add a repository (asks for its address, then its title)",
+        "first row; on Resources, add a repository (its address, then its title)",
     ),
     bind(
         "p",
