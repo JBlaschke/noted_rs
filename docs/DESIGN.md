@@ -4853,9 +4853,10 @@ forbids; a test passes a table and reads the result.
    `BatchMode=yes` (interactive: the same without the three that stop a prompt).
 3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
    `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
-   -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
-   -c color.ui=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`. No `filter.*` key is
-   among them on purpose: the user's own filters run (Q49; `repositories.md` §6.5).
+   -c transfer.fsckObjects=true -c fetch.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false
+   -c advice.detachedHead=false -c color.ui=never -c http.lowSpeedLimit=1000
+   -c http.lowSpeedTime=60`. No `filter.*` key is among them on purpose: the user's own filters
+   run (Q49; `repositories.md` §6.5).
 4. **The calls** (and no other; `D` is `STORE/.noted/repos/ITEMID-RID`, `N` its `.new-` twin, `G(X)`
    is `--git-dir=X/.git --work-tree=X`; the working directory is `STORE/.noted/repos`):
 

@@ -60,6 +60,8 @@ fn harden() -> Vec<String> {
         "-c",
         "transfer.fsckObjects=true",
         "-c",
+        "fetch.fsckObjects=true",
+        "-c",
         "gc.auto=0",
         "-c",
         "maintenance.auto=false",
@@ -745,7 +747,7 @@ fn audit_refuses_what_is_not_one_of_c0_to_c10() {
     ] {
         refused.push((
             subcommand,
-            mutated(&status, |args| args[24] = GitArg::flag(subcommand)),
+            mutated(&status, |args| args[26] = GitArg::flag(subcommand)),
         ));
     }
     refused.push((
@@ -759,13 +761,13 @@ fn audit_refuses_what_is_not_one_of_c0_to_c10() {
     refused.push((
         "config --global",
         mutated(&calls.origin(Place::Clone).unwrap(), |args| {
-            args[25] = GitArg::flag("--global");
+            args[27] = GitArg::flag("--global");
         }),
     ));
     refused.push((
         "an option before the subcommand",
         mutated(&status, |args| {
-            args.insert(24, GitArg::flag("--exec-path=/tmp"))
+            args.insert(26, GitArg::flag("--exec-path=/tmp"))
         }),
     ));
     refused.push((
@@ -941,7 +943,7 @@ fn the_fake_keeps_an_answer_for_another_kind_of_call() {
 fn the_fake_refuses_a_call_that_is_not_one_of_c0_to_c10_and_logs_it() {
     let calls = calls(Mode::Batch);
     let mut push = calls.status(Place::Clone).unwrap();
-    push.args[24] = GitArg::flag("push");
+    push.args[26] = GitArg::flag("push");
     let runner = FakeGit::with_answers([FakeAnswer::ok("x")]);
     let result = runner.run(&push, &Cancel::new(), &mut |_| {});
     assert!(matches!(result, Err(GitError::NotAllowed(_))));
@@ -973,8 +975,8 @@ fn the_subcommands_of_the_eleven_calls_are_the_allowed_ten_and_config_is_the_rea
         let args = call.args_lossy();
         let subcommand = match call.kind {
             CallKind::Version => args[0].clone(),
-            CallKind::Clone => args[22].clone(),
-            _ => args[24].clone(),
+            CallKind::Clone => args[24].clone(),
+            _ => args[26].clone(),
         };
         assert!(allowed.contains(&subcommand.as_str()), "{subcommand}");
         if subcommand == "config" {

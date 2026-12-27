@@ -18,13 +18,16 @@ use crate::{CallKind, GitArg, GitCall, GitFailure, Mode, SizeWatch};
 const REPOS_DIR: &str = "repos";
 
 /// The `-c key=value` pairs that every call carries after the global `--git-dir` and
-/// `--work-tree` (no `filter.*` key is among them on purpose: Q49).
-pub const HARDEN: [&str; 11] = [
+/// `--work-tree` (no `filter.*` key is among them on purpose: Q49). `fetch.fsckObjects` is there
+/// beside `transfer.fsckObjects` because a configured `fetch.fsckObjects = false` beats the
+/// latter on a fetch and a clone.
+pub const HARDEN: [&str; 12] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.askPass=",
     "submodule.recurse=false",
     "transfer.fsckObjects=true",
+    "fetch.fsckObjects=true",
     "gc.auto=0",
     "maintenance.auto=false",
     "advice.detachedHead=false",

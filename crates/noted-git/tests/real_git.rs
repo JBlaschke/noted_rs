@@ -1043,6 +1043,82 @@ fn a_gitmodules_url_that_is_an_option_is_refused_by_fsck_and_runs_nothing() {
     assert!(!calls.new_dir().join(".git/modules").exists());
 }
 
+/// Runs the arguments of `call` in its directory and with its environment, the way the runner of
+/// tests would, but without the audit: the control of a case that takes an option out by hand,
+/// which the runner would refuse as "not one of the eleven".
+fn run_by_hand(sb: &Sandbox, call: &GitCall) -> Output {
+    let mut command = Command::new("git");
+    command
+        .current_dir(&call.dir)
+        .env_clear()
+        .args(&call.args)
+        .stdin(Stdio::null());
+    for (name, value) in &call.env {
+        if ![
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_CONFIG_NOSYSTEM",
+        ]
+        .iter()
+        .any(|replaced| OsStr::new(replaced) == name)
+        {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("HOME", &sb.home)
+        .env("GIT_ALLOW_PROTOCOL", "http:https:ssh:file")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command.output().expect("start git")
+}
+
+#[test]
+fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
+    let sb = Sandbox::new("fetch-fsck");
+    let marker = sb.marker("fsck");
+    gitmodules_source(&sb, &format!("--upload-pack=touch {}", marker.display()));
+    // The user's own configuration turns the check off for fetches and clones.
+    sb.use_source(ADDRESS, "[fetch]\n\tfsckObjects = false\n");
+
+    let calls = sb.calls_on(process_path(), "fsck01", Mode::Batch);
+    let call = sb.clone_call(&calls, ADDRESS, None);
+    let at = call
+        .args_lossy()
+        .windows(2)
+        .position(|pair| pair == ["-c", "fetch.fsckObjects=true"])
+        .expect("the clone call carries -c fetch.fsckObjects=true");
+    let clone = run(&sb.runner(), &call);
+    show("C1 clone (option url, [fetch] fsckObjects = false)", &clone);
+    let output = clone.output();
+    assert_ne!(output.code, Some(0), "the check was switched off");
+    assert!(
+        output
+            .stderr_tail
+            .iter()
+            .any(|line| line.contains("submodule url")),
+        "{:?}",
+        output.stderr_tail
+    );
+    assert!(!marker.exists(), "the url was run as an option");
+
+    // The control: the same call, the same environment, with that one pair taken out by hand,
+    // makes the clone, so that the configuration is what the pair overrides.
+    let calls = sb.calls_on(process_path(), "fsck02", Mode::Batch);
+    let mut call = sb.clone_call(&calls, ADDRESS, None);
+    call.args.drain(at..at + 2);
+    let plain = run_by_hand(&sb, &call);
+    eprintln!(
+        "control (the pair taken out): {:?} {}",
+        plain.status.code(),
+        String::from_utf8_lossy(&plain.stderr).trim()
+    );
+    assert!(plain.status.success(), "the control did not make the clone");
+    assert!(calls.new_dir().join(".git").exists());
+    assert!(calls.new_dir().join(".gitmodules").exists());
+    assert!(!marker.exists());
+}
+
 #[test]
 fn control_characters_in_remote_lines_do_not_come_back() {
     let sb = Sandbox::new("remote");

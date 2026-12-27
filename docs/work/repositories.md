@@ -718,6 +718,7 @@ Options in every call, in this order after the global `--git-dir`/`--work-tree` 
 ```
 -c core.hooksPath=/dev/null    -c core.fsmonitor=false    -c core.askPass=
 -c submodule.recurse=false     -c transfer.fsckObjects=true
+-c fetch.fsckObjects=true
 -c gc.auto=0                   -c maintenance.auto=false
 -c advice.detachedHead=false   -c color.ui=never
 -c http.lowSpeedLimit=1000     -c http.lowSpeedTime=60
@@ -728,7 +729,10 @@ Options in every call, in this order after the global `--git-dir`/`--work-tree` 
 `GIT_ASKPASS` (**not tried**: the other keys are); `submodule.recurse` and the call-level
 `--no-recurse-submodules` are §6.5; `transfer.fsckObjects` makes the receiving side refuse a
 malformed object, of which E6 shows one case (a `.gitmodules` url that starts with `-`:
-`fsck error in packed object`; its cost on a large clone is **not measured**); `gc.auto` and
+`fsck error in packed object`; its cost on a large clone is **not measured**), and `fetch.fsckObjects`
+beside it because git reads `fetch.fsckObjects` first and `transfer.fsckObjects` only when that is
+unset, so a user's `[fetch] fsckObjects = false` would switch the check off for every clone and fetch
+(shown in `tests/real_git.rs`); `gc.auto` and
 `maintenance.auto` keep git from starting a **detached background process** that outlives the
 call and our kill (E17's group kill reaches the group, a detached daemon leaves it; accepted by
 git 2.54 without an error, X6; that it then does not start is **not tried**); `advice` and
