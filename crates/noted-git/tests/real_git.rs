@@ -25,6 +25,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -43,8 +44,8 @@ use noted_git::{
 };
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, getpgrp, getpriority_pgrp, kill_process, kill_process_group, test_kill_process,
-    test_kill_process_group,
+    Pid, Signal, getpgrp, getpriority_pgrp, getsid, kill_process, kill_process_group,
+    test_kill_process, test_kill_process_group,
 };
 
 const ADDRESS: &str = "https://example.org/team/repo.git";
@@ -91,9 +92,40 @@ fn quoted(path: &Path) -> String {
     format!("'{text}'")
 }
 
+/// The argument that starts a script only to have it exit (see [`write_script`]).
+const WARM: &str = "--noted-warm";
+
+/// Writes an executable script and starts it once, here, outside any timed call. macOS is slow
+/// to start a newly written executable when many start at once (28 new scripts: the slowest
+/// started after 17 s, the same scripts a second time after 0.3 s), and a script that starts
+/// after the timeout of the call that runs it shows nothing. The first line makes the warm start
+/// do nothing else.
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::write(
+        path,
+        format!("#!/bin/sh\n[ \"$1\" = {WARM} ] && exit 0\n{body}\n"),
+    )
+    .expect("write script");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    for attempt in 0..50 {
+        match Command::new(path)
+            .arg(WARM)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) => {
+                assert!(status.success(), "the warm start of {path:?}: {status}");
+                return;
+            }
+            // Another thread of this process forked while the file was open for writing.
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && attempt < 49 => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("the warm start of {path:?} failed: {error}"),
+        }
+    }
 }
 
 fn wait_for(path: &Path, limit: Duration) -> Option<String> {
@@ -121,15 +153,53 @@ fn is_clean(line: &str) -> bool {
     })
 }
 
+/// Why a group that a script recorded must not be signalled; `None` when it may be. A script
+/// records the group it is in, and that is the group the runner made for it only when the runner
+/// works. When it does not, the recorded group is the one of this test binary, of cargo and of
+/// whatever started cargo, and a signal to it ends all of them. Only a group of the child's own
+/// can be killed here; the file cannot say who made it, so the groups of this process and of its
+/// session, and the ids that are no group, are refused.
+fn forbidden_group(id: i32) -> Option<String> {
+    let own = getpgrp().as_raw_nonzero().get();
+    let session = getsid(None).ok().map(|id| id.as_raw_nonzero().get());
+    let why = if id <= 1 {
+        "is not the id of a group"
+    } else if id == own {
+        "is the process group of this test"
+    } else if Some(id) == session {
+        "is the session of this test"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "the recorded process group {id} {why}: the runner did not give the child a group of its \
+         own, and nothing was signalled"
+    ))
+}
+
+/// Sends `KILL` to a recorded group unless [`forbidden_group`] refuses it; the one place of this
+/// file that signals a group by a number that a script wrote.
+fn kill_recorded_group(id: i32) -> bool {
+    if forbidden_group(id).is_some() {
+        return false;
+    }
+    Pid::from_raw(id).is_some_and(|pid| kill_process_group(pid, Signal::KILL).is_ok())
+}
+
 /// A process group that a script recorded. A test that fails with the group still alive kills it
 /// when the guard is dropped, so that a failure leaves nothing behind.
 struct Group(i32);
 
 impl Group {
+    /// The group in `path`, once the script has written it; fails the test with a sentence when
+    /// it is a group that no test may signal.
     fn from_file(path: &Path, limit: Duration) -> Option<Group> {
         let text = wait_for(path, limit)?;
         let id: i32 = text.trim().parse().ok()?;
-        (id > 1).then_some(Group(id))
+        if let Some(why) = forbidden_group(id) {
+            panic!("{why}");
+        }
+        Some(Group(id))
     }
 
     fn pid(&self) -> Option<Pid> {
@@ -175,10 +245,8 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if thread::panicking()
-            && let Some(pid) = self.pid()
-        {
-            let _ = kill_process_group(pid, Signal::KILL);
+        if thread::panicking() {
+            kill_recorded_group(self.0);
         }
     }
 }
@@ -465,10 +533,9 @@ fn run_watched(real: &dyn GitRunner, call: &GitCall, group_file: &Path, limit: D
         match rx.recv_timeout(limit) {
             Ok(ran) => ran,
             Err(_) => {
-                if let Some(group) = Group::from_file(group_file, Duration::from_millis(10))
-                    && let Some(pid) = group.pid()
-                {
-                    let _ = kill_process_group(pid, Signal::KILL);
+                // `from_file` fails the test with its own sentence for a group that is not ours.
+                if let Some(group) = Group::from_file(group_file, Duration::from_millis(10)) {
+                    kill_recorded_group(group.0);
                 }
                 panic!("the call did not return within {limit:?}");
             }
