@@ -578,6 +578,13 @@ fn big_source(sb: &Sandbox) {
 
 const SMALL_LIMIT: u64 = 4096;
 
+/// The limit of the case that stops a clone while it runs, and what its upload side sends before
+/// it stalls. The limit is far above what an empty clone takes on any volume (its blocks count,
+/// and the first scan comes after 2 s, perhaps before a slow hook has started) and far below what
+/// is sent, so that only the data of the hook can pass it.
+const GROWING_LIMIT: u64 = 128 * 1024;
+const GROWING_SENT: usize = 300_000;
+
 // ---------------------------------------------------------------------------------------------
 // The version check and the calls of the table
 // ---------------------------------------------------------------------------------------------
@@ -1619,25 +1626,50 @@ fn a_helper_that_ignores_term_is_killed_after_the_grace_and_nothing_is_left() {
     eprintln!("what KILL left of the clone: {}", calls.new_dir().exists());
 }
 
+/// What an empty repository takes by the runner's rule (the larger of the length and the blocks
+/// of every entry, directories too).
+fn space_of_an_empty_repository(sb: &Sandbox) -> u64 {
+    sb.git(&sb.root, &["init", "-q", "--template=", "skeleton"]);
+    let mut total = 0;
+    let mut dirs = vec![sb.root.join("skeleton")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir").map(Result::unwrap) {
+            let meta = entry.metadata().expect("metadata");
+            total += meta.len().max(meta.blocks() * 512);
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
 #[test]
 fn a_clone_that_grows_past_the_limit_is_stopped_while_it_runs() {
     let sb = Sandbox::new("growing");
     big_source(&sb);
-    let (config, group_file) = sb.upload_hook("\"$@\" | { head -c 60000; sleep 30; }");
+    let skeleton = space_of_an_empty_repository(&sb);
+    eprintln!("an empty repository takes {skeleton} bytes here, the limit is {GROWING_LIMIT}");
+    assert!(
+        skeleton * 2 <= GROWING_LIMIT,
+        "an empty clone alone takes {skeleton} bytes on this volume: the limit would stop it before any data came"
+    );
+    let (config, group_file) =
+        sb.upload_hook(&format!("\"$@\" | {{ head -c {GROWING_SENT}; sleep 30; }}"));
     sb.use_source(ADDRESS, &config);
     let calls = sb.calls(Mode::Batch);
-    let mut call = sb.clone_call(&calls, ADDRESS, Some(SMALL_LIMIT));
+    let mut call = sb.clone_call(&calls, ADDRESS, Some(GROWING_LIMIT));
     assert_eq!(
         call.size_watch.as_ref().map(|watch| watch.max_bytes),
-        Some(SMALL_LIMIT)
+        Some(GROWING_LIMIT)
     );
     call.timeout = Duration::from_secs(60);
     let ran = run(&sb.runner(), &call);
     let group = Group::from_file(&group_file, Duration::from_secs(1)).expect("group file");
-    show("C1 clone (stalled, limit of 4 KiB)", &ran);
+    show("C1 clone (stalled, limit of 128 KiB)", &ran);
     eprintln!("size: returned after {:?}", ran.elapsed);
     assert!(
-        matches!(ran.error(), GitError::TooBig(limit) if *limit == SMALL_LIMIT),
+        matches!(ran.error(), GitError::TooBig(limit) if *limit == GROWING_LIMIT),
         "{:?}",
         ran.error()
     );
