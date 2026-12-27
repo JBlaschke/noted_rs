@@ -1558,11 +1558,11 @@ pub fn edit_repository(
     expect: Expect,
     actor: &str,
 ) -> Result<Option<Change>, OpError> {
-    let (mut probe, _) = checked_item(store, id, expect)?;
+    let (mut probe, seen) = checked_item(store, id, expect)?;
     if !patch_repository(&mut probe, resource, &patch)? {
         return Ok(None);
     }
-    change(store, id, expect, actor, |item| {
+    change(store, id, Expect::Hash(seen), actor, |item| {
         patch_repository(item, resource, &patch)?;
         Ok(None)
     })
@@ -1584,11 +1584,11 @@ fn patch_repository(
         .address
         .as_deref()
         .map(str::trim)
-        .filter(|a| Some(*a) != r.git.as_deref());
+        .filter(|a| Some(*a) != r.git.as_deref().map(str::trim));
     if let Some(address) = address {
         check_address(address).map_err(|e| invalid(&format!("resources[{i}].git"), e))?;
     }
-    let git_ref = cleaned(&patch.git_ref).filter(|g| *g != r.git_ref.as_deref());
+    let git_ref = cleaned(&patch.git_ref).filter(|g| *g != r.git_ref.as_deref().and_then(trimmed));
     if let Some(Some(git_ref)) = git_ref {
         check_ref(git_ref).map_err(|e| invalid(&format!("resources[{i}].git_ref"), e))?;
     }
@@ -1630,11 +1630,11 @@ pub fn pin_repository(
     expect: Expect,
     actor: &str,
 ) -> Result<Option<Change>, OpError> {
-    let (mut probe, _) = checked_item(store, id, expect)?;
+    let (mut probe, seen) = checked_item(store, id, expect)?;
     if !set_pin(&mut probe, resource, &change)? {
         return Ok(None);
     }
-    self::change(store, id, expect, actor, |item| {
+    self::change(store, id, Expect::Hash(seen), actor, |item| {
         set_pin(item, resource, &change)?;
         Ok(None)
     })
