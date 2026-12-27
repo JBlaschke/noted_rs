@@ -899,7 +899,7 @@ fn audit_holds_the_size_watch_to_a_batch_clone_of_its_own_target() {
 #[test]
 fn clone_new_builds_no_size_limit_that_audit_refuses() {
     assert_eq!(limits::CLONE_MAX_SIZE_CEILING, 64 * 1024 * 1024 * 1024);
-    assert!(limits::CLONE_MAX_SIZE_CEILING > limits::CLONE_MAX_BYTES);
+    const { assert!(limits::CLONE_MAX_SIZE_CEILING > limits::CLONE_MAX_BYTES) };
     for mode in [Mode::Batch, Mode::Interactive] {
         let calls = calls_in(mode);
         for max_bytes in [
