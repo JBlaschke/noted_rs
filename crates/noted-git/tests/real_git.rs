@@ -2663,14 +2663,23 @@ mod wp175 {
             }
             let result = self.real.run(&call, cancel, line);
             match &result {
-                Ok(output) => eprintln!(
-                    "  {:?}: git {}\n    -> code {:?}, stdout {:?}, stderr tail {:?}",
-                    call.kind,
-                    shown(&call),
-                    output.code,
-                    String::from_utf8_lossy(&output.stdout),
-                    output.stderr_tail
-                ),
+                Ok(output) => {
+                    // An answer as long as the runner keeps would fill the log: its start shows it.
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let stdout: String = match stdout.char_indices().nth(1000) {
+                        Some((at, _)) => {
+                            format!("{}… ({} bytes in all)", &stdout[..at], output.stdout.len())
+                        }
+                        None => stdout.into_owned(),
+                    };
+                    eprintln!(
+                        "  {:?}: git {}\n    -> code {:?}, stdout {stdout:?}, stderr tail {:?}",
+                        call.kind,
+                        shown(&call),
+                        output.code,
+                        output.stderr_tail
+                    )
+                }
                 Err(error) => eprintln!(
                     "  {:?}: git {}\n    -> error {error:?}",
                     call.kind,
@@ -3617,6 +3626,76 @@ mod wp175 {
             CloneOutcome::Moved { commit: c4.clone() }
         );
         assert_eq!(act.head(), c4);
+    }
+
+    #[test]
+    fn a_status_answer_past_the_bound_is_tracked_changes_and_nothing_moves() {
+        // `git status` of so many changed files is longer than the runner keeps of an answer
+        // (256 KiB): it comes back cut, headers first, and the bound check of `inspect` is what
+        // reads it as tracked changes (the runner's exception for C5 is safe only because of it).
+        let sb = Sandbox::new("many-changes");
+        let names: Vec<String> = (0..1400)
+            .map(|n| format!("many/{n:04}-{}", "x".repeat(100)))
+            .collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "one\n")).collect();
+        let c1 = sb.commit(&files, "many files");
+        let c2 = sb.commit(&[("two.txt", "two\n")], "two");
+        sb.publish();
+        sb.use_source(ADDRESS, "");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        act.set_pin(Some(&c1));
+        for name in &names {
+            let path = act.dir().join(name);
+            let mut text = fs::read_to_string(&path).expect("read");
+            text.push_str("my edit\n");
+            fs::write(path, text).expect("edit");
+        }
+        let status = act.try_git(&[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=no",
+        ]);
+        assert!(
+            status.stdout.len() > noted_core::limits::GIT_MAX_OUTPUT_BYTES,
+            "the setup needs a C5 answer past the bound, it has {} bytes",
+            status.stdout.len()
+        );
+
+        let state = act.state(&runner);
+        assert!(
+            matches!(state, CloneState::Ahead { by: 1, .. }),
+            "{state:?}"
+        );
+        assert!(flags_of(&state).tracked_changes, "{state:?}");
+
+        let before = act.store_files();
+        runner.forget();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert!(text.starts_with(TRACKED), "{text}");
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), c2);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+
+        let c3 = advance(&act.sb, "three.txt");
+        let before = act.store_files();
+        runner.forget();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c3);
+        assert!(why.starts_with("tracked changes"), "{why}");
+        assert_eq!(act.pin(), Some(c3), "update wrote the pin");
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), c2, "HEAD did not move");
+        assert!(!runner.ran(K::Switch), "no move was tried");
+        let first = act.dir().join(&names[0]);
+        assert!(
+            fs::read_to_string(first)
+                .expect("read")
+                .ends_with("my edit\n"),
+            "the edits are still there"
+        );
     }
 
     /// Puts the clone (on `main` at the third commit) in the middle of an operation.

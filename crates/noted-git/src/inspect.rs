@@ -1,12 +1,14 @@
 //! `inspect`: the state of one clone on this device (`repositories.md` §7.1), from local calls
 //! only, and the readings that `clone` and `update` share with it.
 //!
-//! What bounds the output of each call that is parsed (the runner keeps the first
-//! `GIT_MAX_OUTPUT_BYTES` of standard output and says nothing when it cut):
+//! What bounds the output of each call that is parsed. Only C5 comes back cut: the runner keeps
+//! the first `GIT_MAX_OUTPUT_BYTES` of its standard output and says nothing; every other call
+//! whose standard output passes the bound is a `GitError::Io` of the runner, and the action stops
+//! with that sentence (none of them can reach it in practice):
 //! * C5 prints its `# branch.*` headers first, a few hundred bytes; a cut can only lose entries
-//!   behind them, and an answer as long as the bound is read as `tracked changes`.
-//! * C6 prints one value; a cut one is never equal to an address of at most
-//!   `MAX_GIT_ADDRESS_BYTES`, so it is read as another origin.
+//!   behind them, and an answer as long as the bound is read as `tracked changes`. That check is
+//!   what makes the runner's exception safe.
+//! * C6 prints one value (it can print more only when a clone's configuration holds several).
 //! * C7 is `--count=1`: one name, or nothing.
 //! * C2, C8, C9 and C10 print one id, nothing, one number and one word.
 
@@ -555,9 +557,15 @@ mod tests {
 
     #[test]
     fn an_answer_as_long_as_the_bound_is_tracked_changes() {
-        let mut out = answer(&headers("main"), &[]);
-        out.stdout.resize(limits::GIT_MAX_OUTPUT_BYTES, b'x');
-        assert!(parse_status(&out).tracked_changes);
+        // Headers and a header-like padding: no field of it is an entry, so only the length can
+        // make it tracked changes. One byte less is a clean clone.
+        let padded = |len: usize| {
+            let mut out = answer(&(headers("main") + "# "), &[]);
+            out.stdout.resize(len, b'x');
+            parse_status(&out)
+        };
+        assert!(!padded(limits::GIT_MAX_OUTPUT_BYTES - 1).tracked_changes);
+        assert!(padded(limits::GIT_MAX_OUTPUT_BYTES).tracked_changes);
     }
 
     #[test]
