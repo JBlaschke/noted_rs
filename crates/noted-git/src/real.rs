@@ -20,8 +20,9 @@ const PROTOCOLS_FOR_TESTS: &str = "http:https:ssh:file";
 /// What a test gives `RealGit::for_tests`.
 #[derive(Debug, Clone)]
 pub struct TestSetup {
-    /// The home directory of the child. The `HOME` and `XDG_CONFIG_HOME` of the call are
-    /// replaced, so that a test cannot read the developer's own git configuration by mistake.
+    /// The home directory of the child. The `HOME` of the call is replaced and its
+    /// `XDG_CONFIG_HOME` dropped, and the system configuration is switched off, so that a test
+    /// reads no configuration of the machine that runs it.
     pub home: PathBuf,
 }
 
@@ -47,7 +48,7 @@ impl RealGit {
     }
 
     /// The environment of the child: the call's own, except in a runner of tests, which replaces
-    /// four names after the audit has passed (never in `new()`).
+    /// four names after the audit has passed (never in `new()`; the audit would refuse them).
     fn child_env(&self, call: &GitCall) -> Vec<(OsString, OsString)> {
         let Some(setup) = &self.test else {
             return call.env.clone();
@@ -77,6 +78,27 @@ impl Default for RealGit {
     }
 }
 
+impl RealGit {
+    /// [`GitRunner::run`] with the free space a clone needs as a parameter (a test gives a number
+    /// that no volume has).
+    fn run_with_room(
+        &self,
+        call: &GitCall,
+        cancel: &Cancel,
+        line: &mut dyn FnMut(&str),
+        room_for_a_clone: u64,
+    ) -> Result<GitOutput, GitError> {
+        audit(call).map_err(GitError::NotAllowed)?;
+        if cancel.is_cancelled() {
+            return Err(GitError::Stopped);
+        }
+        if call.kind == CallKind::Clone {
+            check_free_space(call, room_for_a_clone)?;
+        }
+        sys::run(call, self.child_env(call), cancel, line)
+    }
+}
+
 impl GitRunner for RealGit {
     fn run(
         &self,
@@ -84,14 +106,7 @@ impl GitRunner for RealGit {
         cancel: &Cancel,
         line: &mut dyn FnMut(&str),
     ) -> Result<GitOutput, GitError> {
-        audit(call).map_err(GitError::NotAllowed)?;
-        if cancel.is_cancelled() {
-            return Err(GitError::Stopped);
-        }
-        if call.kind == CallKind::Clone {
-            check_free_space(call, noted_core::limits::CLONE_MIN_FREE_BYTES)?;
-        }
-        sys::run(call, self.child_env(call), cancel, line)
+        self.run_with_room(call, cancel, line, noted_core::limits::CLONE_MIN_FREE_BYTES)
     }
 }
 
@@ -207,21 +222,21 @@ mod sys {
         };
         let capture = Capture::new(out, err).map_err(|error| io_error(&error))?;
         let (tx, rx) = sync_channel::<String>(LINE_QUEUE);
-        let abandon = AtomicBool::new(false);
+        let flags = Flags::default();
         thread::scope(|scope| {
             let worker = thread::Builder::new()
                 .name("noted-git-supervisor".into())
                 .spawn_scoped(scope, || {
-                    supervise(leader, capture, call, cancel, &abandon, tx)
+                    supervise(leader, capture, call, cancel, &flags, tx)
                 })
                 .map_err(|error| io_error(&error))?;
             let mut panicked = None;
             for text in rx {
-                if panicked.is_some() {
+                if panicked.is_some() || flags.halt.load(Ordering::SeqCst) {
                     continue;
                 }
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(|| line(&text))) {
-                    abandon.store(true, Ordering::SeqCst);
+                    flags.abandon.store(true, Ordering::SeqCst);
                     panicked = Some(payload);
                 }
             }
@@ -234,6 +249,14 @@ mod sys {
             }
             result
         })
+    }
+
+    /// What the two threads tell each other: the callback panicked (`abandon`: stop the child),
+    /// and the supervisor has decided to stop (`halt`: lines still queued are not delivered).
+    #[derive(Default)]
+    struct Flags {
+        abandon: AtomicBool,
+        halt: AtomicBool,
     }
 
     fn spawn_error(error: &io::Error, call: &GitCall) -> GitError {
@@ -384,7 +407,7 @@ mod sys {
         mut capture: Capture,
         call: &GitCall,
         cancel: &Cancel,
-        abandon: &AtomicBool,
+        flags: &Flags,
         tx: SyncSender<String>,
     ) -> Result<GitOutput, GitError> {
         let started = Instant::now();
@@ -393,7 +416,7 @@ mod sys {
         let mut idle = IDLE_MIN;
         let reason = loop {
             let moved = capture.pump(Some(&tx));
-            if cancel.is_cancelled() || abandon.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() || flags.abandon.load(Ordering::SeqCst) {
                 break GitError::Stopped;
             }
             let now = Instant::now();
@@ -420,6 +443,7 @@ mod sys {
                 idle = (idle * 2).min(limits::GIT_POLL.min(IDLE_MAX));
             }
         };
+        flags.halt.store(true, Ordering::SeqCst);
         leader.stop(&mut capture).map_err(GitError::Io)?;
         Err(reason)
     }
@@ -666,7 +690,10 @@ mod sys {
 
         #[test]
         fn a_line_may_arrive_in_pieces_and_empty_lines_are_not_reported() {
-            assert_eq!(split(&[b"re", b"mote: ", b"hi\n\n\r\n", b"x"]), ["remote: hi", "x"]);
+            assert_eq!(
+                split(&[b"re", b"mote: ", b"hi\n\n\r\n", b"x"]),
+                ["remote: hi", "x"]
+            );
         }
 
         #[test]
@@ -708,7 +735,10 @@ mod sys {
             fs::write(dir.join("a/b/three"), vec![0u8; 3000]).unwrap();
             assert_eq!(tree_size(&dir, Duration::from_secs(5), u64::MAX), 6000);
             assert!(tree_size(&dir, Duration::from_secs(5), 1500) > 1500);
-            assert_eq!(tree_size(&dir.join("missing"), Duration::from_secs(5), 1), 0);
+            assert_eq!(
+                tree_size(&dir.join("missing"), Duration::from_secs(5), 1),
+                0
+            );
             fs::remove_dir_all(&dir).unwrap();
         }
 
@@ -832,6 +862,38 @@ mod tests {
         cancel.cancel();
         let result = RealGit::new().run(&version_call(), &cancel, &mut |_| {});
         assert!(matches!(result, Err(GitError::Stopped)), "{result:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_clone_call_checks_the_room_before_it_starts_anything() {
+        let store = std::env::temp_dir().join(format!("noted-git-room-{}", std::process::id()));
+        let calls = Calls::with_lookup(
+            &store,
+            &ItemId::from_parts(1_700_000_000_000, 7),
+            "abc123",
+            Mode::Batch,
+            &|name| (name == "PATH").then(|| "/usr/bin".into()),
+        )
+        .expect("calls");
+        std::fs::create_dir_all(calls.repos_dir()).expect("repos dir");
+        let repo = noted_core::repository::Repository {
+            address: "https://example.org/team/repo.git",
+            git_ref: None,
+            pin: None,
+        };
+        let call = calls.clone_new(&repo, None, None).expect("clone call");
+        let result = RealGit::new().run_with_room(&call, &Cancel::new(), &mut |_| {}, u64::MAX);
+        let text = match result {
+            Err(GitError::NotAllowed(text)) => text,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            text.starts_with("not enough free space for a clone ("),
+            "{text}"
+        );
+        assert!(!calls.new_dir().exists(), "a clone was started");
+        std::fs::remove_dir_all(&store).expect("remove");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
