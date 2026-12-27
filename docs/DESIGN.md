@@ -4752,8 +4752,10 @@ rule, the experiments behind it and the threat table are `docs/work/repositories
 pub trait GitRunner: Send + Sync {
     fn run(&self, call: &GitCall, cancel: &Cancel, line: &mut dyn FnMut(&str)) -> Result<GitOutput, GitError>;
 }
-pub struct RealGit;                       // RealGit::new(): GIT_ALLOW_PROTOCOL = `http:https:ssh`, exactly;
-                                          // RealGit::for_tests(TestSetup): adds `file`, for tests only
+pub struct RealGit { /* private */ }      // RealGit::new(): GIT_ALLOW_PROTOCOL = `http:https:ssh`, exactly, and the call's env as it is;
+                                          // RealGit::for_tests(TestSetup { home }): `#[doc(hidden)]`, for tests only; after `audit` it
+                                          // sets HOME = home, GIT_ALLOW_PROTOCOL = `http:https:ssh:file`, GIT_CONFIG_NOSYSTEM = 1
+                                          // and drops XDG_CONFIG_HOME (rule 5, "As built")
 pub struct FakeGit { /* a queue of answers, a log of the calls */ }   // not behind a feature: other crates' tests use it
                                           // new(), with_answers(..), push(a), calls(), kinds(), unused(); `run` logs, runs `audit`
                                           // (a call that is not C0 to C10 is `GitError::NotAllowed`, the answer stays), then answers
@@ -4872,7 +4874,41 @@ forbids; a test passes a table and reads the result.
    `GIT_LOCAL_TIMEOUT` (batch mode only; interactive has none). `Cancel` is polled every
    `GIT_POLL`. A cancel, a timeout or a clone that grows past `CLONE_MAX_BYTES` sends `TERM` to
    the child's **process group**, then `CONT`, waits `GIT_STOP_GRACE`, then `KILL`, then waits for the
-   child; `N` is then removed. The supervisor is `noted-git`'s own (about 150 lines, `rustix`).
+   child; `N` is then removed (by the action of WP-175, not by the runner, which knows `N` only as
+   `SizeWatch::dir`). The supervisor is `noted-git`'s own (`real.rs`, `rustix`).
+
+   *As built (WP-174b), what the text above leaves open.* **Order of `run`:** `audit` (a refusal is
+   `NotAllowed`, nothing is started); a `Cancel` that is already set is `Stopped`, nothing is
+   started; for C1 less than `CLONE_MIN_FREE_BYTES` free on the volume of `call.dir` is
+   `NotAllowed("not enough free space for a clone …")` (a volume that cannot be asked does not
+   refuse); then the child starts. **Environment:** the child gets `GitCall::env` after
+   `env_clear()` and nothing else; only a runner of tests changes it, and only after `audit`
+   (`TestSetup { home }`: `HOME`, `GIT_ALLOW_PROTOCOL` with `file` added, `GIT_CONFIG_NOSYSTEM=1`,
+   no `XDG_CONFIG_HOME`, so that a test reads no configuration of the machine; git cannot allow
+   `file` for one address only, so the runner of tests allows it and the address reaches a local
+   repository through `insteadOf` in that `HOME`). A test of `tests/boundary.rs` fails when a
+   source of another crate names `for_tests` or `TestSetup`. **Batch:** the child leads a process
+   group of its own, stdin is `/dev/null`, stdout and stderr are pipes that one supervisor thread
+   reads without blocking (neither read waits for the other); the callback runs on the caller's
+   thread, in `catch_unwind`, behind a queue of 64 lines, so a slow callback delays neither the
+   timeout nor the stop (progress lines beyond the queue are dropped; `stdout` and `stderr_tail`
+   are not); a panic of the callback stops the child the same way and is resumed once the child is
+   gone. A line is cut at 4096 bytes; `stdout` keeps the first `GIT_MAX_OUTPUT_BYTES` and
+   `stderr_tail` the last lines that fit in as many (the oldest go), and the rest is read and
+   dropped: the child is not stopped for its output. `SizeWatch` is summed (lengths of the
+   entries, links not followed) every 2 s within 250 ms, and once more after a clone exits; more
+   than `max_bytes` stops the child (`TooBig`). **Stop:** `TERM` to the group, `CONT`, both
+   pipes are read every 5 ms while it waits, after `GIT_STOP_GRACE` `KILL` to the group, then
+   until the child is reaped and the group is empty (at most 5 s more, else `GitError::Io`). A
+   stopped child is not an exited one. Stopped by `Cancel`, the clock or the size, a call returns
+   `Stopped`, `TimedOut(timeout)` or `TooBig(max_bytes)`; a child that ends by itself returns its
+   `GitOutput`, and the supervisor keeps reading for at most 1 s after that, so that a process
+   outside the group that holds a pipe does not hold the call. A zero `timeout` means none.
+   **Interactive:** no group, no pipes, the terminal is inherited, no timeout; only `Cancel` stops
+   it (`TERM` and `CONT` to the child, the same grace, `KILL`). **Not reached:** a process that
+   leaves the group with `setsid` gets no group signal; what bounds it is that the leader is
+   `KILL`ed at the end of the call, that `HARDEN` switches `gc.auto` and `maintenance.auto` off,
+   and that every call has a timeout; `tests/real_git.rs` shows the case.
 6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
    prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
 7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
@@ -4901,8 +4937,12 @@ forbids; a test passes a table and reads the result.
     (WP-174a: `tests/calls.rs` the vector of each of C0 to C10 and what `GitArg::value` refuses, `tests/env.rs`
     the environment of each mode and that no caller variable leaks, `tests/clean.rs` `clean_line` and the
     sentences, `tests/boundary.rs` the manifests);
-    `tests/real_git.rs` runs `RealGit::for_tests` against a local repository in a temporary
-    directory, with no network, and needs `git` 2.30 or newer; `network_clone` is `#[ignore]`d.
+    `tests/real_git.rs` (WP-174b) runs `RealGit::for_tests(TestSetup { home })` against a local
+    repository in a temporary directory, with a temporary `HOME`, no network and no read of the
+    developer's `~/.gitconfig` or of the system configuration, and needs `git` 2.30 or newer on
+    `PATH` (where it is missing or older the tests fail with `these tests need git 2.30 or newer on
+    PATH`; they are not ignored); every case that must leave no process asserts it by signal 0 to
+    the recorded process group; `network_clone` is the one test that is `#[ignore]`d.
 
 ---------------------------------------------------------------------------------------------------
 
