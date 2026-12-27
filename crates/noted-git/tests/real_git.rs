@@ -1778,3 +1778,1823 @@ fn network_clone() {
     assert_eq!(origin.stdout(), format!("{address}\0"));
     run(&real, &calls.status(Place::New).expect("status call")).success();
 }
+
+// ---------------------------------------------------------------------------------------------
+// ---- WP-175: the actions against a real git ----
+//
+// `inspect`, `clone_repository` and `update_repository` run by `RealGit` against repositories
+// that these cases make in a temporary directory (the `Sandbox` above, a copy of the `store-v12`
+// fixture for the noted store, no network, no `~/.gitconfig`). Every call of git that an action
+// makes is printed with what it printed (`--nocapture`). Setup commands that a person would
+// type in the clone (an edit, a commit, a stopped rebase) go through `Sandbox::git`.
+//
+// The cases that need `FakeGit` (the order of calls, every failing call, the checks of stored
+// values, a stale write) are in `actions.rs`. The cases here show what only a real `git` shows.
+// ---------------------------------------------------------------------------------------------
+
+mod wp175 {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use noted_core::ops::{self, NewRepository, PinChange};
+    use noted_core::repository::{RepoInput, shell_quote};
+    use noted_core::{Expect, Store};
+    use noted_git::{
+        CallKind as K, CloneFlags, CloneOptions, CloneOutcome, CloneState, GitFailure, Operation,
+        Target, UpdateOptions, UpdateOutcome, clone_repository, inspect, update_repository,
+    };
+
+    const NOTE: &str = "01M8RQKRF80000000000000001";
+    /// How long a case waits for a script of a child to start on a loaded machine.
+    const START: Duration = Duration::from_secs(30);
+    const SLEEPING_HOOK: &str = "sleep 30\nexec \"$@\"";
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("create dir");
+        for entry in fs::read_dir(from).expect("read dir") {
+            let entry = entry.expect("entry");
+            let dest = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else {
+                fs::copy(entry.path(), &dest).expect("copy file");
+            }
+        }
+    }
+
+    /// What `git` was asked, without the fixed `--git-dir`, `--work-tree` and `-c` hardening.
+    fn shown(call: &GitCall) -> String {
+        let args = call.args_lossy();
+        let start = args.iter().rposition(|arg| arg == "-c").map_or(0, |at| at + 2);
+        args[start.min(args.len())..].join(" ")
+    }
+
+    /// The runner of the product for tests, with a log of the calls that ran and what they
+    /// printed, and an optional shorter timeout for the calls of one kind.
+    struct Logged {
+        real: RealGit,
+        retime: Option<(K, Duration)>,
+        ran: Mutex<Vec<K>>,
+    }
+
+    impl Logged {
+        fn new(sb: &Sandbox) -> Logged {
+            Logged {
+                real: sb.runner(),
+                retime: None,
+                ran: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_timeout(sb: &Sandbox, kind: K, timeout: Duration) -> Logged {
+            Logged {
+                retime: Some((kind, timeout)),
+                ..Logged::new(sb)
+            }
+        }
+
+        fn kinds(&self) -> Vec<K> {
+            self.ran.lock().expect("log").clone()
+        }
+
+        fn forget(&self) {
+            self.ran.lock().expect("log").clear();
+        }
+
+        fn ran(&self, kind: K) -> bool {
+            self.kinds().contains(&kind)
+        }
+
+        fn count(&self, kind: K) -> usize {
+            self.kinds().iter().filter(|ran| **ran == kind).count()
+        }
+    }
+
+    impl GitRunner for Logged {
+        fn run(
+            &self,
+            call: &GitCall,
+            cancel: &Cancel,
+            line: &mut dyn FnMut(&str),
+        ) -> Result<GitOutput, GitError> {
+            let mut call = call.clone();
+            if let Some((kind, timeout)) = self.retime
+                && call.kind == kind
+            {
+                call.timeout = timeout;
+            }
+            let result = self.real.run(&call, cancel, line);
+            match &result {
+                Ok(output) => eprintln!(
+                    "  {:?}: git {}\n    -> code {:?}, stdout {:?}, stderr tail {:?}",
+                    call.kind,
+                    shown(&call),
+                    output.code,
+                    String::from_utf8_lossy(&output.stdout),
+                    output.stderr_tail
+                ),
+                Err(error) => eprintln!(
+                    "  {:?}: git {}\n    -> error {error:?}",
+                    call.kind,
+                    shown(&call)
+                ),
+            }
+            self.ran.lock().expect("log").push(call.kind);
+            result
+        }
+    }
+
+    fn batch() -> CloneOptions {
+        CloneOptions {
+            depth: None,
+            max_bytes: None,
+            mode: Mode::Batch,
+        }
+    }
+
+    /// A real noted store (a copy of `store-v12`) with one repository resource on the note, next
+    /// to the sandbox that holds `HOME` and the source repository.
+    struct Act {
+        sb: Sandbox,
+        store: Store,
+        item: ItemId,
+        rid: String,
+    }
+
+    impl Act {
+        fn new(sb: Sandbox, typed: &str, pin: Option<&str>) -> Act {
+            let root = sb.root.join("noted-store");
+            copy_tree(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+                &root,
+            );
+            let store = Store::open(&root).expect("open the store");
+            let item: ItemId = NOTE.parse().expect("item id");
+            let seen = ops::load_item(&store, &item).expect("load the item").1;
+            let (rid, _) = ops::add_repository(
+                &store,
+                &item,
+                NewRepository {
+                    input: RepoInput::parse(typed).expect("the typed address"),
+                    title: None,
+                    note: None,
+                },
+                Expect::Hash(seen),
+                "test",
+            )
+            .expect("add the repository");
+            let act = Act {
+                sb,
+                store,
+                item,
+                rid,
+            };
+            if pin.is_some() {
+                act.set_pin(pin);
+            }
+            act
+        }
+
+        fn set_pin(&self, pin: Option<&str>) {
+            let r = self.resource();
+            let change = PinChange {
+                address: r.git.clone().expect("address"),
+                git_ref: r.git_ref.clone(),
+                pin: pin.map(str::to_owned),
+            };
+            let seen = ops::load_item(&self.store, &self.item).expect("load").1;
+            ops::pin_repository(
+                &self.store,
+                &self.item,
+                &self.rid,
+                change,
+                Expect::Hash(seen),
+                "test",
+            )
+            .expect("write the pin");
+        }
+
+        fn resource(&self) -> noted_core::Resource {
+            let (item, _) = ops::load_item(&self.store, &self.item).expect("load");
+            item.resource(&self.rid).expect("the resource").clone()
+        }
+
+        fn pin(&self) -> Option<String> {
+            self.resource().git_pin
+        }
+
+        /// What the front end hands over: the stored parts and the hash it saw.
+        fn target(&self) -> Target {
+            let r = self.resource();
+            let hash = ops::load_item(&self.store, &self.item).expect("load").1;
+            Target {
+                item: self.item,
+                rid: self.rid.clone(),
+                address: r.git.expect("address"),
+                git_ref: r.git_ref,
+                pin: r.git_pin,
+                hash,
+            }
+        }
+
+        fn calls(&self) -> Calls {
+            Calls::new(self.store.dir(), &self.item, &self.rid, Mode::Batch).expect("calls")
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.calls().clone_dir()
+        }
+
+        fn new_dir(&self) -> PathBuf {
+            self.calls().new_dir()
+        }
+
+        fn item_rel(&self) -> String {
+            format!("items/{}.md", self.item)
+        }
+
+        fn item_bytes(&self) -> Vec<u8> {
+            fs::read(self.store.dir().join(self.item_rel())).expect("read the item")
+        }
+
+        /// The names in `.noted/repos`, the lock files apart.
+        fn repos_names(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.calls().repos_dir())
+                .expect("read repos")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .filter(|name| !name.starts_with(".lock-"))
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// Every file of the store outside `.noted`.
+        fn store_files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            fn walk(root: &Path, sub: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+                for entry in fs::read_dir(root.join(sub)).expect("read dir") {
+                    let entry = entry.expect("entry");
+                    let rel = sub.join(entry.file_name());
+                    if rel == Path::new(".noted") {
+                        continue;
+                    }
+                    if entry.file_type().expect("file type").is_dir() {
+                        walk(root, &rel, out);
+                    } else {
+                        out.insert(rel, fs::read(entry.path()).expect("read file"));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(self.store.dir(), Path::new(""), &mut out);
+            out
+        }
+
+        fn changed_since(&self, before: &BTreeMap<PathBuf, Vec<u8>>) -> BTreeSet<String> {
+            let after = self.store_files();
+            before
+                .keys()
+                .chain(after.keys())
+                .filter(|path| before.get(*path) != after.get(*path))
+                .map(|path| path.display().to_string())
+                .collect()
+        }
+
+        /// A `git` of the setup, run in the clone.
+        fn git_in(&self, args: &[&str]) -> String {
+            self.sb.git(&self.dir(), args)
+        }
+
+        fn try_git(&self, args: &[&str]) -> Output {
+            self.sb.git_output(&self.dir(), args)
+        }
+
+        fn head(&self) -> String {
+            self.git_in(&["rev-parse", "HEAD"])
+        }
+
+        /// The branch HEAD is on, `None` when it is detached.
+        fn branch(&self) -> Option<String> {
+            let output = self.try_git(&["symbolic-ref", "-q", "HEAD"]);
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        }
+
+        /// Every ref that holds HEAD, as C7 counts them and the others.
+        fn holders(&self) -> String {
+            self.git_in(&["for-each-ref", "--contains", "HEAD", "--format=%(refname)"])
+        }
+
+        fn clone_with(
+            &self,
+            runner: &dyn GitRunner,
+            opts: CloneOptions,
+            cancel: &Cancel,
+        ) -> Result<CloneOutcome, GitFailure> {
+            eprintln!("noted repo clone (pin {:?}):", self.pin());
+            let result =
+                clone_repository(runner, &self.store, &self.target(), opts, cancel, &mut |_| {});
+            eprintln!("  => {result:?}");
+            result
+        }
+
+        fn clone(&self, runner: &Logged) -> Result<CloneOutcome, GitFailure> {
+            self.clone_with(runner, batch(), &Cancel::new())
+        }
+
+        fn update_with(
+            &self,
+            runner: &dyn GitRunner,
+            to: Option<&str>,
+            cancel: &Cancel,
+        ) -> Result<UpdateOutcome, GitFailure> {
+            eprintln!("noted repo update (pin {:?}, --to {to:?}):", self.pin());
+            let opts = UpdateOptions {
+                to: to.map(str::to_owned),
+                mode: Mode::Batch,
+            };
+            let result = update_repository(
+                runner,
+                &self.store,
+                &self.target(),
+                opts,
+                cancel,
+                &mut |_| {},
+            );
+            eprintln!("  => {result:?}");
+            result
+        }
+
+        fn update(
+            &self,
+            runner: &Logged,
+            to: Option<&str>,
+        ) -> Result<UpdateOutcome, GitFailure> {
+            self.update_with(runner, to, &Cancel::new())
+        }
+
+        fn state_of(&self, runner: &Logged, t: &Target) -> CloneState {
+            eprintln!("noted repo status:");
+            let state = inspect(runner, self.store.dir(), t, &Cancel::new()).expect("inspect");
+            eprintln!("  => {state:?}");
+            state
+        }
+
+        fn state(&self, runner: &Logged) -> CloneState {
+            self.state_of(runner, &self.target())
+        }
+    }
+
+    fn flags_of(state: &CloneState) -> CloneFlags {
+        match state {
+            CloneState::NoPin { flags }
+            | CloneState::AtPin { flags, .. }
+            | CloneState::Behind { flags, .. }
+            | CloneState::Ahead { flags, .. }
+            | CloneState::Diverged { flags, .. }
+            | CloneState::PinMissing { flags, .. } => *flags,
+            other => panic!("a state without flags: {other:?}"),
+        }
+    }
+
+    /// A source with three commits behind `ADDRESS`: the first has `README`, the second changes
+    /// it and adds `two.txt`, the third adds `three.txt`.
+    fn source3(name: &str) -> (Sandbox, [String; 3]) {
+        let sb = Sandbox::new(name);
+        let c1 = sb.commit(&[("README", "one\n")], "one");
+        let c2 = sb.commit(&[("README", "two\n"), ("two.txt", "two\n")], "two");
+        let c3 = sb.commit(&[("three.txt", "three\n")], "three");
+        sb.publish();
+        sb.use_source(ADDRESS, "");
+        (sb, [c1, c2, c3])
+    }
+
+    /// A new commit with these files on the branch of the work clone, published to the source.
+    fn advance_files(sb: &Sandbox, files: &[(&str, &str)]) -> String {
+        let id = sb.commit(files, "next");
+        sb.publish();
+        id
+    }
+
+    fn advance(sb: &Sandbox, file: &str) -> String {
+        advance_files(sb, &[(file, &format!("{file}\n"))])
+    }
+
+    /// A commit that no branch of the source holds: only `refs/pull/1/head` of the source does,
+    /// which `git clone` does not fetch and a request for its id does.
+    fn hidden_commit(sb: &Sandbox) -> String {
+        sb.git(&sb.work, &["switch", "-q", "-c", "hidden"]);
+        let id = sb.commit(&[("hidden.txt", "hidden\n")], "hidden");
+        sb.git(&sb.work, &["switch", "-q", "main"]);
+        sb.publish();
+        sb.git(&sb.src, &["update-ref", "refs/pull/1/head", &id]);
+        sb.git(&sb.src, &["update-ref", "-d", "refs/heads/hidden"]);
+        id
+    }
+
+    /// A commit that a person makes in the clone.
+    fn user_commit(act: &Act, file: &str) -> String {
+        fs::write(act.dir().join(file), format!("{file}\n")).expect("write file");
+        act.git_in(&["add", file]);
+        act.git_in(&["commit", "-q", "-m", file]);
+        act.head()
+    }
+
+    fn only_item_changed(act: &Act, before: &BTreeMap<PathBuf, Vec<u8>>) {
+        assert_eq!(
+            act.changed_since(before),
+            BTreeSet::from([act.item_rel()]),
+            "the one write changes the item and nothing else outside .noted"
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // clone
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn a_new_clone_pins_the_head_it_cloned_and_a_second_clone_changes_nothing() {
+        eprintln!("tested with {}", require_git());
+        let (sb, [_c1, _c2, c3]) = source3("clone-new");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c3.clone(),
+                pinned: true
+            }
+        );
+        assert_eq!(act.pin(), Some(c3.clone()));
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), c3);
+        assert_eq!(act.branch().as_deref(), Some("refs/heads/main"));
+        assert!(!act.new_dir().exists());
+        assert_eq!(
+            act.repos_names(),
+            vec![format!("{}-{}", act.item, act.rid)],
+            "one directory in .noted/repos: the clone"
+        );
+        assert_eq!(
+            runner.kinds(),
+            [K::Version, K::Clone, K::HasCommit],
+            "C0, C1, C2 on HEAD; the write is no call of git"
+        );
+
+        // R5: a clone that exists never writes the pin.
+        let before = act.store_files();
+        runner.forget();
+        assert_eq!(
+            act.clone(&runner).expect("second clone"),
+            CloneOutcome::AlreadyAtPin
+        );
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert!(!runner.ran(K::Clone) && !runner.ran(K::Switch));
+    }
+
+    #[test]
+    fn a_new_clone_lands_on_an_older_pin_and_the_item_is_not_written() {
+        let (sb, [c1, _c2, _c3]) = source3("clone-pin");
+        let act = Act::new(sb, ADDRESS, Some(&c1));
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c1.clone(),
+                pinned: false
+            }
+        );
+        assert_eq!(act.head(), c1);
+        assert_eq!(act.branch(), None, "HEAD is detached at the pin");
+        assert!(!act.dir().join("two.txt").exists());
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.pin(), Some(c1));
+        assert!(!act.new_dir().exists());
+    }
+
+    #[test]
+    fn an_existing_clone_moves_to_the_pin_only_when_nothing_is_lost() {
+        let (sb, [c1, _c2, c3]) = source3("clone-existing");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        assert_eq!(act.head(), c3);
+
+        // Another device pinned an older commit: this clone is ahead of it, and `main` holds c3.
+        act.set_pin(Some(&c1));
+        let before = act.store_files();
+        assert!(matches!(
+            act.state(&runner),
+            CloneState::Ahead { by: 2, .. }
+        ));
+        let out = act.clone(&runner).expect("move back");
+        assert_eq!(out, CloneOutcome::Moved { commit: c1.clone() });
+        assert_eq!(act.head(), c1);
+        assert_eq!(act.branch(), None);
+        assert_eq!(act.git_in(&["rev-parse", "main"]), c3, "main keeps c3");
+        assert!(!act.dir().join("three.txt").exists());
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+
+        // And forward again: behind the pin by two.
+        act.set_pin(Some(&c3));
+        assert!(matches!(
+            act.state(&runner),
+            CloneState::Behind { by: 2, .. }
+        ));
+        let out = act.clone(&runner).expect("move forward");
+        assert_eq!(out, CloneOutcome::Moved { commit: c3.clone() });
+        assert_eq!(act.head(), c3);
+        assert!(act.dir().join("three.txt").is_file());
+
+        // A commit on `main` that the pin does not have: moving to the pin loses nothing.
+        act.git_in(&["switch", "-q", "main"]);
+        let local = user_commit(&act, "local.txt");
+        assert_eq!(act.git_in(&["rev-parse", "main"]), local);
+        assert!(matches!(
+            act.state(&runner),
+            CloneState::Ahead { by: 1, .. }
+        ));
+        let out = act.clone(&runner).expect("clone with a local commit");
+        assert_eq!(out, CloneOutcome::Moved { commit: c3.clone() });
+        assert_eq!(act.git_in(&["rev-parse", "main"]), local, "main keeps it");
+        assert_eq!(act.head(), c3);
+    }
+
+    #[test]
+    fn a_shallow_clone_is_flagged_and_stays_a_clone() {
+        let (sb, [_c1, _c2, c3]) = source3("shallow");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        let opts = CloneOptions {
+            depth: Some(1),
+            ..batch()
+        };
+        let out = act
+            .clone_with(&runner, opts, &Cancel::new())
+            .expect("shallow clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c3,
+                pinned: true
+            }
+        );
+        let state = act.state(&runner);
+        assert!(flags_of(&state).shallow, "{state:?}");
+        assert_eq!(act.git_in(&["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // inspect
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn inspect_reads_every_state_of_a_real_clone_and_runs_no_fetch() {
+        let (sb, [c1, c2, c3]) = source3("inspect");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+
+        // No directory: no clone, and no git run at all.
+        let t = act.target();
+        assert_eq!(act.state_of(&runner, &t), CloneState::NoClone);
+        assert!(runner.kinds().is_empty(), "{:?}", runner.kinds());
+
+        // A directory that is no repository.
+        fs::create_dir_all(act.dir()).expect("dir");
+        fs::write(act.dir().join("mine.txt"), "mine\n").expect("file");
+        assert_eq!(act.state_of(&runner, &t), CloneState::Broken);
+        assert!(runner.kinds().is_empty(), "{:?}", runner.kinds());
+        fs::remove_dir_all(act.dir()).expect("remove");
+
+        act.clone(&runner).expect("clone");
+        runner.forget();
+        let with = |pin: Option<&str>| Target {
+            pin: pin.map(str::to_owned),
+            ..act.target()
+        };
+
+        assert!(matches!(
+            act.state_of(&runner, &with(None)),
+            CloneState::NoPin { .. }
+        ));
+        match act.state_of(&runner, &with(Some(&c3))) {
+            CloneState::AtPin {
+                commit,
+                branch,
+                flags,
+            } => {
+                assert_eq!(commit, c3);
+                assert_eq!(branch.as_deref(), Some("main"));
+                assert_eq!(flags, CloneFlags::default());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            act.state_of(&runner, &with(Some(&c2))),
+            CloneState::Ahead { by: 1, .. }
+        ));
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        match act.state_of(&runner, &with(Some(missing))) {
+            CloneState::PinMissing { pin, .. } => assert_eq!(pin, missing),
+            other => panic!("{other:?}"),
+        }
+
+        act.git_in(&["switch", "-q", "--detach", &c1]);
+        assert!(matches!(
+            act.state_of(&runner, &with(Some(&c3))),
+            CloneState::Behind { by: 2, .. }
+        ));
+        let local = user_commit(&act, "local.txt");
+        match act.state_of(&runner, &with(Some(&c3))) {
+            CloneState::Diverged { head, pin, flags } => {
+                assert_eq!((head, pin), (local, c3.clone()));
+                assert!(flags.head_on_no_ref && !flags.tracked_changes);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // `inspect` is local: none of these runs a clone or a fetch.
+        for network in [K::Clone, K::FetchTip, K::FetchCommit, K::Switch] {
+            assert!(!runner.ran(network), "{network:?} ran");
+        }
+        assert!(!runner.ran(K::Version), "inspect does not run C0");
+    }
+
+    #[test]
+    fn a_clone_whose_origin_is_not_the_address_is_elsewhere_and_nothing_moves() {
+        let (sb, [..]) = source3("elsewhere");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        let other = "https://example.invalid/other/repo.git";
+        act.git_in(&["remote", "set-url", "origin", other]);
+        let c4 = advance(&act.sb, "four.txt");
+        let (head, item) = (act.head(), act.item_bytes());
+        runner.forget();
+
+        match act.state(&runner) {
+            CloneState::Elsewhere { origin, expected } => {
+                assert_eq!((origin.as_str(), expected.as_str()), (other, ADDRESS));
+            }
+            other => panic!("{other:?}"),
+        }
+        let dir = shell_quote(&act.dir().display().to_string());
+        for failure in [
+            act.update(&runner, None).expect_err("update stops"),
+            act.clone(&runner).expect_err("clone stops"),
+        ] {
+            let GitFailure::NotAllowed(text) = &failure else {
+                panic!("{failure:?}");
+            };
+            assert!(
+                text.contains(&format!("move the directory {dir} away and run noted repo clone")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "git -C {dir} remote set-url origin {}",
+                    shell_quote(ADDRESS)
+                )),
+                "{text}"
+            );
+        }
+        for stopped_before in [K::FetchTip, K::FetchCommit, K::Switch, K::Clone] {
+            assert!(!runner.ran(stopped_before), "{stopped_before:?} ran");
+        }
+        assert_eq!((act.head(), act.item_bytes()), (head, item));
+        assert_ne!(act.pin(), Some(c4));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // update
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn update_pins_the_new_tip_and_moves_the_clone_beside_untouched_remote_tracking_refs() {
+        let (sb, [_c1, _c2, c3]) = source3("update-move");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        let remotes = act.git_in(&["for-each-ref", "refs/remotes"]);
+        assert!(remotes.contains(&c3), "{remotes}");
+        let c4 = advance(&act.sb, "four.txt");
+        let before = act.store_files();
+        runner.forget();
+
+        let out = act.update(&runner, None).expect("update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c4.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.pin(), Some(c4.clone()));
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), c4);
+        assert!(act.dir().join("four.txt").is_file());
+        assert_eq!(act.git_in(&["rev-parse", "refs/noted/tip"]), c4);
+        assert_eq!(
+            act.git_in(&["for-each-ref", "refs/remotes"]),
+            remotes,
+            "update fetches into refs/noted/tip and leaves refs/remotes as they were"
+        );
+        assert_eq!(runner.count(K::FetchTip), 1);
+        assert!(!runner.ran(K::Clone));
+
+        // The same tip again: nothing is written, nothing moves.
+        let before = act.store_files();
+        assert_eq!(
+            act.update(&runner, None).expect("again"),
+            UpdateOutcome::AlreadyTip
+        );
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), c4);
+    }
+
+    #[test]
+    fn an_annotated_tag_is_pinned_as_the_commit_it_names_and_followed_when_it_moves() {
+        let (sb, [c1, _c2, c3]) = source3("tag");
+        sb.git(&sb.work, &["tag", "-a", "v1", "-m", "first release", &c1]);
+        sb.publish();
+        let tag_object = sb.git(&sb.work, &["rev-parse", "v1"]);
+        assert_ne!(tag_object, c1, "an annotated tag is an object of its own");
+        let act = Act::new(sb, &format!("{ADDRESS}#v1"), None);
+        let runner = Logged::new(&act.sb);
+
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c1.clone(),
+                pinned: true
+            }
+        );
+        assert_eq!(act.pin(), Some(c1.clone()), "the commit, not the tag object");
+        assert_eq!(act.head(), c1);
+
+        act.sb
+            .git(&act.sb.work, &["tag", "-f", "-a", "v1", "-m", "second release", &c3]);
+        act.sb.publish();
+        runner.forget();
+        let out = act.update(&runner, None).expect("update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c3.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.pin(), Some(c3.clone()));
+        assert_eq!(act.git_in(&["cat-file", "-t", &c3]), "commit");
+        assert_eq!(act.head(), c3);
+        assert_eq!(
+            runner.count(K::FetchTip),
+            2,
+            "the branch first, and the tag when the host has no such branch"
+        );
+        assert_eq!(
+            act.git_in(&["cat-file", "-t", "refs/noted/tip"]),
+            "tag",
+            "refs/noted/tip holds the tag object; the pin is the commit it names"
+        );
+    }
+
+    #[test]
+    fn a_branch_wins_over_a_tag_of_the_same_name() {
+        let (sb, [c1, c2, _c3]) = source3("branch-and-tag");
+        sb.git(&sb.work, &["tag", "release", &c1]);
+        sb.git(&sb.work, &["branch", "release", &c2]);
+        sb.publish();
+        let act = Act::new(sb, &format!("{ADDRESS}#release"), None);
+        let runner = Logged::new(&act.sb);
+
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c2.clone(),
+                pinned: true
+            },
+            "the branch, not the tag at the first commit"
+        );
+
+        act.sb.git(&act.sb.work, &["switch", "-q", "release"]);
+        let c4 = advance(&act.sb, "four.txt");
+        act.sb.git(&act.sb.work, &["switch", "-q", "main"]);
+        act.sb.publish();
+        runner.forget();
+        let out = act.update(&runner, None).expect("update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c4.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(runner.count(K::FetchTip), 1, "the branch was found first");
+        assert_eq!(act.git_in(&["rev-parse", "refs/tags/release^{commit}"]), c1);
+        assert_eq!(act.head(), c4);
+    }
+
+    #[test]
+    fn a_reference_that_is_gone_keeps_the_pin_and_the_clone() {
+        let (sb, [.., c3]) = source3("ref-gone");
+        sb.git(&sb.work, &["branch", "gone", &c3]);
+        sb.publish();
+        let act = Act::new(sb, &format!("{ADDRESS}#gone"), None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        act.sb.git(&act.sb.work, &["branch", "-q", "-D", "gone"]);
+        act.sb.publish();
+        let (item, head) = (act.item_bytes(), act.head());
+        runner.forget();
+
+        let failure = act.update(&runner, None).expect_err("the branch is gone");
+        assert!(matches!(failure, GitFailure::Git(_)), "{failure:?}");
+        assert_eq!(
+            failure.to_string(),
+            "the branch or tag 'gone' is not in the repository"
+        );
+        assert_eq!(runner.count(K::FetchTip), 2, "the branch, then the tag");
+        assert_eq!((act.item_bytes(), act.head()), (item, head));
+        assert!(matches!(act.state(&runner), CloneState::AtPin { .. }));
+    }
+
+    #[test]
+    fn update_to_a_commit_the_clone_has_or_the_host_hands_out() {
+        let (sb, [_c1, c2, c3]) = source3("update-to");
+        let hidden = hidden_commit(&sb);
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        assert!(
+            act.try_git(&["cat-file", "-e", &hidden]).status.code() != Some(0),
+            "the clone does not have the hidden commit"
+        );
+
+        // A commit the clone has: no fetch at all.
+        runner.forget();
+        let out = act.update(&runner, Some(&c2)).expect("to c2");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c2.clone(),
+                moved: true
+            }
+        );
+        assert_eq!((act.pin(), act.head()), (Some(c2.clone()), c2.clone()));
+        assert!(!runner.ran(K::FetchTip) && !runner.ran(K::FetchCommit));
+
+        // A commit that no branch holds: the tip first, then the commit by its id (C3b).
+        runner.forget();
+        let out = act.update(&runner, Some(&hidden)).expect("to the hidden commit");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: hidden.clone(),
+                moved: true
+            }
+        );
+        assert_eq!((act.pin(), act.head()), (Some(hidden.clone()), hidden.clone()));
+        assert_eq!(runner.count(K::FetchTip), 1);
+        assert_eq!(runner.count(K::FetchCommit), 1);
+        assert_eq!(act.git_in(&["rev-parse", "refs/noted/pin"]), hidden);
+
+        // A commit that nobody has: the pin stays.
+        let nobody = "0123456789abcdef0123456789abcdef01234567";
+        let (item, head) = (act.item_bytes(), act.head());
+        let failure = act.update(&runner, Some(nobody)).expect_err("nobody has it");
+        let text = failure.to_string();
+        assert!(
+            text.starts_with("the commit 0123456 is not in the clone and the host did not give it"),
+            "{text}"
+        );
+        assert_eq!((act.item_bytes(), act.head()), (item, head));
+        assert_ne!(act.pin(), Some(c3));
+    }
+
+    /// A source in which a branch is named like the second commit and points at the first.
+    fn source_with_a_branch_named_like_a_commit(name: &str) -> (Sandbox, [String; 3]) {
+        let (sb, [c1, c2, c3]) = source3(name);
+        sb.git(&sb.work, &["branch", &c2, &c1]);
+        sb.publish();
+        (sb, [c1, c2, c3])
+    }
+
+    #[test]
+    fn a_new_clone_lands_on_the_pin_and_not_on_the_branch_that_is_named_like_it() {
+        let (sb, [c1, c2, _c3]) = source_with_a_branch_named_like_a_commit("branch-like-pin");
+        let act = Act::new(sb, ADDRESS, Some(&c2));
+        let runner = Logged::new(&act.sb);
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c2.clone(),
+                pinned: false
+            }
+        );
+        assert_eq!(act.head(), c2, "not the first commit that the branch names");
+        let branch = act.git_in(&["rev-parse", &format!("refs/remotes/origin/{c2}")]);
+        assert_eq!(branch, c1, "the clone has the branch, and it names c1");
+    }
+
+    #[test]
+    fn update_to_lands_on_the_commit_and_not_on_the_branch_that_is_named_like_it() {
+        let (sb, [c1, c2, c3]) = source_with_a_branch_named_like_a_commit("branch-like-to");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        assert_eq!(act.head(), c3);
+        let out = act.update(&runner, Some(&c2)).expect("update --to");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c2.clone(),
+                moved: true
+            }
+        );
+        assert_eq!((act.pin(), act.head()), (Some(c2.clone()), c2.clone()));
+        assert_ne!(act.head(), c1);
+    }
+
+    #[test]
+    fn a_pin_that_nobody_has_leaves_the_clone_at_the_tip_and_the_item_as_it_was() {
+        let (sb, [.., c3]) = source3("pin-missing");
+        let nobody = "0123456789abcdef0123456789abcdef01234567";
+        let act = Act::new(sb, ADDRESS, Some(nobody));
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(out, CloneOutcome::PinMissing);
+        assert_eq!(act.head(), c3, "the clone is kept, at the tip");
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.pin().as_deref(), Some(nobody));
+        assert_eq!(runner.count(K::FetchCommit), 1, "the host was asked once");
+
+        match act.state(&runner) {
+            CloneState::PinMissing { pin, .. } => assert_eq!(pin, nobody),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            act.clone(&runner).expect("again"),
+            CloneOutcome::PinMissing,
+            "an existing clone with a missing pin says so, and writes nothing"
+        );
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // what a move may touch: tracked changes, an operation, a HEAD that no ref holds
+    // -----------------------------------------------------------------------------------------
+
+    fn not_moved_by_update(out: UpdateOutcome, commit: &str) -> String {
+        match out {
+            UpdateOutcome::PinnedNotMoved { commit: pinned, why } => {
+                assert_eq!(pinned, commit);
+                why
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn not_moved_by_clone(out: CloneOutcome) -> String {
+        match out {
+            CloneOutcome::NotMoved(text) => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    const TRACKED: &str = "the clone has tracked changes (or commits on no branch); nothing was moved";
+
+    #[test]
+    fn a_dirty_tree_is_pinned_by_update_and_moved_by_nobody() {
+        let (sb, [.., c3]) = source3("dirty");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        let readme = act.dir().join("README");
+        fs::write(&readme, "my edit\n").expect("edit");
+        let c4 = advance(&act.sb, "four.txt");
+        let before = act.store_files();
+        runner.forget();
+
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c4);
+        assert!(why.starts_with("tracked changes"), "{why}");
+        assert_eq!(act.pin(), Some(c4.clone()), "update wrote the pin");
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), c3);
+        assert_eq!(fs::read_to_string(&readme).expect("read"), "my edit\n");
+        assert!(!act.dir().join("four.txt").exists());
+        assert!(!runner.ran(K::Switch), "no move was tried");
+
+        let before = act.store_files();
+        runner.forget();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert!(text.starts_with(TRACKED), "{text}");
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), c3);
+        assert_eq!(fs::read_to_string(&readme).expect("read"), "my edit\n");
+        assert!(!runner.ran(K::Switch), "no move was tried");
+
+        // The edit goes, and the same command moves.
+        act.git_in(&["checkout", "-q", "--", "README"]);
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c4.clone() }
+        );
+        assert_eq!(act.head(), c4);
+    }
+
+    /// Puts the clone (on `main` at the third commit) in the middle of an operation.
+    type Begin = fn(&Act, &[String; 3]);
+
+    fn begin_merge(act: &Act, c: &[String; 3]) {
+        act.git_in(&["switch", "-q", "-c", "side", &c[0]]);
+        user_commit(act, "side.txt");
+        act.git_in(&["switch", "-q", "main"]);
+        act.git_in(&["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    }
+
+    fn begin_rebase(act: &Act, c: &[String; 3]) {
+        act.git_in(&["switch", "-q", "-c", "side", &c[0]]);
+        fs::write(act.dir().join("README"), "side\n").expect("write");
+        act.git_in(&["add", "README"]);
+        act.git_in(&["commit", "-q", "-m", "side"]);
+        let rebase = act.try_git(&["rebase", "main"]);
+        assert!(!rebase.status.success(), "the rebase stops on a conflict");
+    }
+
+    fn begin_bisect(act: &Act, c: &[String; 3]) {
+        act.git_in(&["bisect", "start"]);
+        act.git_in(&["bisect", "bad", "HEAD"]);
+        act.git_in(&["bisect", "good", &c[0]]);
+    }
+
+    fn an_operation_is_named_and_nothing_moves(
+        name: &str,
+        operation: Operation,
+        in_git_dir: &[&str],
+        begin: Begin,
+    ) {
+        let (sb, c) = source3(name);
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        begin(&act, &c);
+        let git_dir = act.dir().join(".git");
+        let in_progress = || in_git_dir.iter().any(|name| git_dir.join(name).exists());
+        assert!(in_progress(), "{in_git_dir:?} is in .git");
+        let head = act.head();
+        let c4 = advance(&act.sb, "four.txt");
+        assert_eq!(flags_of(&act.state(&runner)).operation, Some(operation));
+
+        runner.forget();
+        let before = act.store_files();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c4);
+        assert_eq!(why, format!("{operation} is in progress"));
+        assert_eq!(act.pin(), Some(c4.clone()), "update wrote the pin");
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), head);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+        assert!(in_progress(), "the operation is still there");
+
+        runner.forget();
+        let before = act.store_files();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert_eq!(
+            text,
+            format!(
+                "{operation} is in progress in the clone; finish or abort it first; nothing was moved"
+            )
+        );
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), head);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+        assert!(in_progress(), "the operation is still there");
+    }
+
+    #[test]
+    fn a_merge_in_progress_is_named_and_nothing_moves() {
+        an_operation_is_named_and_nothing_moves(
+            "merge",
+            Operation::Merge,
+            &["MERGE_HEAD"],
+            begin_merge,
+        );
+    }
+
+    #[test]
+    fn a_stopped_rebase_is_named_and_nothing_moves() {
+        an_operation_is_named_and_nothing_moves(
+            "rebase",
+            Operation::Rebase,
+            &["rebase-merge", "rebase-apply"],
+            begin_rebase,
+        );
+    }
+
+    #[test]
+    fn a_bisect_in_progress_is_named_and_nothing_moves() {
+        an_operation_is_named_and_nothing_moves(
+            "bisect",
+            Operation::Bisect,
+            &["BISECT_LOG"],
+            begin_bisect,
+        );
+    }
+
+    #[test]
+    fn a_head_that_no_ref_holds_is_never_moved_away_from_its_commits() {
+        let (sb, [.., c3]) = source3("no-ref");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        act.git_in(&["switch", "-q", "--detach"]);
+        let mine = user_commit(&act, "mine.txt");
+        assert_eq!(act.holders(), "", "no ref holds the commit of the person");
+        // A stash and the refs of a bisect hold it, and C7 does not count them.
+        act.git_in(&["update-ref", "refs/stash", &mine]);
+        act.git_in(&["update-ref", "refs/bisect/bad", &mine]);
+        assert_eq!(act.holders().lines().count(), 2, "{}", act.holders());
+        let state = act.state(&runner);
+        assert!(flags_of(&state).head_on_no_ref, "{state:?}");
+
+        let c4 = advance(&act.sb, "four.txt");
+        let before = act.store_files();
+        runner.forget();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c4);
+        assert_eq!(why, "HEAD is on no branch or tag");
+        assert_eq!(act.head(), mine);
+        assert_eq!(act.pin(), Some(c4.clone()));
+        only_item_changed(&act, &before);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+
+        let before = act.store_files();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert_eq!(text, TRACKED);
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), mine);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+        assert_eq!(act.git_in(&["rev-parse", "main"]), c3);
+
+        // A branch that holds it: the same command moves, and the branch keeps the commit.
+        act.git_in(&["branch", "keep"]);
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c4.clone() }
+        );
+        assert_eq!(act.git_in(&["rev-parse", "keep"]), mine);
+        assert_eq!(act.head(), c4);
+    }
+
+    #[test]
+    fn the_detached_head_that_noted_made_moves_again_and_a_commit_on_top_of_it_does_not() {
+        let (sb, [.., c3]) = source3("own-head");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        assert_eq!(act.head(), c3);
+
+        let c4 = advance(&act.sb, "four.txt");
+        let out = act.update(&runner, None).expect("first update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c4.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.branch(), None, "HEAD is detached at the tip");
+        assert_eq!(
+            act.holders(),
+            "refs/noted/tip",
+            "refs/remotes is as the clone left it: only noted's own ref holds HEAD"
+        );
+        let state = act.state(&runner);
+        assert!(!flags_of(&state).head_on_no_ref, "{state:?}");
+
+        let c5 = advance(&act.sb, "five.txt");
+        let out = act.update(&runner, None).expect("second update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c5.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.head(), c5);
+
+        let mine = user_commit(&act, "mine.txt");
+        assert_eq!(act.holders(), "", "a commit on top of it is held by nothing");
+        let c6 = advance(&act.sb, "six.txt");
+        runner.forget();
+        let why = not_moved_by_update(act.update(&runner, None).expect("third update"), &c6);
+        assert_eq!(why, "HEAD is on no branch or tag");
+        assert_eq!(act.head(), mine);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+    }
+
+    #[test]
+    fn a_clone_at_a_pin_that_came_by_its_id_moves_when_the_pin_changes() {
+        let (sb, [.., c3]) = source3("pin-by-id");
+        let hidden = hidden_commit(&sb);
+        let act = Act::new(sb, ADDRESS, Some(&hidden));
+        let runner = Logged::new(&act.sb);
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: hidden.clone(),
+                pinned: false
+            }
+        );
+        assert_eq!(runner.count(K::FetchCommit), 1, "C3b brought the pin");
+        assert_eq!(act.head(), hidden);
+        assert_eq!(act.holders(), "refs/noted/pin");
+        let state = act.state(&runner);
+        assert!(!flags_of(&state).head_on_no_ref, "{state:?}");
+
+        // Another device pinned the third commit: this clone is one ahead of it.
+        act.set_pin(Some(&c3));
+        assert!(matches!(
+            act.state(&runner),
+            CloneState::Ahead { by: 1, .. }
+        ));
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c3.clone() }
+        );
+        assert_eq!(act.head(), c3);
+    }
+
+    #[test]
+    fn history_rewritten_upstream_does_not_make_noteds_own_head_look_like_the_persons() {
+        let (sb, [.., c3]) = source3("rewrite");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        let c4 = advance(&act.sb, "four.txt");
+        let out = act.update(&runner, None).expect("update");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c4.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.holders(), "refs/noted/tip", "only the fetched ref holds it");
+
+        // The host throws the fourth commit away and publishes another one on the third.
+        act.sb.git(&act.sb.work, &["reset", "-q", "--hard", &c3]);
+        let c4b = advance(&act.sb, "four-again.txt");
+        assert_ne!(c4b, c4);
+        runner.forget();
+        let out = act.update(&runner, None).expect("update after the rewrite");
+        assert_eq!(
+            out,
+            UpdateOutcome::Pinned {
+                commit: c4b.clone(),
+                moved: true
+            }
+        );
+        assert_eq!(act.head(), c4b);
+
+        // What C7 would have said if it had run after the forced fetch of C3: no ref holds the
+        // old commit any more. The verdict is taken before the fetch (§5.8).
+        let after = act.git_in(&["for-each-ref", "--contains", &c4, "--format=%(refname)"]);
+        assert_eq!(after, "", "after the fetch no ref holds the old HEAD");
+        let kinds = runner.kinds();
+        let at = |kind: K| kinds.iter().position(|ran| *ran == kind).expect("ran");
+        assert!(
+            at(K::Orphan) < at(K::FetchTip),
+            "C7 ran before C3: {kinds:?}"
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // what C5 does not show: ignored and untracked paths, and a directory git cannot read
+    // -----------------------------------------------------------------------------------------
+
+    /// Two commits: the second tracks `secret.env` and `build/out.o`, which the first ignores.
+    fn source_that_tracks_ignored_paths(name: &str) -> (Sandbox, [String; 2]) {
+        let sb = Sandbox::new(name);
+        let c1 = sb.commit(
+            &[(".gitignore", "secret.env\nbuild/\n"), ("README", "one\n")],
+            "one",
+        );
+        sb.write("secret.env", b"upstream secret\n");
+        sb.write("build/out.o", b"upstream object\n");
+        sb.git(&sb.work, &["add", "-f", "secret.env", "build/out.o"]);
+        sb.git(&sb.work, &["commit", "-q", "-m", "tracks the ignored paths"]);
+        let c2 = sb.git(&sb.work, &["rev-parse", "HEAD"]);
+        sb.publish();
+        sb.use_source(ADDRESS, "");
+        (sb, [c1, c2])
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).expect("read")
+    }
+
+    #[test]
+    fn ignored_files_that_the_target_tracks_are_not_overwritten() {
+        let (sb, [c1, c2]) = source_that_tracks_ignored_paths("ignored");
+        let act = Act::new(sb, ADDRESS, Some(&c1));
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone at the first commit");
+        assert_eq!(act.head(), c1);
+        let secret = act.dir().join("secret.env");
+        let object = act.dir().join("build/out.o");
+        fs::write(&secret, "my secret\n").expect("write");
+        fs::create_dir_all(object.parent().expect("parent")).expect("dir");
+        fs::write(&object, "my object\n").expect("write");
+        let ignored = act.git_in(&["status", "--porcelain", "--ignored"]);
+        assert!(
+            ignored.contains("!! secret.env") && ignored.contains("!! build/"),
+            "{ignored}"
+        );
+        assert_eq!(
+            act.git_in(&["status", "--porcelain", "--untracked-files=no"]),
+            "",
+            "C5 sees nothing, so the check is C4's own"
+        );
+
+        // §7.3a rows 1 and 2: the file and the directory that the target tracks.
+        runner.forget();
+        let before = act.store_files();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c2);
+        assert!(why.starts_with("git said: "), "{why}");
+        eprintln!("update said: {why}");
+        assert_eq!(runner.count(K::Switch), 1, "C4 was tried, and git refused");
+        assert_eq!(act.pin(), Some(c2.clone()), "update wrote the pin");
+        only_item_changed(&act, &before);
+        assert_eq!(act.head(), c1);
+        assert_eq!(read(&secret), "my secret\n");
+        assert_eq!(read(&object), "my object\n");
+
+        runner.forget();
+        let before = act.store_files();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert!(text.starts_with("nothing was moved: git said "), "{text}");
+        eprintln!("clone said: {text}");
+        assert_eq!(runner.count(K::Switch), 1);
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), c1);
+        assert_eq!(read(&secret), "my secret\n");
+        assert_eq!(read(&object), "my object\n");
+
+        // The person moves them away, and the same command moves the clone.
+        fs::remove_file(&secret).expect("remove");
+        fs::remove_dir_all(object.parent().expect("parent")).expect("remove");
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c2.clone() }
+        );
+        assert_eq!(read(&secret), "upstream secret\n");
+    }
+
+    #[test]
+    fn an_untracked_file_in_the_way_is_not_overwritten() {
+        let sb = Sandbox::new("untracked");
+        let c1 = sb.commit(&[("README", "one\n")], "one");
+        let c2 = sb.commit(&[("notes.txt", "upstream notes\n")], "two");
+        sb.publish();
+        sb.use_source(ADDRESS, "");
+        let act = Act::new(sb, ADDRESS, Some(&c1));
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone at the first commit");
+        let notes = act.dir().join("notes.txt");
+        fs::write(&notes, "my notes\n").expect("write");
+
+        runner.forget();
+        let before = act.store_files();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c2);
+        assert!(why.starts_with("git said: "), "{why}");
+        eprintln!("update said: {why}");
+        assert_eq!(act.pin(), Some(c2.clone()));
+        only_item_changed(&act, &before);
+        assert_eq!((act.head(), read(&notes)), (c1.clone(), "my notes\n".into()));
+
+        let before = act.store_files();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        assert!(text.starts_with("nothing was moved: git said "), "{text}");
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!((act.head(), read(&notes)), (c1, "my notes\n".into()));
+
+        fs::remove_file(&notes).expect("remove");
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c2 }
+        );
+        assert_eq!(read(&notes), "upstream notes\n");
+    }
+
+    /// Restores the mode of a directory when it goes out of scope, so that a failed case does
+    /// not leave a directory that nobody can remove.
+    struct Unreadable(PathBuf);
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn a_directory_that_git_cannot_read_stops_the_move() {
+        let sb = Sandbox::new("unreadable");
+        sb.commit(&[("README", "one\n"), ("sub/s.txt", "sub\n")], "one");
+        sb.commit(&[("two.txt", "two\n")], "two");
+        sb.publish();
+        sb.use_source(ADDRESS, "");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone");
+        let head = act.head();
+        let c3 = advance(&act.sb, "three.txt");
+
+        let sub = act.dir().join("sub");
+        let _restore = Unreadable(sub.clone());
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).expect("chmod");
+        assert!(
+            fs::read_dir(&sub).is_err(),
+            "this case needs a user that cannot read a directory of mode 000 (not root)"
+        );
+        let before = act.store_files();
+        runner.forget();
+        let why = not_moved_by_update(act.update(&runner, None).expect("update"), &c3);
+        eprintln!("update said: {why}");
+        assert!(why.starts_with("tracked changes; git said: "), "{why}");
+        assert!(why.contains("Permission denied"), "{why}");
+        assert_eq!(act.pin(), Some(c3.clone()));
+        assert_eq!(act.head(), head);
+        assert!(!runner.ran(K::Switch), "no move was tried");
+        assert_eq!(
+            act.changed_since(&before),
+            BTreeSet::from([act.item_rel()]),
+            "the one write, as for every update that pins"
+        );
+
+        let before = act.store_files();
+        let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
+        eprintln!("clone said: {text}");
+        assert!(text.starts_with(TRACKED), "{text}");
+        assert!(text.contains("Permission denied"), "{text}");
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.head(), head);
+
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c3 }
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // supervision through the actions: the lock, a timeout, a cancel, a kill, the size
+    // -----------------------------------------------------------------------------------------
+
+    /// Runs `action` in this thread and cancels it as soon as the upload side of the source has
+    /// started. Returns the result, how long the action took to return after the cancel, and the
+    /// process group that the hook recorded.
+    fn run_then_cancel<T>(
+        group_file: &Path,
+        action: impl FnOnce(&Cancel) -> T,
+    ) -> (T, Duration, Group) {
+        let cancel = Cancel::new();
+        let cancelled_at = Mutex::new(None);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                let started = wait_for(group_file, START);
+                *cancelled_at.lock().expect("time") = Some(Instant::now());
+                cancel.cancel();
+                assert!(started.is_some(), "the sleeping upload-pack did not start");
+            });
+            action(&cancel)
+        });
+        let after = cancelled_at.lock().expect("time").expect("cancelled").elapsed();
+        let group = Group::from_file(group_file, Duration::from_secs(1)).expect("group file");
+        (result, after, group)
+    }
+
+    /// A clone of `source3` that has a sleeping upload side, and a new commit upstream so that
+    /// an update has something to fetch.
+    fn act_with_a_sleeping_host(name: &str, hook: &str, cloned: bool) -> (Act, PathBuf, String) {
+        let (sb, _) = source3(name);
+        let act = Act::new(sb, ADDRESS, None);
+        let tip = if cloned {
+            act.clone(&Logged::new(&act.sb)).expect("clone");
+            advance(&act.sb, "four.txt")
+        } else {
+            String::new()
+        };
+        let (config, group_file) = act.sb.upload_hook(hook);
+        act.sb.use_source(ADDRESS, &config);
+        (act, group_file, tip)
+    }
+
+    #[test]
+    fn a_second_action_on_a_busy_clone_stops_at_the_lock_after_c0() {
+        let (act, group_file, _tip) = act_with_a_sleeping_host("busy", SLEEPING_HOOK, true);
+        let (first, second) = (Logged::new(&act.sb), Logged::new(&act.sb));
+        let target = act.target();
+        let (head, item) = (act.head(), act.item_bytes());
+        let update = UpdateOptions {
+            to: None,
+            mode: Mode::Batch,
+        };
+
+        // Two actions at once, as two threads of this process: each action opens the lock file
+        // itself, `flock(2)` locks belong to the open file description, so the second conflicts
+        // with the first exactly as a second process would. The re-exec case of the lock is the
+        // test of `actions.rs` that starts the test binary again.
+        let cancel = Cancel::new();
+        let (started, busy, first_result) = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                update_repository(
+                    &first,
+                    &act.store,
+                    &target,
+                    update.clone(),
+                    &cancel,
+                    &mut |_| {},
+                )
+            });
+            let started = Group::from_file(&group_file, START);
+            let busy = started.as_ref().map(|_| {
+                (
+                    clone_repository(
+                        &second,
+                        &act.store,
+                        &target,
+                        batch(),
+                        &Cancel::new(),
+                        &mut |_| {},
+                    ),
+                    update_repository(
+                        &second,
+                        &act.store,
+                        &target,
+                        update.clone(),
+                        &Cancel::new(),
+                        &mut |_| {},
+                    ),
+                )
+            });
+            cancel.cancel();
+            let first_result = worker.join().expect("the first action did not panic");
+            (started, busy, first_result)
+        });
+        let group = started.expect("the sleeping upload-pack did not start");
+        let (busy_clone, busy_update) = busy.expect("the second actions ran");
+        eprintln!("second clone: {busy_clone:?}; second update: {busy_update:?}");
+        for failure in [busy_clone.expect_err("clone"), busy_update.expect_err("update")] {
+            assert!(matches!(failure, GitFailure::Busy), "{failure:?}");
+            assert_eq!(
+                failure.to_string(),
+                "another noted process is working on this clone"
+            );
+        }
+        assert_eq!(
+            second.kinds(),
+            [K::Version, K::Version],
+            "each second action ran C0 and stopped at the lock"
+        );
+        assert!(matches!(first_result, Err(GitFailure::Stopped)), "{first_result:?}");
+        group.assert_gone("busy");
+        assert_eq!((act.head(), act.item_bytes()), (head, item));
+
+        // The lock went with the first action: the next one runs.
+        act.sb.use_source(ADDRESS, "");
+        let out = act.update(&Logged::new(&act.sb), None).expect("update");
+        assert!(matches!(out, UpdateOutcome::Pinned { moved: true, .. }), "{out:?}");
+    }
+
+    #[test]
+    fn a_clone_that_takes_longer_than_its_time_is_stopped_and_leaves_nothing() {
+        let (act, group_file, _) = act_with_a_sleeping_host("timeout-clone", SLEEPING_HOOK, false);
+        let runner = Logged::with_timeout(&act.sb, K::Clone, Duration::from_secs(1));
+        let before = act.store_files();
+        // On a loaded machine the upload side may not be running after 1 s: then nothing of the
+        // behaviour under test was shown, and the case is run again (at most three times).
+        for attempt in 1..=3 {
+            let _ = fs::remove_file(&group_file);
+            let started = Instant::now();
+            let failure = act.clone(&runner).expect_err("the clone takes too long");
+            let elapsed = started.elapsed();
+            eprintln!("timeout (attempt {attempt}): returned after {elapsed:?}");
+            assert!(
+                matches!(failure, GitFailure::TimedOut(limit) if limit == Duration::from_secs(1)),
+                "{failure:?}"
+            );
+            assert_eq!(
+                failure.to_string(),
+                "git took longer than 1 second and was stopped"
+            );
+            assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(8));
+            assert!(!act.new_dir().exists() && !act.dir().exists());
+            assert_eq!(act.changed_since(&before), BTreeSet::new());
+            assert_eq!(act.pin(), None);
+            let Some(group) = Group::from_file(&group_file, Duration::from_millis(300)) else {
+                eprintln!("timeout (attempt {attempt}): the upload side had not started; again");
+                continue;
+            };
+            group.assert_gone("clone timeout");
+            return;
+        }
+        panic!("the sleeping upload-pack did not start within 1 s in three runs");
+    }
+
+    #[test]
+    fn an_update_that_takes_longer_than_its_time_is_stopped_and_pins_nothing() {
+        let (act, group_file, _) = act_with_a_sleeping_host("timeout-update", SLEEPING_HOOK, true);
+        let runner = Logged::with_timeout(&act.sb, K::FetchTip, Duration::from_secs(1));
+        let (head, item) = (act.head(), act.item_bytes());
+        for attempt in 1..=3 {
+            let _ = fs::remove_file(&group_file);
+            let started = Instant::now();
+            let failure = act.update(&runner, None).expect_err("the fetch takes too long");
+            let elapsed = started.elapsed();
+            eprintln!("timeout (attempt {attempt}): returned after {elapsed:?}");
+            assert!(
+                matches!(failure, GitFailure::TimedOut(limit) if limit == Duration::from_secs(1)),
+                "{failure:?}"
+            );
+            assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(8));
+            assert_eq!((act.head(), act.item_bytes()), (head.clone(), item.clone()));
+            assert!(!runner.ran(K::Switch), "no move was tried");
+            let Some(group) = Group::from_file(&group_file, Duration::from_millis(300)) else {
+                eprintln!("timeout (attempt {attempt}): the upload side had not started; again");
+                continue;
+            };
+            group.assert_gone("update timeout");
+            return;
+        }
+        panic!("the sleeping upload-pack did not start within 1 s in three runs");
+    }
+
+    #[test]
+    fn a_cancel_stops_a_clone_and_leaves_no_clone_no_pin_and_no_child() {
+        let (act, group_file, _) = act_with_a_sleeping_host("cancel-clone", SLEEPING_HOOK, false);
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+        let (result, after, group) = run_then_cancel(&group_file, |cancel| {
+            act.clone_with(&runner, batch(), cancel)
+        });
+        eprintln!("cancel: returned {after:?} after the cancel");
+        assert!(matches!(result, Err(GitFailure::Stopped)), "{result:?}");
+        assert!(after < Duration::from_secs(5), "{after:?}");
+        group.assert_gone("cancel of a clone");
+        assert!(!act.new_dir().exists() && !act.dir().exists());
+        assert_eq!(act.repos_names(), Vec::<String>::new());
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.pin(), None);
+    }
+
+    #[test]
+    fn a_cancel_stops_an_update_before_its_pin_and_leaves_the_clone_as_it_was() {
+        let (act, group_file, _) = act_with_a_sleeping_host("cancel-update", SLEEPING_HOOK, true);
+        let runner = Logged::new(&act.sb);
+        let (head, item, pin) = (act.head(), act.item_bytes(), act.pin());
+        let (result, after, group) = run_then_cancel(&group_file, |cancel| {
+            act.update_with(&runner, None, cancel)
+        });
+        eprintln!("cancel: returned {after:?} after the cancel");
+        assert!(matches!(result, Err(GitFailure::Stopped)), "{result:?}");
+        assert!(after < Duration::from_secs(5), "{after:?}");
+        group.assert_gone("cancel of an update");
+        assert_eq!((act.head(), act.item_bytes(), act.pin()), (head, item, pin));
+        assert!(!runner.ran(K::Switch), "no move was tried");
+    }
+
+    #[test]
+    fn a_clone_whose_helper_ignores_term_is_killed_and_its_new_directory_removed() {
+        // `trap '' TERM` is inherited by what the hook starts: only KILL can end them.
+        let hook = "trap '' TERM\nsleep 30\nexec \"$@\"";
+        let (act, group_file, _) = act_with_a_sleeping_host("killed", hook, false);
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+        let (result, after, group) = run_then_cancel(&group_file, |cancel| {
+            act.clone_with(&runner, batch(), cancel)
+        });
+        eprintln!("kill: returned {after:?} after the cancel");
+        assert!(matches!(result, Err(GitFailure::Stopped)), "{result:?}");
+        assert!(
+            after >= limits::GIT_STOP_GRACE - Duration::from_millis(100),
+            "{after:?} is before the grace of TERM ended"
+        );
+        assert!(
+            after < limits::GIT_STOP_GRACE + Duration::from_secs(10),
+            "{after:?}"
+        );
+        group.assert_gone("kill after the grace");
+        assert!(
+            !act.new_dir().exists() && !act.dir().exists(),
+            "git cannot clean up after a KILL: the action removed .new-ITEMID-RID"
+        );
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+    }
+
+    #[test]
+    fn what_a_killed_noted_left_behind_is_removed_by_the_next_clone_and_nothing_else() {
+        let (sb, [.., c3]) = source3("leftover");
+        let act = Act::new(sb, ADDRESS, None);
+        let repos = act.calls().repos_dir().to_path_buf();
+        let new = act.new_dir();
+        fs::create_dir_all(new.join(".git/objects")).expect("dir");
+        fs::write(new.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write");
+        fs::write(new.join("half.txt"), "half\n").expect("write");
+        let sibling = repos.join("not-ours");
+        fs::create_dir_all(&sibling).expect("dir");
+        fs::write(sibling.join("keep.txt"), "keep\n").expect("write");
+
+        let runner = Logged::new(&act.sb);
+        let out = act.clone(&runner).expect("clone");
+        assert_eq!(
+            out,
+            CloneOutcome::Cloned {
+                commit: c3,
+                pinned: true
+            }
+        );
+        assert!(!act.new_dir().exists());
+        assert!(
+            !act.dir().join("half.txt").exists(),
+            "the clone was made again, not finished from what was there"
+        );
+        assert_eq!(read(&sibling.join("keep.txt")), "keep\n");
+        assert_eq!(
+            act.repos_names(),
+            vec![format!("{}-{}", act.item, act.rid), "not-ours".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_clone_past_the_size_limit_is_removed_and_writes_no_pin() {
+        let sb = Sandbox::new("too-big");
+        big_source(&sb);
+        sb.use_source(ADDRESS, "");
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+        let opts = CloneOptions {
+            max_bytes: Some(SMALL_LIMIT),
+            ..batch()
+        };
+        let failure = act
+            .clone_with(&runner, opts, &Cancel::new())
+            .expect_err("too big");
+        assert!(
+            matches!(failure, GitFailure::TooBig(limit) if limit == SMALL_LIMIT),
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.to_string(),
+            "the clone passed 4 KiB and was stopped; use --depth 1, or --max-size 16K"
+        );
+        assert!(!act.new_dir().exists() && !act.dir().exists());
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        assert_eq!(act.pin(), None);
+
+        // Without the limit the same command makes the clone.
+        let out = act.clone(&runner).expect("clone");
+        assert!(matches!(out, CloneOutcome::Cloned { pinned: true, .. }), "{out:?}");
+    }
+
+    #[test]
+    fn a_clone_that_grows_past_the_limit_while_it_runs_is_stopped_and_removed() {
+        let sb = Sandbox::new("growing");
+        big_source(&sb);
+        let (config, group_file) = sb.upload_hook("\"$@\" | { head -c 60000; sleep 30; }");
+        sb.use_source(ADDRESS, &config);
+        let act = Act::new(sb, ADDRESS, None);
+        let runner = Logged::new(&act.sb);
+        let before = act.store_files();
+        let opts = CloneOptions {
+            max_bytes: Some(SMALL_LIMIT),
+            ..batch()
+        };
+        let started = Instant::now();
+        let failure = act
+            .clone_with(&runner, opts, &Cancel::new())
+            .expect_err("too big");
+        eprintln!("size: returned after {:?}", started.elapsed());
+        assert!(
+            matches!(failure, GitFailure::TooBig(limit) if limit == SMALL_LIMIT),
+            "{failure:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let group = Group::from_file(&group_file, Duration::from_secs(1)).expect("group file");
+        group.assert_gone("size limit");
+        assert!(!act.new_dir().exists() && !act.dir().exists());
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+    }
+}
