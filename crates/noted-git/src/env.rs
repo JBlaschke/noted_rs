@@ -382,12 +382,15 @@ impl Calls {
         )
     }
 
-    /// C6: read `remote.origin.url`, the only `config` call and a read.
+    /// C6: read every `remote.origin.url` of the clone, the only `config` call and a read. It is
+    /// `--get-all`, not `--get`: `--get` prints the last value while `fetch origin` uses the
+    /// first, so a clone with more than one value is not the address's, whatever its last value
+    /// says. With `-z` each value ends in a NUL, so one value is the bytes that `--get -z` gave.
     pub fn origin(&self, at: Place) -> Result<GitCall, GitFailure> {
         self.constant(
             at,
             CallKind::Origin,
-            &["config", "--local", "--get", "-z", "remote.origin.url"],
+            &["config", "--local", "--get-all", "-z", "remote.origin.url"],
         )
     }
 
@@ -636,7 +639,7 @@ pub fn audit(call: &GitCall) -> Result<(), String> {
                 "--ignore-submodules=all",
             ],
         ) => true,
-        (CallKind::Origin, ["config", "--local", "--get", "-z", "remote.origin.url"]) => true,
+        (CallKind::Origin, ["config", "--local", "--get-all", "-z", "remote.origin.url"]) => true,
         (
             CallKind::Orphan,
             [
