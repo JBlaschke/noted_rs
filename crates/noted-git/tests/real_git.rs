@@ -25,12 +25,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,8 +45,8 @@ use noted_git::{
 };
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, getpgrp, getpriority_pgrp, kill_process, kill_process_group, test_kill_process,
-    test_kill_process_group,
+    Pid, Signal, getpgrp, getpriority_pgrp, getsid, kill_process, kill_process_group,
+    test_kill_process, test_kill_process_group,
 };
 
 const ADDRESS: &str = "https://example.org/team/repo.git";
@@ -91,9 +93,40 @@ fn quoted(path: &Path) -> String {
     format!("'{text}'")
 }
 
+/// The argument that starts a script only to have it exit (see [`write_script`]).
+const WARM: &str = "--noted-warm";
+
+/// Writes an executable script and starts it once, here, outside any timed call. macOS is slow
+/// to start a newly written executable when many start at once (28 new scripts: the slowest
+/// started after 17 s, the same scripts a second time after 0.3 s), and a script that starts
+/// after the timeout of the call that runs it shows nothing. The first line makes the warm start
+/// do nothing else.
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::write(
+        path,
+        format!("#!/bin/sh\n[ \"$1\" = {WARM} ] && exit 0\n{body}\n"),
+    )
+    .expect("write script");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    for attempt in 0..50 {
+        match Command::new(path)
+            .arg(WARM)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) => {
+                assert!(status.success(), "the warm start of {path:?}: {status}");
+                return;
+            }
+            // Another thread of this process forked while the file was open for writing.
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && attempt < 49 => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("the warm start of {path:?} failed: {error}"),
+        }
+    }
 }
 
 fn wait_for(path: &Path, limit: Duration) -> Option<String> {
@@ -121,15 +154,53 @@ fn is_clean(line: &str) -> bool {
     })
 }
 
+/// Why a group that a script recorded must not be signalled; `None` when it may be. A script
+/// records the group it is in, and that is the group the runner made for it only when the runner
+/// works. When it does not, the recorded group is the one of this test binary, of cargo and of
+/// whatever started cargo, and a signal to it ends all of them. Only a group of the child's own
+/// can be killed here; the file cannot say who made it, so the groups of this process and of its
+/// session, and the ids that are no group, are refused.
+fn forbidden_group(id: i32) -> Option<String> {
+    let own = getpgrp().as_raw_nonzero().get();
+    let session = getsid(None).ok().map(|id| id.as_raw_nonzero().get());
+    let why = if id <= 1 {
+        "is not the id of a group"
+    } else if id == own {
+        "is the process group of this test"
+    } else if Some(id) == session {
+        "is the session of this test"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "the recorded process group {id} {why}: the runner did not give the child a group of its \
+         own, and nothing was signalled"
+    ))
+}
+
+/// Sends `KILL` to a recorded group unless [`forbidden_group`] refuses it; the one place of this
+/// file that signals a group by a number that a script wrote.
+fn kill_recorded_group(id: i32) -> bool {
+    if forbidden_group(id).is_some() {
+        return false;
+    }
+    Pid::from_raw(id).is_some_and(|pid| kill_process_group(pid, Signal::KILL).is_ok())
+}
+
 /// A process group that a script recorded. A test that fails with the group still alive kills it
 /// when the guard is dropped, so that a failure leaves nothing behind.
 struct Group(i32);
 
 impl Group {
+    /// The group in `path`, once the script has written it; fails the test with a sentence when
+    /// it is a group that no test may signal.
     fn from_file(path: &Path, limit: Duration) -> Option<Group> {
         let text = wait_for(path, limit)?;
         let id: i32 = text.trim().parse().ok()?;
-        (id > 1).then_some(Group(id))
+        if let Some(why) = forbidden_group(id) {
+            panic!("{why}");
+        }
+        Some(Group(id))
     }
 
     fn pid(&self) -> Option<Pid> {
@@ -175,10 +246,8 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if thread::panicking()
-            && let Some(pid) = self.pid()
-        {
-            let _ = kill_process_group(pid, Signal::KILL);
+        if thread::panicking() {
+            kill_recorded_group(self.0);
         }
     }
 }
@@ -465,10 +534,9 @@ fn run_watched(real: &dyn GitRunner, call: &GitCall, group_file: &Path, limit: D
         match rx.recv_timeout(limit) {
             Ok(ran) => ran,
             Err(_) => {
-                if let Some(group) = Group::from_file(group_file, Duration::from_millis(10))
-                    && let Some(pid) = group.pid()
-                {
-                    let _ = kill_process_group(pid, Signal::KILL);
+                // `from_file` fails the test with its own sentence for a group that is not ours.
+                if let Some(group) = Group::from_file(group_file, Duration::from_millis(10)) {
+                    kill_recorded_group(group.0);
                 }
                 panic!("the call did not return within {limit:?}");
             }
@@ -976,6 +1044,402 @@ fn a_gitmodules_url_that_is_an_option_is_refused_by_fsck_and_runs_nothing() {
     assert!(!calls.new_dir().join(".git/modules").exists());
 }
 
+/// Runs the arguments of `call` in its directory and with its environment, the way the runner of
+/// tests would, but without the audit: the control of a case that takes an option out by hand,
+/// which the runner would refuse as "not one of the eleven".
+fn run_by_hand(sb: &Sandbox, call: &GitCall) -> Output {
+    let mut command = Command::new("git");
+    command
+        .current_dir(&call.dir)
+        .env_clear()
+        .args(&call.args)
+        .stdin(Stdio::null());
+    for (name, value) in &call.env {
+        if ![
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "GIT_ALLOW_PROTOCOL",
+            "GIT_CONFIG_NOSYSTEM",
+        ]
+        .iter()
+        .any(|replaced| OsStr::new(replaced) == name)
+        {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("HOME", &sb.home)
+        .env("GIT_ALLOW_PROTOCOL", "http:https:ssh:file")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command.output().expect("start git")
+}
+
+/// Takes `-c OPTION` out of the arguments of `call`; the runner would refuse the result.
+fn drop_option(call: &mut GitCall, option: &str) {
+    let at = call
+        .args_lossy()
+        .windows(2)
+        .position(|pair| pair[0] == "-c" && pair[1] == option)
+        .unwrap_or_else(|| panic!("the call carries no -c {option}"));
+    call.args.drain(at..at + 2);
+}
+
+/// Takes the argument `flag` out of `call`; the runner would refuse the result.
+fn drop_flag(call: &mut GitCall, flag: &str) {
+    let at = call
+        .args_lossy()
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("the call carries no {flag}"));
+    call.args.remove(at);
+}
+
+#[test]
+fn a_configured_fetch_fsckobjects_false_does_not_switch_the_check_off() {
+    let sb = Sandbox::new("fetch-fsck");
+    let marker = sb.marker("fsck");
+    gitmodules_source(&sb, &format!("--upload-pack=touch {}", marker.display()));
+    // The user's own configuration turns the check off for fetches and clones.
+    sb.use_source(ADDRESS, "[fetch]\n\tfsckObjects = false\n");
+
+    let calls = sb.calls_on(process_path(), "fsck01", Mode::Batch);
+    let call = sb.clone_call(&calls, ADDRESS, None);
+    let clone = run(&sb.runner(), &call);
+    show("C1 clone (option url, [fetch] fsckObjects = false)", &clone);
+    let output = clone.output();
+    assert_ne!(output.code, Some(0), "the check was switched off");
+    assert!(
+        output
+            .stderr_tail
+            .iter()
+            .any(|line| line.contains("submodule url")),
+        "{:?}",
+        output.stderr_tail
+    );
+    assert!(!marker.exists(), "the url was run as an option");
+
+    // The control: the same call, the same environment, with that one pair taken out by hand,
+    // makes the clone, so that the configuration is what the pair overrides.
+    let calls = sb.calls_on(process_path(), "fsck02", Mode::Batch);
+    let mut call = sb.clone_call(&calls, ADDRESS, None);
+    drop_option(&mut call, "fetch.fsckObjects=true");
+    let plain = run_by_hand(&sb, &call);
+    eprintln!(
+        "control (the pair taken out): {:?} {}",
+        plain.status.code(),
+        String::from_utf8_lossy(&plain.stderr).trim()
+    );
+    assert!(plain.status.success(), "the control did not make the clone");
+    assert!(calls.new_dir().join(".git").exists());
+    assert!(calls.new_dir().join(".gitmodules").exists());
+    assert!(!marker.exists());
+}
+
+/// The head of the submodule `libsub` of the clone that `calls` made.
+fn submodule_head(sb: &Sandbox, calls: &Calls) -> String {
+    sb.git(&calls.new_dir().join("libsub"), &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_configured_submodule_recurse_does_not_move_a_submodule_on_c4() {
+    let sb = Sandbox::new("recurse");
+    // A submodule with two commits, and a superproject that points at the first and then at the
+    // second.
+    let sub = sb.root.join("subrepo");
+    fs::create_dir_all(&sub).expect("subrepo");
+    sb.git(&sub, &["init", "-q", "--initial-branch=main"]);
+    let write_sub = |name: &str| fs::write(sub.join(name), name).expect("write in the submodule");
+    write_sub("one");
+    sb.git(&sub, &["add", "-A"]);
+    sb.git(&sub, &["commit", "-q", "-m", "s1"]);
+    let s1 = sb.git(&sub, &["rev-parse", "HEAD"]);
+    write_sub("two");
+    sb.git(&sub, &["add", "-A"]);
+    sb.git(&sub, &["commit", "-q", "-m", "s2"]);
+    let s2 = sb.git(&sub, &["rev-parse", "HEAD"]);
+    sb.write(
+        ".gitmodules",
+        format!(
+            "[submodule \"libsub\"]\n\tpath = libsub\n\turl = file://{}\n",
+            sub.display()
+        )
+        .as_bytes(),
+    );
+    let mut heads = Vec::new();
+    for s in [&s1, &s2] {
+        sb.git(
+            &sb.work,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{s},libsub"),
+            ],
+        );
+        sb.git(&sb.work, &["add", ".gitmodules"]);
+        sb.git(&sb.work, &["commit", "-q", "-m", "superproject"]);
+        heads.push(sb.git(&sb.work, &["rev-parse", "HEAD"]));
+    }
+    let p1 = &heads[0];
+    sb.publish();
+    // The user's configuration asks for recursion everywhere (and lets git read a local url).
+    sb.use_source(
+        ADDRESS,
+        "[submodule]\n\trecurse = true\n[protocol \"file\"]\n\tallow = always\n",
+    );
+
+    // A clone at p2 whose submodule is populated at s2 (setup: the product never does this).
+    let populated = |rid: &str| {
+        let calls = sb.calls_on(process_path(), rid, Mode::Batch);
+        let clone = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None));
+        clone.success();
+        sb.git(&calls.new_dir(), &["submodule", "update", "--init"]);
+        assert_eq!(submodule_head(&sb, &calls), s2, "the setup is wrong");
+        calls
+    };
+
+    // The product's C4 moves the superproject to p1 and leaves the submodule where it is.
+    let calls = populated("subr01");
+    let c4 = run(&sb.runner(), &calls.switch(Place::New, p1).unwrap());
+    show("C4 switch (submodule.recurse = true in the config)", &c4);
+    c4.success();
+    assert_eq!(sb.git(&calls.new_dir(), &["rev-parse", "HEAD"]), *p1);
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s2,
+        "the product moved a submodule"
+    );
+
+    // The control: without the option and without the flag of the call, plain git moves it.
+    let calls = populated("subr02");
+    let mut call = calls.switch(Place::New, p1).unwrap();
+    drop_option(&mut call, "submodule.recurse=false");
+    drop_flag(&mut call, "--no-recurse-submodules");
+    let plain = run_by_hand(&sb, &call);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s1,
+        "the control did not recurse: the case shows nothing"
+    );
+
+    // The option alone, without the flag of the call, holds the submodule too.
+    let calls = populated("subr03");
+    let mut call = calls.switch(Place::New, p1).unwrap();
+    drop_flag(&mut call, "--no-recurse-submodules");
+    let by_the_option = run_by_hand(&sb, &call);
+    assert!(by_the_option.status.success(), "{by_the_option:?}");
+    assert_eq!(
+        submodule_head(&sb, &calls),
+        s2,
+        "-c submodule.recurse=false"
+    );
+}
+
+/// The number of packs of the clone that `calls` made.
+fn pack_count(calls: &Calls) -> usize {
+    fs::read_dir(calls.new_dir().join(".git/objects/pack"))
+        .expect("pack dir")
+        .map(Result::unwrap)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+        .count()
+}
+
+#[test]
+fn a_fetch_starts_no_gc_and_no_maintenance_whatever_the_configuration_asks() {
+    let sb = Sandbox::new("gc");
+    sb.commit(&[("README", "one\n")], "one");
+    sb.publish();
+    let trace = sb.root.join("trace2.txt");
+    // After a fetch that keeps its pack there are two packs where one is wanted, so that the
+    // `gc` task of the automatic maintenance has work. The strategy is named because newer git
+    // picks a repack by pack sizes otherwise, and that does not read `gc.auto`. `trace2` is
+    // read from the global configuration only, so the calls need no variable to be watched.
+    sb.use_source(
+        ADDRESS,
+        &format!(
+            "[gc]\n\tauto = 1\n\tautoPackLimit = 1\n\tautoDetach = false\n\
+             [maintenance]\n\tstrategy = gc\n[fetch]\n\tunpackLimit = 1\n\
+             [trace2]\n\tnormalTarget = {}\n",
+            trace.display()
+        ),
+    );
+    let mut n = 0;
+    // A fresh clone and a new commit at the source, then C3 with the options taken out of it
+    // (and run by hand then). What it did: the packs it left, and the commands that it started.
+    let mut fetch_after_dropping = |dropped: &[&str]| -> (usize, bool, bool) {
+        n += 1;
+        let calls = sb.calls_on(process_path(), &format!("gc{n:04}"), Mode::Batch);
+        run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None)).success();
+        assert_eq!(pack_count(&calls), 1, "the clone is not one pack");
+        sb.commit(&[(&format!("file{n}"), "x\n")], "next");
+        sb.publish();
+        let mut call = calls.fetch_tip(Place::New, TipSource::Head).unwrap();
+        for option in dropped {
+            drop_option(&mut call, option);
+        }
+        let _ = fs::remove_file(&trace);
+        if dropped.is_empty() {
+            run(&sb.runner(), &call).success();
+        } else {
+            let plain = run_by_hand(&sb, &call);
+            assert!(plain.status.success(), "{plain:?}");
+        }
+        let log = fs::read_to_string(&trace).expect("the trace2 log of the fetch");
+        assert!(log.contains("cmd_name fetch (fetch)"), "{log}");
+        (
+            pack_count(&calls),
+            log.contains("(fetch/maintenance)"),
+            log.contains("(fetch/maintenance/gc)"),
+        )
+    };
+    let product = fetch_after_dropping(&[]);
+    let control = fetch_after_dropping(&["gc.auto=0", "maintenance.auto=false"]);
+    let without_gc_auto = fetch_after_dropping(&["gc.auto=0"]);
+    let without_maintenance_auto = fetch_after_dropping(&["maintenance.auto=false"]);
+    eprintln!(
+        "(packs, maintenance started, gc started): product {product:?}, control {control:?}, \
+         only gc.auto taken out {without_gc_auto:?}, only maintenance.auto taken out \
+         {without_maintenance_auto:?}"
+    );
+    assert_eq!(
+        control,
+        (1, true, true),
+        "the control ran no gc: it shows nothing"
+    );
+    assert_eq!(
+        product,
+        (2, false, false),
+        "the product's fetch ran maintenance"
+    );
+    assert_eq!(
+        without_gc_auto,
+        (2, false, false),
+        "maintenance.auto=false does not hold"
+    );
+    assert_eq!(
+        without_maintenance_auto,
+        (2, true, false),
+        "gc.auto=0 does not hold"
+    );
+}
+
+/// A local server that answers every request with `401` and a `Basic` challenge, the one thing
+/// that makes git ask for a credential; it counts the requests it saw.
+struct Unauthorized {
+    port: u16,
+    seen: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Unauthorized {
+    fn start() -> Unauthorized {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking listener");
+        let port = listener.local_addr().expect("address").port();
+        let seen = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (counter, flag) = (seen.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        Unauthorized {
+            port,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn requests(&self) -> u32 {
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Unauthorized {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn a_configured_core_askpass_is_not_run_when_a_server_asks_for_a_credential() {
+    let sb = Sandbox::new("askpass");
+    let server = Unauthorized::start();
+    let address = format!("http://127.0.0.1:{}/team/repo.git", server.port);
+    let marker = sb.marker("askpass");
+    let askpass = sb.script(
+        "askpass.sh",
+        &format!("echo \"asked: $1\" >> {}\nexit 1", quoted(&marker)),
+    );
+    fs::write(
+        sb.home.join(".gitconfig"),
+        format!("[core]\n\taskPass = {}\n", askpass.display()),
+    )
+    .expect("write .gitconfig");
+
+    // The product: the server answered, and no program was asked for a credential.
+    let calls = sb.calls_on(process_path(), "ask001", Mode::Batch);
+    let clone = run(&sb.runner(), &sb.clone_call(&calls, &address, None));
+    show("C1 clone (a server that wants a credential)", &clone);
+    assert_ne!(clone.output().code, Some(0));
+    assert!(server.requests() > 0, "the server was never asked");
+    assert!(!marker.exists(), "core.askPass ran in the product's call");
+
+    // The control: the same call without the variables that stop a prompt and without the option
+    // runs the program of the configuration, so that the answer above is not the server's.
+    let without_the_variables = |rid: &str| {
+        let calls = sb.calls_on(process_path(), rid, Mode::Batch);
+        let mut call = sb.clone_call(&calls, &address, None);
+        call.env.retain(|(name, _)| {
+            name != OsStr::new("GIT_ASKPASS") && name != OsStr::new("SSH_ASKPASS")
+        });
+        call
+    };
+    let mut call = without_the_variables("ask002");
+    drop_option(&mut call, "core.askPass=");
+    let plain = run_by_hand(&sb, &call);
+    eprintln!(
+        "control (no variables, no option): {:?} {}",
+        plain.status.code(),
+        String::from_utf8_lossy(&plain.stderr).trim()
+    );
+    let asked = fs::read_to_string(&marker).expect("the control did not run core.askPass");
+    assert!(asked.contains("Username for"), "{asked:?}");
+    fs::remove_file(&marker).expect("remove the marker");
+
+    // The option alone, without the variables, holds it too.
+    let call = without_the_variables("ask003");
+    let by_the_option = run_by_hand(&sb, &call);
+    assert_ne!(by_the_option.status.code(), Some(0));
+    assert!(!marker.exists(), "-c core.askPass= does not hold");
+}
+
 #[test]
 fn control_characters_in_remote_lines_do_not_come_back() {
     let sb = Sandbox::new("remote");
@@ -1212,6 +1676,68 @@ fn a_clone_that_ends_past_the_limit_is_too_big() {
     ok.success();
 }
 
+/// The sum of the lengths of the files under `root`, and the sum of the bytes that the volume
+/// gave them (blocks of 512 bytes); links are not followed.
+fn tree_bytes(root: &Path) -> (u64, u64) {
+    let (mut apparent, mut allocated) = (0, 0);
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir").map(Result::unwrap) {
+            let meta = entry.metadata().expect("metadata");
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                apparent += meta.len();
+                allocated += meta.blocks() * 512;
+            }
+        }
+    }
+    (apparent, allocated)
+}
+
+#[test]
+fn a_clone_of_many_small_files_is_judged_by_the_space_it_takes_not_by_their_lengths() {
+    let sb = Sandbox::new("small-files");
+    let files: Vec<(String, String)> = (0..2000)
+        .map(|n| (format!("d{}/f{n}.txt", n % 20), format!("file {n}\n")))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    sb.commit(&files, "many small files");
+    // One pack: the local `clone --bare` of thousands of loose objects failed on macOS ("failed to copy file").
+    sb.git(&sb.work, &["repack", "-q", "-a", "-d"]);
+    sb.publish();
+    sb.use_source(ADDRESS, "");
+    let limit = 1024 * 1024;
+
+    // The control: the same clone without a limit works, and its lengths are far below the limit
+    // while the space it takes is far above it, so that only the blocks can stop it.
+    let calls = sb.calls_on(process_path(), "ssss01", Mode::Batch);
+    let whole = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, None));
+    whole.success();
+    let (apparent, allocated) = tree_bytes(&calls.new_dir());
+    eprintln!("small files: lengths {apparent} bytes, allocated {allocated} bytes, limit {limit}");
+    assert!(
+        apparent < limit / 2,
+        "the lengths alone are near the limit: {apparent}"
+    );
+    assert!(
+        allocated > 4 * limit,
+        "this volume gives a small file no block of its own: the case shows nothing ({allocated})"
+    );
+
+    let calls = sb.calls_on(process_path(), "ssss02", Mode::Batch);
+    let ran = run(&sb.runner(), &sb.clone_call(&calls, ADDRESS, Some(limit)));
+    show("C1 clone (2000 small files, limit of 1 MiB)", &ran);
+    assert!(
+        matches!(ran.error(), GitError::TooBig(max) if *max == limit),
+        "{:?}",
+        ran.error()
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // The caller's environment
 // ---------------------------------------------------------------------------------------------
@@ -1412,11 +1938,36 @@ fn leader_group(file: &Path) -> Group {
     Group::from_file(file, Duration::from_secs(1)).expect("the script wrote its group")
 }
 
+/// Prints the device and inode of the standard input of the script and of `/dev/null` (`stat`
+/// of GNU first, then the one of BSD and macOS), and what `cat` reads from the standard input.
+const STDIN_PROBE: &str = "id() { stat -L -c %d:%i \"$1\" 2>/dev/null || stat -L -f %d:%i \"$1\"; }
+echo \"stdin-id $(id /dev/stdin)\"
+echo \"null-id $(id /dev/null)\"
+echo \"stdin-bytes $(cat | wc -c | tr -d ' ')\"";
+
+/// Asserts that the probe saw `/dev/null` as standard input and read nothing from it.
+fn assert_stdin_is_dev_null(printed: &str) {
+    let find = |key: &str| {
+        printed
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no {key} line in {printed:?}"))
+    };
+    let (stdin_id, null_id) = (find("stdin-id "), find("null-id "));
+    assert!(
+        stdin_id.contains(':') && null_id.contains(':'),
+        "stat gave no ids: {printed:?}"
+    );
+    assert_eq!(stdin_id, null_id, "the child's stdin is not /dev/null");
+    assert_eq!(find("stdin-bytes "), "0", "the child read from stdin");
+}
+
 #[test]
 fn the_child_leads_a_group_of_its_own_in_batch_mode_and_reads_nothing_from_stdin() {
     let sb = Sandbox::new("group");
     let call = sb.fake_call(
-        "echo \"pid $$\"\necho \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"\necho \"stdin $(cat | wc -c | tr -d ' ')\"",
+        &format!("echo \"pid $$\"\necho \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"\n{STDIN_PROBE}"),
         Mode::Batch,
     );
     let ran = run(&RealGit::new(), &call);
@@ -1431,7 +1982,48 @@ fn the_child_leads_a_group_of_its_own_in_batch_mode_and_reads_nothing_from_stdin
         .expect("pgid");
     assert_eq!(pid, pgid, "{printed}");
     assert_ne!(pgid, getpgrp().as_raw_nonzero().get().to_string());
-    assert!(printed.contains("stdin 0\n"), "{printed}");
+    assert_stdin_is_dev_null(&printed);
+}
+
+const STDIN_TEST: &str = "the_child_gets_dev_null_as_stdin_whatever_the_test_process_has";
+
+fn role_stdin() {
+    let sb = Sandbox::make("stdin-role", false);
+    let ran = run(&RealGit::new(), &sb.fake_call(STDIN_PROBE, Mode::Batch));
+    assert_stdin_is_dev_null(&ran.stdout());
+    println!("ROLE-OK stdin");
+}
+
+/// The test harness may give this process `/dev/null` as stdin, and then a child that inherited
+/// it would look right. So the case starts the test binary again with a pipe that holds bytes as
+/// its stdin: a runner that let the child inherit would show that pipe to the probe.
+#[test]
+fn the_child_gets_dev_null_as_stdin_whatever_the_test_process_has() {
+    if std::env::var(ROLE).as_deref() == Ok("stdin") {
+        return role_stdin();
+    }
+    let exe = std::env::current_exe().expect("test binary");
+    let mut child = Command::new(&exe)
+        .args(["--exact", STDIN_TEST, "--nocapture", "--test-threads=1"])
+        .env(ROLE, "stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the test binary");
+    let mut pipe = child.stdin.take().expect("stdin pipe");
+    pipe.write_all(b"bytes that the git child must never read\n")
+        .expect("write to the pipe");
+    drop(pipe);
+    let out = child.wait_with_output().expect("wait for the test binary");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("ROLE-OK stdin"),
+        "the role failed:\n{stdout}\n{stderr}"
+    );
 }
 
 #[test]
@@ -1493,22 +2085,111 @@ fn a_missing_git_and_a_missing_directory_are_spawn_errors() {
 }
 
 #[test]
-fn the_two_streams_are_read_together_and_the_output_is_kept_within_its_bound() {
+fn an_escape_sequence_in_the_name_of_the_missing_directory_is_cleaned_out_of_the_spawn_error() {
+    let sb = Sandbox::new("spawn-clean");
+    // A store whose name holds a terminal title sequence and a bell; it is never created, so the
+    // start fails and the sentence names the directory.
+    let store = sb
+        .root
+        .join("store-\u{1b}]0;title\u{7}-end\u{1b}[31m!\u{1b}[0m");
+    let calls = Calls::with_lookup(
+        &store,
+        &item(),
+        RID,
+        Mode::Batch,
+        &sb.lookup(process_path()),
+    )
+    .expect("calls");
+    let call = calls.version();
+    assert!(
+        call.dir.as_os_str().as_encoded_bytes().contains(&0x1b),
+        "the case has no escape in the directory"
+    );
+    assert!(call.dir.ends_with(".noted/repos"));
+    let ran = run(&RealGit::new(), &call);
+    let GitError::Spawn(text) = ran.error() else {
+        panic!("not a Spawn error: {:?}", ran.error());
+    };
+    eprintln!("Spawn text: {text}");
+    assert!(
+        text.ends_with("store--end!/.noted/repos does not exist"),
+        "{text:?}"
+    );
+    assert!(
+        !text.chars().any(char::is_control),
+        "a control character is left: {text:?}"
+    );
+}
+
+#[test]
+fn the_two_streams_are_read_together_and_the_tail_of_stderr_is_kept_within_its_bound() {
     let sb = Sandbox::new("output");
     // 1 MB on standard error first: a reader that waited for standard output would wait for ever.
+    // Standard output is within its bound (what passes it is the next case).
     let call = sb.fake_call(
-        "yes err | head -c 1000000 >&2\nyes out | head -c 1000000",
+        "yes err | head -c 1000000 >&2\nyes out | head -c 100000",
         Mode::Batch,
     );
     let ran = run(&RealGit::new(), &call);
     let output = ran.success();
-    assert_eq!(output.stdout.len(), limits::GIT_MAX_OUTPUT_BYTES);
+    assert_eq!(output.stdout.len(), 100_000);
     assert!(output.stdout.starts_with(b"out\nout\n"));
     let tail_bytes: usize = output.stderr_tail.iter().map(String::len).sum();
     assert!(tail_bytes <= limits::GIT_MAX_OUTPUT_BYTES && tail_bytes > 200_000);
     assert!(output.stderr_tail.iter().all(|line| line == "err"));
     assert!(!ran.lines.is_empty() && ran.lines.iter().all(|line| line == "err"));
     assert!(ran.elapsed < Duration::from_secs(20), "{:?}", ran.elapsed);
+}
+
+#[test]
+fn an_answer_on_stdout_of_exactly_the_limit_is_kept_whole_and_one_byte_more_is_an_error() {
+    let sb = Sandbox::new("answer-limit");
+    let limit = limits::GIT_MAX_OUTPUT_BYTES;
+    let at_the_limit = run(
+        &RealGit::new(),
+        &sb.fake_call(&format!("yes out | head -c {limit}"), Mode::Batch),
+    );
+    let output = at_the_limit.success();
+    assert_eq!(output.stdout.len(), limit);
+    assert_eq!(output.stdout, "out\n".repeat(limit / 4).into_bytes());
+
+    let past = run(
+        &RealGit::new(),
+        &sb.fake_call(&format!("yes out | head -c {}", limit + 1), Mode::Batch),
+    );
+    show("one byte past the limit", &past);
+    assert!(
+        matches!(past.error(), GitError::Io(_)),
+        "{:?}",
+        past.error()
+    );
+}
+
+#[test]
+fn an_answer_on_stdout_past_the_limit_is_an_error_and_nothing_of_it_comes_back() {
+    let sb = Sandbox::new("answer-past");
+    // 300 KiB, then a marker that a silent cut would have lost and a returned answer would show.
+    let call = sb.fake_call(
+        "yes out | head -c 307200\necho marker-after-the-cut\necho 'a line of stderr' >&2",
+        Mode::Batch,
+    );
+    let ran = run(&RealGit::new(), &call);
+    show("300 KiB on stdout", &ran);
+    let GitError::Io(text) = ran.error() else {
+        panic!("not an Io error: {:?}", ran.error());
+    };
+    assert_eq!(
+        text,
+        "the answer on standard output was longer than 256 KiB and was not used"
+    );
+    assert_eq!(
+        ran.error().to_string(),
+        "git could not be run: the answer on standard output was longer than 256 KiB and was not used"
+    );
+    assert!(!format!("{:?}", ran.error()).contains("marker"));
+    // git was not stopped for it: the child ended by itself and its stderr was read to the end.
+    assert_eq!(ran.lines, ["a line of stderr"]);
+    assert!(ran.elapsed < Duration::from_secs(8), "{:?}", ran.elapsed);
 }
 
 #[test]
@@ -1588,7 +2269,10 @@ fn a_member_that_holds_the_pipe_and_ignores_term_is_killed_after_the_grace() {
 #[test]
 fn a_stopped_child_is_continued_so_that_term_ends_it_before_the_grace() {
     let sb = Sandbox::new("stopped");
-    let (script, group_file) = group_script(&sb, "kill -STOP $$\nsleep 30");
+    // The child handles `TERM`, so a `TERM` that reaches a stopped child stays pending (it
+    // runs the handler only when it runs again) and only `CONT` lets it end; a child with the
+    // default action is ended by `TERM` alone on some systems, which would show nothing.
+    let (script, group_file) = group_script(&sb, "trap 'exit 0' TERM\nkill -STOP $$\nsleep 30");
     let mut call = sb.fake_call(&script, Mode::Batch);
     call.timeout = SCRIPT_TIMEOUT;
     // A runner that took a stopped child for an exited one would wait for ever in `wait`.
@@ -1598,8 +2282,8 @@ fn a_stopped_child_is_continued_so_that_term_ends_it_before_the_grace() {
     assert!(matches!(ran.error(), GitError::TimedOut(_)));
     assert!(ran.elapsed >= SCRIPT_TIMEOUT, "{:?}", ran.elapsed);
     assert!(
-        ran.elapsed < SCRIPT_TIMEOUT + limits::GIT_STOP_GRACE,
-        "KILL was needed: {:?}",
+        ran.elapsed < SCRIPT_TIMEOUT + limits::GIT_STOP_GRACE / 2,
+        "the child was not continued, and ended only by KILL after the grace: {:?}",
         ran.elapsed
     );
     group.assert_gone("stopped child");

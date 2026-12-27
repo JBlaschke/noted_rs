@@ -4857,9 +4857,10 @@ forbids; a test passes a table and reads the result.
    is that every call but C0 and C1 names its repository with `--git-dir`, and that `clone` and `--version` discover none.
 3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
    `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
-   -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
-   -c color.ui=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`. No `filter.*` key is
-   among them on purpose: the user's own filters run (Q49; `repositories.md` §6.5).
+   -c transfer.fsckObjects=true -c fetch.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false
+   -c advice.detachedHead=false -c color.ui=never -c http.lowSpeedLimit=1000
+   -c http.lowSpeedTime=60`. No `filter.*` key is among them on purpose: the user's own filters
+   run (Q49; `repositories.md` §6.5).
 4. **The calls** (and no other; `D` is `STORE/.noted/repos/ITEMID-RID`, `N` its `.new-` twin, `G(X)`
    is `--git-dir=X/.git --work-tree=X`; the working directory is `STORE/.noted/repos`):
 
@@ -4907,22 +4908,32 @@ forbids; a test passes a table and reads the result.
    thread, in `catch_unwind`, behind a queue of 64 lines, so a slow callback delays neither the
    timeout nor the stop (progress lines beyond the queue are dropped; `stdout` and `stderr_tail`
    are not); a panic of the callback stops the child the same way and is resumed once the child is
-   gone. A line is cut at 4096 bytes; `stdout` keeps the first `GIT_MAX_OUTPUT_BYTES` and
-   `stderr_tail` the last lines that fit in as many (the oldest go), and the rest is read and
-   dropped: the child is not stopped for its output. `SizeWatch` is summed (lengths of the
-   entries, links not followed) every 2 s within 250 ms, and once more after a clone exits; more
+   gone. A line is cut at 4096 bytes; `stderr_tail` keeps the last lines that fit in
+   `GIT_MAX_OUTPUT_BYTES` (the oldest go). `stdout` is kept up to `GIT_MAX_OUTPUT_BYTES`; a child
+   that prints more is not stopped for it (it ends by itself and leaves no lock behind), the rest
+   is read and dropped, and the call ends in `GitError::Io("the answer on standard output was
+   longer than 256 KiB and was not used")`: no part of such an answer is returned, and an answer
+   of exactly the limit is. `SizeWatch` is summed (for every entry the larger of its length and
+   the blocks the volume gave it, so that a tree of many small files counts as the space it
+   takes; links not followed) every 2 s within 250 ms, and once more after a clone exits; more
    than `max_bytes` stops the child (`TooBig`). **Stop:** `TERM` to the group, `CONT`, both
    pipes are read every 5 ms while it waits, after `GIT_STOP_GRACE` `KILL` to the group, then
    until the child is reaped and the group is empty (at most 5 s more, else `GitError::Io`). A
    stopped child is not an exited one. Stopped by `Cancel`, the clock or the size, a call returns
    `Stopped`, `TimedOut(timeout)` or `TooBig(max_bytes)`; a child that ends by itself returns its
-   `GitOutput`, and the supervisor keeps reading for at most 1 s after that, so that a process
-   outside the group that holds a pipe does not hold the call. A zero `timeout` means none.
-   **Interactive:** no group, no pipes, the terminal is inherited, no timeout; only `Cancel` stops
-   it (`TERM` and `CONT` to the child, the same grace, `KILL`). **Not reached:** a process that
-   leaves the group with `setsid` gets no group signal; what bounds it is that the leader is
-   `KILL`ed at the end of the call, that `HARDEN` switches `gc.auto` and `maintenance.auto` off,
-   and that every call has a timeout; `tests/real_git.rs` shows the case.
+   `GitOutput`. When it left a process in its group, that process gets the same stop (`TERM`,
+   `CONT`, `GIT_STOP_GRACE`, `KILL`, then at most 5 s for the group to empty), so a successful
+   call can return that much later than the child's exit (measured 3.3 s to 3.7 s for a member
+   that ignores `TERM`); only after that does the supervisor keep reading for at most 1 s, so that a
+   process outside the group that holds a pipe does not hold the call. A zero `timeout` means
+   none. **Interactive:** no group, no pipes, the terminal is inherited, no timeout; only
+   `Cancel` stops it (`TERM` and `CONT` to the child, the same grace, `KILL`). **Not reached:** a
+   process that leaves the group (`setsid`, or `set -m` in a script) gets no group signal, and
+   nothing bounds it: it runs on after the call until it ends by itself, because a timeout
+   bounds the call and not that process, and interactive mode has none. The leader is `KILL`ed
+   only when the call is stopped. `HARDEN` switches `gc.auto` and `maintenance.auto` off only so
+   that git itself does not start such a process (an automatic `gc` or `maintenance` detaches
+   itself); `tests/real_git.rs` shows the case of a member in a group of its own.
 6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
    prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
 7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
