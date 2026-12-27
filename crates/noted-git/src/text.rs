@@ -17,7 +17,7 @@ const MAX_LINE_CHARS: usize = 300;
 /// paragraph separators (`U+2028`, `U+2029`) and every format character (general category Cf:
 /// the bidirectional controls, zero-width space, joiner and non-joiner, word joiner, soft
 /// hyphen, byte order mark, tag characters), trims, and cuts at 300 characters with `…`. A
-/// joiner holds an emoji sequence together, so such a sequence comes out as its single emoji.
+/// joiner holds an emoji sequence together, so such a sequence comes out as its separate emoji.
 pub fn clean_line(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
     let mut out = String::with_capacity(raw.len().min(2 * MAX_LINE_CHARS));
