@@ -111,6 +111,10 @@ pub(crate) fn lock(calls: &Calls) -> Result<CloneLock, GitFailure> {
 /// clone of the same resource, which removes it first.
 pub(crate) fn remove_new(calls: &Calls) {
     let new = calls.new_dir();
+    // A second guard that no caller can reach: `Calls` builds `new_dir` from `repos_dir` and a
+    // resource id that passed `is_short_id`, so the parent is always `repos_dir`. The first guard
+    // is held by `calls.rs` `a_resource_id_that_is_not_a_short_id_builds_no_calls` and by
+    // `noted-core` `tests/repository.rs` `the_directory_of_a_clone_is_the_item_and_the_resource`.
     if new.parent() != Some(calls.repos_dir()) {
         return;
     }
