@@ -104,7 +104,7 @@ pub enum SyncError {
     /// A document needs a newer schema than its store declares.
     #[error("{}", {
         let side = if *.server { "server" } else { "local" };
-        if *.needs > 2 {
+        if *.needs > 2 && *.server {
             format!("{path} needs schema {needs}; the {side} store needs a version of noted that has repositories before `noted doctor --fix` can raise it")
         } else {
             format!("{path} needs schema {needs}; run `noted doctor --fix` on the {side} store")

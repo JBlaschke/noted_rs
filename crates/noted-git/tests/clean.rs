@@ -14,7 +14,19 @@ fn has_no_control(text: &str) -> bool {
         !c.is_control()
             && !matches!(
                 c,
-                '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{061c}'
+                '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{061c}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{200b}'..='\u{200d}'
+                    | '\u{2060}'
+                    | '\u{00ad}'
+                    | '\u{feff}'
+                    | '\u{e0001}'
+                    | '\u{e0020}'..='\u{e007f}'
             )
     })
 }
@@ -91,6 +103,85 @@ fn bidirectional_controls_are_removed() {
     );
 }
 
+/// R174a-G4: the line and paragraph separators and every format character (Cf) draw nothing or
+/// move the text around them; a line that holds one can hide or split what the person reads.
+#[test]
+fn line_separators_and_format_characters_are_removed() {
+    for (name, c) in [
+        ("line separator", '\u{2028}'),
+        ("paragraph separator", '\u{2029}'),
+        ("zero-width space", '\u{200b}'),
+        ("byte order mark", '\u{feff}'),
+        ("soft hyphen", '\u{00ad}'),
+        ("word joiner", '\u{2060}'),
+        ("tag character A", '\u{e0041}'),
+        ("zero-width non-joiner", '\u{200c}'),
+        ("zero-width joiner", '\u{200d}'),
+        ("invisible times", '\u{2062}'),
+        ("deprecated format character", '\u{206f}'),
+        ("Arabic number sign", '\u{0600}'),
+        ("Arabic end of ayah", '\u{06dd}'),
+        ("Syriac abbreviation mark", '\u{070f}'),
+        ("Mongolian vowel separator", '\u{180e}'),
+        ("interlinear annotation anchor", '\u{fff9}'),
+        ("Kaithi number sign", '\u{110bd}'),
+        ("hieroglyph format control", '\u{13430}'),
+        ("shorthand format control", '\u{1bca0}'),
+        ("musical begin beam", '\u{1d173}'),
+        ("language tag", '\u{e0001}'),
+        ("cancel tag", '\u{e007f}'),
+    ] {
+        let cleaned = clean_line(&format!("a{c}b"));
+        assert_eq!(cleaned, "ab", "{name}: U+{:04X}", c as u32);
+    }
+    assert_eq!(clean_line("\u{2028}\u{feff}\u{200b}  ok\u{2029}"), "ok");
+    assert_eq!(
+        clean_line("lo\u{200b}ok\u{2028}here: \u{202e}evil"),
+        "lookhere: evil"
+    );
+}
+
+#[test]
+fn letters_marks_spaces_and_emoji_stay() {
+    assert_eq!(clean_line("é"), "é");
+    assert_eq!(clean_line("日本"), "日本");
+    assert_eq!(clean_line("😀"), "😀");
+    assert_eq!(clean_line("e\u{301}"), "e\u{301}");
+    // Next to the removed ranges, and not format characters.
+    for c in [
+        '\u{00ac}',
+        '\u{00ae}',
+        '\u{0606}',
+        '\u{061b}',
+        '\u{06de}',
+        '\u{0710}',
+        '\u{180d}',
+        '\u{200a}',
+        '\u{2010}',
+        '\u{2027}',
+        '\u{202f}',
+        '\u{205f}',
+        '\u{2070}',
+        '\u{fe0f}',
+        '\u{fefc}',
+        '\u{fffc}',
+        '\u{e0100}',
+    ] {
+        let text = format!("a{c}b");
+        assert_eq!(clean_line(&text), text, "U+{:04X}", c as u32);
+    }
+    // The joiner of an emoji sequence is a format character: the sequence falls apart into its
+    // emoji, which stay.
+    assert_eq!(
+        clean_line("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"),
+        "\u{1f468}\u{1f469}\u{1f467}"
+    );
+    assert_eq!(
+        clean_line("\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}"),
+        "\u{1f3f4}"
+    );
+}
+
 #[test]
 fn a_carriage_return_never_survives_and_a_progress_stream_splits_into_clean_lines() {
     assert_eq!(clean_line("a\rb"), "ab");
@@ -139,12 +230,43 @@ fn the_length_is_counted_after_the_controls_are_removed() {
 }
 
 /// A deterministic walk over strings of the characters that matter: never a panic, never a
-/// control or bidi character left, never longer than 300, and cleaning twice changes nothing.
+/// control, bidi, separator or format character left, never longer than 300, and cleaning twice
+/// changes nothing.
 #[test]
 fn any_text_comes_out_clean_short_trimmed_and_stable() {
     let alphabet: Vec<char> = vec![
-        '\u{1b}', '[', ']', '\\', '\u{7}', '\r', '\n', '\u{9b}', '\u{9d}', '\u{9c}', '\u{202e}',
-        '\u{2066}', '\u{061c}', 'a', '1', ';', 'm', ' ', '…', '\0', '\u{7f}', '?', '0', 'K', '😀',
+        '\u{1b}',
+        '[',
+        ']',
+        '\\',
+        '\u{7}',
+        '\r',
+        '\n',
+        '\u{9b}',
+        '\u{9d}',
+        '\u{9c}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{061c}',
+        'a',
+        '1',
+        ';',
+        'm',
+        ' ',
+        '…',
+        '\0',
+        '\u{7f}',
+        '?',
+        '0',
+        'K',
+        '😀',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{feff}',
+        '\u{00ad}',
+        '\u{e0041}',
     ];
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = move || {

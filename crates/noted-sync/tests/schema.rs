@@ -876,9 +876,8 @@ fn a_level_three_doc_under_a_local_store_at_schema_two_is_inconsistent_here() {
     fs::write(client.dir().join(level_three().as_str()), LEVEL_THREE).unwrap();
     client.reconcile().unwrap();
     let before = docs(&site.store);
-    let message = format!(
-        "{LEVEL_3_PATH} needs schema 3; the local store needs a version of noted that has repositories before `noted doctor --fix` can raise it"
-    );
+    let message =
+        format!("{LEVEL_3_PATH} needs schema 3; run `noted doctor --fix` on the local store");
 
     let error = sync(&client, &site.remote, &opts()).unwrap_err();
     assert!(

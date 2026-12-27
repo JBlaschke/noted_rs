@@ -427,7 +427,7 @@ to D53 and the parts of §4, §5, §6, §9, §10, §11 and §12 marked "M12" or 
 dependency line each in `crates/noted/Cargo.toml` and `crates/noted-tui/Cargo.toml` and its
 package line in `Cargo.lock`; **no external crate is added** (`rustix` and `thiserror` are in
 `[workspace.dependencies]`); (2) `noted-core/src/repository.rs` with its `pub mod` line, and
-the eleven constants of `limits` of §5.1; (3) the public items of §5.2 and §5.4 "Repositories (M12)":
+the twelve constants of `limits` of §5.1 (the twelfth, `CLONE_MAX_SIZE_CEILING`, was lifted for the second fix of WP-174a); (3) the public items of §5.2 and §5.4 "Repositories (M12)":
 `Resource::{git, git_ref, git_pin, kind, repository}`, `ResourceKind`, `Item::needs_schema_3`, the
 three ops with `NewRepository`, `RepositoryPatch` and `PinChange`, and `config::SCHEMA = 3` with
 the schema levels of `store::required_schema` and `Store::inconsistent_levels` (`inconsistent_docs`
@@ -1788,7 +1788,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   GIT_STOP_GRACE (3 s) and GIT_POLL (100 ms), all `Duration`: the limits of a `git` child
 //   (§5.8); GIT_MAX_OUTPUT_BYTES (256 KiB; usize) kept of one call's output; GIT_MESSAGE_LINES
 //   (12; usize) lines of git's text in an error; CLONE_MAX_BYTES (2 GiB; u64) at which a
-//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one
+//   running clone is stopped and CLONE_MIN_FREE_BYTES (512 MiB; u64) needed to start one;
+//   CLONE_MAX_SIZE_CEILING (64 GiB; u64) that `--max-size` may raise that size to
 ```
 
 ### 5.2 `noted-core`: model
@@ -3406,9 +3407,10 @@ Rules:
   `NeedsSchema` (§7.2 "Retry"). The message of `Inconsistent` for a doc of level 2 is "PATH needs
   schema 2; run `noted doctor --fix` on the server store" (the local store on the local side); for a doc that
   needs schema 3 or more it is "PATH needs schema 3; the server store needs a version of noted
-  that has repositories before `noted doctor --fix` can raise it" (the local store on the local
-  side), because the build that runs that store is not known and may not know level 3 (M12,
-  WP-171). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
+  that has repositories before `noted doctor --fix` can raise it", because the build that runs
+  the server's store is not known and may not know level 3 (M12, WP-171); on the local side it is
+  "PATH needs schema 3; run `noted doctor --fix` on the local store", because the build that says
+  so has repositories (R172b-4). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
   and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
   `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays; it
   checks the install rules on the parked bytes before it writes `restore.before` or
@@ -4814,7 +4816,7 @@ impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other c
              pub fn with_lookup(store_dir: &Path, item: &ItemId, rid: &str, mode: Mode,
                                 lookup: &dyn Fn(&str) -> Option<OsString>) -> Result<Calls, GitFailure>;   // tests
              pub fn version(&self) -> GitCall;                                                              // C0
-             pub fn clone_new(&self, repo: &Repository<'_>, depth: Option<u32>, max_bytes: Option<u64>) -> Result<GitCall, GitFailure>;  // C1
+             pub fn clone_new(&self, repo: &Repository<'_>, depth: Option<u32>, max_bytes: Option<u64>) -> Result<GitCall, GitFailure>;  // C1; a max_bytes of 0 or above CLONE_MAX_SIZE_CEILING is BadValue
              pub fn has_commit(&self, at: Place, commit: &str) -> Result<GitCall, GitFailure>;              // C2
              pub fn fetch_tip(&self, at: Place, source: TipSource<'_>) -> Result<GitCall, GitFailure>;      // C3
              pub fn fetch_commit(&self, at: Place, pin: &str) -> Result<GitCall, GitFailure>;               // C3b
@@ -4829,7 +4831,7 @@ impl Calls { // `mode` is that of the network calls (C1, C3, C3b); every other c
 pub enum Place { Clone, New }   pub enum TipSource<'a> { Branch(&'a str), Tag(&'a str), Head }
 pub fn command_env(mode: Mode, state_dir: &Path, lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)>;
 pub fn process_env(mode: Mode, state_dir: &Path) -> Vec<(OsString, OsString)>;   // command_env fed from std::env::var_os
-pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that is exactly one of C0 to C10; FakeGit runs it
+pub fn audit(call: &GitCall) -> Result<(), String>;   // Ok only for a call that Calls could have built (C0 to C10) or a stricter one: its place, environment values, mode, time limit, size watch and arguments; RealGit and FakeGit run it first
 ```
 
 Two choices of WP-174a that the list above shows. The flags of a clone (`CloneFlags`, one value
@@ -4849,12 +4851,16 @@ forbids; a test passes a table and reads the result.
    never reach git. It sets `GIT_ALLOW_PROTOCOL=http:https:ssh`, `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`,
    `GIT_LFS_SKIP_SMUDGE=1`, `GIT_CEILING_DIRECTORIES`, and, in batch mode, `GIT_TERMINAL_PROMPT=0`,
    empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never` and a `GIT_SSH_COMMAND` with
-   `BatchMode=yes` (interactive: the same without the three that stop a prompt).
+   `BatchMode=yes` (interactive: the same without the three that stop a prompt). The ceiling is
+   `STORE/.noted`, the parent of the working directory, and git reads the value as a list split at `:`, so
+   with a `:` in the store's path it holds two entries and the ceiling does not hold; what holds instead
+   is that every call but C0 and C1 names its repository with `--git-dir`, and that `clone` and `--version` discover none.
 3. **Options of every call** (`HARDEN`, after the global `--git-dir` and `--work-tree`):
    `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= -c submodule.recurse=false
-   -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false
-   -c color.ui=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`. No `filter.*` key is
-   among them on purpose: the user's own filters run (Q49; `repositories.md` §6.5).
+   -c transfer.fsckObjects=true -c fetch.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false
+   -c advice.detachedHead=false -c color.ui=never -c http.lowSpeedLimit=1000
+   -c http.lowSpeedTime=60`. No `filter.*` key is among them on purpose: the user's own filters
+   run (Q49; `repositories.md` §6.5).
 4. **The calls** (and no other; `D` is `STORE/.noted/repos/ITEMID-RID`, `N` its `.new-` twin, `G(X)`
    is `--git-dir=X/.git --work-tree=X`; the working directory is `STORE/.noted/repos`):
 
@@ -4879,7 +4885,9 @@ forbids; a test passes a table and reads the result.
    and never deletes anything in it. It removes only the `N` it made (R4).
 5. **Time.** C1 has `GIT_CLONE_TIMEOUT`, C3 and C3b `GIT_FETCH_TIMEOUT`, every other call
    `GIT_LOCAL_TIMEOUT` (batch mode only; interactive has none). `Cancel` is polled every
-   `GIT_POLL`. A cancel, a timeout or a clone that grows past `CLONE_MAX_BYTES` sends `TERM` to
+   `GIT_POLL`. A cancel, a timeout or a clone that grows past its size limit (`CLONE_MAX_BYTES`, or
+   the `--max-size` of the command, from 1 byte up to `CLONE_MAX_SIZE_CEILING`; `clone_new` builds
+   no other and `audit` passes no other) sends `TERM` to
    the child's **process group**, then `CONT`, waits `GIT_STOP_GRACE`, then `KILL`, then waits for the
    child; `N` is then removed (by the action of WP-175, not by the runner, which knows `N` only as
    `SizeWatch::dir`). The supervisor is `noted-git`'s own (`real.rs`, `rustix`).
@@ -4900,22 +4908,32 @@ forbids; a test passes a table and reads the result.
    thread, in `catch_unwind`, behind a queue of 64 lines, so a slow callback delays neither the
    timeout nor the stop (progress lines beyond the queue are dropped; `stdout` and `stderr_tail`
    are not); a panic of the callback stops the child the same way and is resumed once the child is
-   gone. A line is cut at 4096 bytes; `stdout` keeps the first `GIT_MAX_OUTPUT_BYTES` and
-   `stderr_tail` the last lines that fit in as many (the oldest go), and the rest is read and
-   dropped: the child is not stopped for its output. `SizeWatch` is summed (lengths of the
-   entries, links not followed) every 2 s within 250 ms, and once more after a clone exits; more
+   gone. A line is cut at 4096 bytes; `stderr_tail` keeps the last lines that fit in
+   `GIT_MAX_OUTPUT_BYTES` (the oldest go). `stdout` is kept up to `GIT_MAX_OUTPUT_BYTES`; a child
+   that prints more is not stopped for it (it ends by itself and leaves no lock behind), the rest
+   is read and dropped, and the call ends in `GitError::Io("the answer on standard output was
+   longer than 256 KiB and was not used")`: no part of such an answer is returned, and an answer
+   of exactly the limit is. `SizeWatch` is summed (for every entry the larger of its length and
+   the blocks the volume gave it, so that a tree of many small files counts as the space it
+   takes; links not followed) every 2 s within 250 ms, and once more after a clone exits; more
    than `max_bytes` stops the child (`TooBig`). **Stop:** `TERM` to the group, `CONT`, both
    pipes are read every 5 ms while it waits, after `GIT_STOP_GRACE` `KILL` to the group, then
    until the child is reaped and the group is empty (at most 5 s more, else `GitError::Io`). A
    stopped child is not an exited one. Stopped by `Cancel`, the clock or the size, a call returns
    `Stopped`, `TimedOut(timeout)` or `TooBig(max_bytes)`; a child that ends by itself returns its
-   `GitOutput`, and the supervisor keeps reading for at most 1 s after that, so that a process
-   outside the group that holds a pipe does not hold the call. A zero `timeout` means none.
-   **Interactive:** no group, no pipes, the terminal is inherited, no timeout; only `Cancel` stops
-   it (`TERM` and `CONT` to the child, the same grace, `KILL`). **Not reached:** a process that
-   leaves the group with `setsid` gets no group signal; what bounds it is that the leader is
-   `KILL`ed at the end of the call, that `HARDEN` switches `gc.auto` and `maintenance.auto` off,
-   and that every call has a timeout; `tests/real_git.rs` shows the case.
+   `GitOutput`. When it left a process in its group, that process gets the same stop (`TERM`,
+   `CONT`, `GIT_STOP_GRACE`, `KILL`, then at most 5 s for the group to empty), so a successful
+   call can return that much later than the child's exit (measured 3.3 s to 3.7 s for a member
+   that ignores `TERM`); only after that does the supervisor keep reading for at most 1 s, so that a
+   process outside the group that holds a pipe does not hold the call. A zero `timeout` means
+   none. **Interactive:** no group, no pipes, the terminal is inherited, no timeout; only
+   `Cancel` stops it (`TERM` and `CONT` to the child, the same grace, `KILL`). **Not reached:** a
+   process that leaves the group (`setsid`, or `set -m` in a script) gets no group signal, and
+   nothing bounds it: it runs on after the call until it ends by itself, because a timeout
+   bounds the call and not that process, and interactive mode has none. The leader is `KILL`ed
+   only when the call is stopped. `HARDEN` switches `gc.auto` and `maintenance.auto` off only so
+   that git itself does not start such a process (an automatic `gc` or `maintenance` detaches
+   itself); `tests/real_git.rs` shows the case of a member in a group of its own.
 6. **Output** is bytes, decoded lossily, split at `\n` and `\r`, and every line that `noted`
    prints, draws or logs goes through `clean_line`. Interactive mode is the one exception.
 7. **A clone** is made in `N`, then renamed to `D`; a lock file `.noted/repos/.lock-ITEMID-RID`
