@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use crate::keymap::Binding;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use noted_core::ops::ResourcePatch;
+use noted_core::ops::{NewRepository, RepositoryPatch, ResourcePatch};
+use noted_core::repository::RepoInput;
 use noted_core::ops::{self, CardSlot, OpError, StageKey, WorkflowEdit};
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, NewResource, Placement, StagesEdit};
 use noted_core::{Change, Expect, Hash, Index, Item, ItemId, StageStatus, Store, Workflow};
@@ -185,6 +186,10 @@ pub struct Shared {
     pub default_workflow: String,
     /// The sequence number of the newest change in `index`.
     pub seq: u64,
+    /// The names under `.noted/repos` at `seq`: which repositories have a clone on this device.
+    pub clone_dirs: std::collections::BTreeSet<String>,
+    /// The absolute path of `.noted/repos`; empty before the first snapshot.
+    pub repos_dir: std::path::PathBuf,
     /// The actor name of every change made here.
     pub actor: String,
     /// Glyphs and styles.
@@ -288,6 +293,11 @@ pub struct Snapshot {
     pub default_workflow: String,
     /// The sequence number of the newest change.
     pub seq: u64,
+    /// The names under `STORE/.noted/repos` (M12: `repository::clone_dirs`, one `readdir` made
+    /// with the snapshot; no process runs).
+    pub clone_dirs: std::collections::BTreeSet<String>,
+    /// The absolute path of `STORE/.noted/repos`, which `p` joins with a clone's name.
+    pub repos_dir: std::path::PathBuf,
 }
 
 impl PartialEq for Snapshot {
@@ -300,6 +310,8 @@ impl PartialEq for Snapshot {
             && self.store_name == other.store_name
             && self.default_workflow == other.default_workflow
             && self.workflows == other.workflows
+            && self.clone_dirs == other.clone_dirs
+            && self.repos_dir == other.repos_dir
     }
 }
 
@@ -487,6 +499,28 @@ pub enum OpRequest {
         resource: String,
         /// The values that change.
         patch: ResourcePatch,
+        /// The hash the view last saw.
+        expect: Expect,
+    },
+    /// `ops::add_repository`
+    AddRepository {
+        /// The item.
+        id: ItemId,
+        /// The address and the branch or tag, as `RepoInput::parse` gave them.
+        input: RepoInput,
+        /// The title; `None` has none.
+        title: Option<String>,
+        /// The hash the view last saw.
+        expect: Expect,
+    },
+    /// `ops::edit_repository`
+    EditRepository {
+        /// The item.
+        id: ItemId,
+        /// The resource id.
+        resource: String,
+        /// The values that change.
+        patch: RepositoryPatch,
         /// The hash the view last saw.
         expect: Expect,
     },
@@ -1590,6 +1624,8 @@ impl Default for Shared {
             workflows: Default::default(),
             default_workflow: Default::default(),
             seq: Default::default(),
+            clone_dirs: Default::default(),
+            repos_dir: Default::default(),
             actor: Default::default(),
             theme: Default::default(),
             size: Default::default(),
@@ -1667,6 +1703,8 @@ impl Shared {
         self.workflows.clone_from(&snapshot.workflows);
         self.default_workflow.clone_from(&snapshot.default_workflow);
         self.seq = snapshot.seq;
+        self.clone_dirs.clone_from(&snapshot.clone_dirs);
+        self.repos_dir.clone_from(&snapshot.repos_dir);
     }
 
     fn sync_failed(&mut self, err: &JobFailed) {
@@ -1692,6 +1730,9 @@ pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot> {
         seq,
         workflows: ops::list_workflows(store)?,
         index: Arc::new(Index::build(store)?),
+        clone_dirs: noted_core::repository::clone_dirs(store),
+        repos_dir: std::path::absolute(store.state_dir().join("repos"))
+            .unwrap_or_else(|_| store.state_dir().join("repos")),
     })
 }
 
@@ -1853,6 +1894,30 @@ fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpErr
             patch,
             expect,
         } => match ops::edit_resource(store, id, resource, patch.clone(), *expect, actor)? {
+            Some(change) => change,
+            None => return Ok(ok),
+        },
+        OpRequest::AddRepository {
+            id,
+            input,
+            title,
+            expect,
+        } => {
+            let new = NewRepository {
+                input: input.clone(),
+                title: title.clone(),
+                note: None,
+            };
+            let (rid, change) = ops::add_repository(store, id, new, *expect, actor)?;
+            ok.resource = Some(rid);
+            change
+        }
+        OpRequest::EditRepository {
+            id,
+            resource,
+            patch,
+            expect,
+        } => match ops::edit_repository(store, id, resource, patch.clone(), *expect, actor)? {
             Some(change) => change,
             None => return Ok(ok),
         },

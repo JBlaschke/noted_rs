@@ -4,7 +4,9 @@ use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, NewResource, Placement, ResourcePatch, StagesEdit},
+    item::ResourceKind,
+    ops::{NewItem, NewResource, Placement, RepositoryPatch, ResourcePatch, StagesEdit},
+    repository::{AddressKind, HTTP_NOTICE, RepoInput, check_address, clone_dir_name},
 };
 use ratatui::{
     Frame,
@@ -87,6 +89,28 @@ struct LinkPrompt {
     title: String,
 }
 
+/// The two prompts of a repository, the address with `#BRANCH` and then the title. `stored` is the
+/// repository that is edited and `None` for a new one.
+#[derive(Debug, Clone)]
+struct RepositoryPrompt {
+    item: ItemId,
+    hash: Hash,
+    stored: Option<StoredRepository>,
+    address: String,
+    title: String,
+}
+
+/// A repository as the view drew it: what an edit compares the typed texts with.
+#[derive(Debug, Clone)]
+struct StoredRepository {
+    id: String,
+    /// The text the address prompt was filled in with (cleaned, with `#BRANCH`).
+    shown: String,
+    address: String,
+    git_ref: Option<String>,
+    title: Option<String>,
+}
+
 /// The two prompts of `f`, the path and then the title; the path stays as typed.
 #[derive(Debug, Clone)]
 struct FilePrompt {
@@ -99,6 +123,7 @@ struct FilePrompt {
 #[derive(Debug, Clone)]
 enum Pending {
     Link(LinkPrompt),
+    Repository(RepositoryPrompt),
     File(FilePrompt),
     /// The new title of a file: item, hash, resource and the title as stored.
     FileTitle(ItemId, Hash, String, String),
@@ -130,6 +155,7 @@ impl Pending {
             | Self::FileTitle(id, ..)
             | Self::SaveFile(id, _) => Some(*id),
             Self::Link(link) => Some(link.item),
+            Self::Repository(repository) => Some(repository.item),
             Self::File(file) => Some(file.item),
             Self::Workflow { place, .. }
             | Self::Title {
@@ -191,6 +217,23 @@ impl ItemState {
             return None;
         };
         self.detail.as_ref()?.item.resource(rid)
+    }
+
+    /// The selected resource when it is a repository.
+    fn repository(&self) -> Option<&noted_core::Resource> {
+        self.resource()
+            .filter(|r| r.kind() == ResourceKind::Repository)
+    }
+
+    /// The path of the selected repository's clone, when this device has one.
+    fn clone_path(&self, shared: &crate::app::Shared) -> Option<std::path::PathBuf> {
+        let name = clone_dir_name(&self.detail.as_ref()?.item.id, &self.repository()?.id)?;
+        let repository = self.repository()?.repository()?;
+        repository.kind().ok()?;
+        shared
+            .clone_dirs
+            .contains(&name)
+            .then(|| shared.repos_dir.join(name))
     }
 
     /// The selected file resource: its blob and what the store holds of it.

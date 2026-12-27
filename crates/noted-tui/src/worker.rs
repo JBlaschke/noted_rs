@@ -688,6 +688,10 @@ impl StoreJobs {
             .iter()
             .find(|r| r.id == resource)
             .ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
+        anyhow::ensure!(
+            link.kind() == noted_core::item::ResourceKind::Link,
+            "only a link has an archived copy"
+        );
         let options =
             noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
         let archived = noted_archive::archive_url(&self.store, &link.url, &options)?;
@@ -826,6 +830,8 @@ mod tests {
             index: Default::default(),
             workflows: vec![],
             default_workflow: "simple".into(),
+            clone_dirs: Default::default(),
+            repos_dir: Default::default(),
         }))
     }
 
