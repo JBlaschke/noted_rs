@@ -1825,7 +1825,10 @@ mod wp175 {
     /// What `git` was asked, without the fixed `--git-dir`, `--work-tree` and `-c` hardening.
     fn shown(call: &GitCall) -> String {
         let args = call.args_lossy();
-        let start = args.iter().rposition(|arg| arg == "-c").map_or(0, |at| at + 2);
+        let start = args
+            .iter()
+            .rposition(|arg| arg == "-c")
+            .map_or(0, |at| at + 2);
         args[start.min(args.len())..].join(" ")
     }
 
@@ -2021,7 +2024,13 @@ mod wp175 {
         fn repos_names(&self) -> Vec<String> {
             let mut names: Vec<String> = fs::read_dir(self.calls().repos_dir())
                 .expect("read repos")
-                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .map(|entry| {
+                    entry
+                        .expect("entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
                 .filter(|name| !name.starts_with(".lock-"))
                 .collect();
             names.sort();
@@ -2093,8 +2102,14 @@ mod wp175 {
             cancel: &Cancel,
         ) -> Result<CloneOutcome, GitFailure> {
             eprintln!("noted repo clone (pin {:?}):", self.pin());
-            let result =
-                clone_repository(runner, &self.store, &self.target(), opts, cancel, &mut |_| {});
+            let result = clone_repository(
+                runner,
+                &self.store,
+                &self.target(),
+                opts,
+                cancel,
+                &mut |_| {},
+            );
             eprintln!("  => {result:?}");
             result
         }
@@ -2126,11 +2141,7 @@ mod wp175 {
             result
         }
 
-        fn update(
-            &self,
-            runner: &Logged,
-            to: Option<&str>,
-        ) -> Result<UpdateOutcome, GitFailure> {
+        fn update(&self, runner: &Logged, to: Option<&str>) -> Result<UpdateOutcome, GitFailure> {
             self.update_with(runner, to, &Cancel::new())
         }
 
@@ -2454,7 +2465,9 @@ mod wp175 {
                 panic!("{failure:?}");
             };
             assert!(
-                text.contains(&format!("move the directory {dir} away and run noted repo clone")),
+                text.contains(&format!(
+                    "move the directory {dir} away and run noted repo clone"
+                )),
                 "{text}"
             );
             assert!(
@@ -2537,11 +2550,17 @@ mod wp175 {
                 pinned: true
             }
         );
-        assert_eq!(act.pin(), Some(c1.clone()), "the commit, not the tag object");
+        assert_eq!(
+            act.pin(),
+            Some(c1.clone()),
+            "the commit, not the tag object"
+        );
         assert_eq!(act.head(), c1);
 
-        act.sb
-            .git(&act.sb.work, &["tag", "-f", "-a", "v1", "-m", "second release", &c3]);
+        act.sb.git(
+            &act.sb.work,
+            &["tag", "-f", "-a", "v1", "-m", "second release", &c3],
+        );
         act.sb.publish();
         runner.forget();
         let out = act.update(&runner, None).expect("update");
@@ -2655,7 +2674,9 @@ mod wp175 {
 
         // A commit that no branch holds: the tip first, then the commit by its id (C3b).
         runner.forget();
-        let out = act.update(&runner, Some(&hidden)).expect("to the hidden commit");
+        let out = act
+            .update(&runner, Some(&hidden))
+            .expect("to the hidden commit");
         assert_eq!(
             out,
             UpdateOutcome::Pinned {
@@ -2663,7 +2684,10 @@ mod wp175 {
                 moved: true
             }
         );
-        assert_eq!((act.pin(), act.head()), (Some(hidden.clone()), hidden.clone()));
+        assert_eq!(
+            (act.pin(), act.head()),
+            (Some(hidden.clone()), hidden.clone())
+        );
         assert_eq!(runner.count(K::FetchTip), 1);
         assert_eq!(runner.count(K::FetchCommit), 1);
         assert_eq!(act.git_in(&["rev-parse", "refs/noted/pin"]), hidden);
@@ -2671,7 +2695,9 @@ mod wp175 {
         // A commit that nobody has: the pin stays.
         let nobody = "0123456789abcdef0123456789abcdef01234567";
         let (item, head) = (act.item_bytes(), act.head());
-        let failure = act.update(&runner, Some(nobody)).expect_err("nobody has it");
+        let failure = act
+            .update(&runner, Some(nobody))
+            .expect_err("nobody has it");
         let text = failure.to_string();
         assert!(
             text.starts_with("the commit 0123456 is not in the clone and the host did not give it"),
@@ -2758,7 +2784,10 @@ mod wp175 {
 
     fn not_moved_by_update(out: UpdateOutcome, commit: &str) -> String {
         match out {
-            UpdateOutcome::PinnedNotMoved { commit: pinned, why } => {
+            UpdateOutcome::PinnedNotMoved {
+                commit: pinned,
+                why,
+            } => {
                 assert_eq!(pinned, commit);
                 why
             }
@@ -2773,7 +2802,8 @@ mod wp175 {
         }
     }
 
-    const TRACKED: &str = "the clone has tracked changes (or commits on no branch); nothing was moved";
+    const TRACKED: &str =
+        "the clone has tracked changes (or commits on no branch); nothing was moved";
 
     #[test]
     fn a_dirty_tree_is_pinned_by_update_and_moved_by_nobody() {
@@ -2994,7 +3024,11 @@ mod wp175 {
         assert_eq!(act.head(), c5);
 
         let mine = user_commit(&act, "mine.txt");
-        assert_eq!(act.holders(), "", "a commit on top of it is held by nothing");
+        assert_eq!(
+            act.holders(),
+            "",
+            "a commit on top of it is held by nothing"
+        );
         let c6 = advance(&act.sb, "six.txt");
         runner.forget();
         let why = not_moved_by_update(act.update(&runner, None).expect("third update"), &c6);
@@ -3051,7 +3085,11 @@ mod wp175 {
                 moved: true
             }
         );
-        assert_eq!(act.holders(), "refs/noted/tip", "only the fetched ref holds it");
+        assert_eq!(
+            act.holders(),
+            "refs/noted/tip",
+            "only the fetched ref holds it"
+        );
 
         // The host throws the fourth commit away and publishes another one on the third.
         act.sb.git(&act.sb.work, &["reset", "-q", "--hard", &c3]);
@@ -3094,7 +3132,10 @@ mod wp175 {
         sb.write("secret.env", b"upstream secret\n");
         sb.write("build/out.o", b"upstream object\n");
         sb.git(&sb.work, &["add", "-f", "secret.env", "build/out.o"]);
-        sb.git(&sb.work, &["commit", "-q", "-m", "tracks the ignored paths"]);
+        sb.git(
+            &sb.work,
+            &["commit", "-q", "-m", "tracks the ignored paths"],
+        );
         let c2 = sb.git(&sb.work, &["rev-parse", "HEAD"]);
         sb.publish();
         sb.use_source(ADDRESS, "");
@@ -3182,7 +3223,10 @@ mod wp175 {
         eprintln!("update said: {why}");
         assert_eq!(act.pin(), Some(c2.clone()));
         only_item_changed(&act, &before);
-        assert_eq!((act.head(), read(&notes)), (c1.clone(), "my notes\n".into()));
+        assert_eq!(
+            (act.head(), read(&notes)),
+            (c1.clone(), "my notes\n".into())
+        );
 
         let before = act.store_files();
         let text = not_moved_by_clone(act.clone(&runner).expect("clone"));
@@ -3280,7 +3324,11 @@ mod wp175 {
             });
             action(&cancel)
         });
-        let after = cancelled_at.lock().expect("time").expect("cancelled").elapsed();
+        let after = cancelled_at
+            .lock()
+            .expect("time")
+            .expect("cancelled")
+            .elapsed();
         let group = Group::from_file(group_file, Duration::from_secs(1)).expect("group file");
         (result, after, group)
     }
@@ -3356,7 +3404,10 @@ mod wp175 {
         let group = started.expect("the sleeping upload-pack did not start");
         let (busy_clone, busy_update) = busy.expect("the second actions ran");
         eprintln!("second clone: {busy_clone:?}; second update: {busy_update:?}");
-        for failure in [busy_clone.expect_err("clone"), busy_update.expect_err("update")] {
+        for failure in [
+            busy_clone.expect_err("clone"),
+            busy_update.expect_err("update"),
+        ] {
             assert!(matches!(failure, GitFailure::Busy), "{failure:?}");
             assert_eq!(
                 failure.to_string(),
@@ -3368,14 +3419,20 @@ mod wp175 {
             [K::Version, K::Version],
             "each second action ran C0 and stopped at the lock"
         );
-        assert!(matches!(first_result, Err(GitFailure::Stopped)), "{first_result:?}");
+        assert!(
+            matches!(first_result, Err(GitFailure::Stopped)),
+            "{first_result:?}"
+        );
         group.assert_gone("busy");
         assert_eq!((act.head(), act.item_bytes()), (head, item));
 
         // The lock went with the first action: the next one runs.
         act.sb.use_source(ADDRESS, "");
         let out = act.update(&Logged::new(&act.sb), None).expect("update");
-        assert!(matches!(out, UpdateOutcome::Pinned { moved: true, .. }), "{out:?}");
+        assert!(
+            matches!(out, UpdateOutcome::Pinned { moved: true, .. }),
+            "{out:?}"
+        );
     }
 
     #[test]
@@ -3421,7 +3478,9 @@ mod wp175 {
         for attempt in 1..=3 {
             let _ = fs::remove_file(&group_file);
             let started = Instant::now();
-            let failure = act.update(&runner, None).expect_err("the fetch takes too long");
+            let failure = act
+                .update(&runner, None)
+                .expect_err("the fetch takes too long");
             let elapsed = started.elapsed();
             eprintln!("timeout (attempt {attempt}): returned after {elapsed:?}");
             assert!(
@@ -3464,9 +3523,8 @@ mod wp175 {
         let (act, group_file, _) = act_with_a_sleeping_host("cancel-update", SLEEPING_HOOK, true);
         let runner = Logged::new(&act.sb);
         let (head, item, pin) = (act.head(), act.item_bytes(), act.pin());
-        let (result, after, group) = run_then_cancel(&group_file, |cancel| {
-            act.update_with(&runner, None, cancel)
-        });
+        let (result, after, group) =
+            run_then_cancel(&group_file, |cancel| act.update_with(&runner, None, cancel));
         eprintln!("cancel: returned {after:?} after the cancel");
         assert!(matches!(result, Err(GitFailure::Stopped)), "{result:?}");
         assert!(after < Duration::from_secs(5), "{after:?}");
@@ -3566,7 +3624,10 @@ mod wp175 {
 
         // Without the limit the same command makes the clone.
         let out = act.clone(&runner).expect("clone");
-        assert!(matches!(out, CloneOutcome::Cloned { pinned: true, .. }), "{out:?}");
+        assert!(
+            matches!(out, CloneOutcome::Cloned { pinned: true, .. }),
+            "{out:?}"
+        );
     }
 
     #[test]
