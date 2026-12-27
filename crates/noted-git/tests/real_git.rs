@@ -3302,6 +3302,262 @@ mod wp175 {
         assert_ne!(act.pin(), Some(c4));
     }
 
+    /// A second address that nothing may fetch from: a name under `.invalid`, which `insteadOf`
+    /// of the temporary `HOME` sends to a local repository with a history of its own, so that
+    /// even a fetch that should not run could not leave the machine.
+    const OTHER: &str = "https://example.invalid/other/repo.git";
+
+    fn another_source(sb: &Sandbox) -> String {
+        let work = sb.root.join("other-work");
+        let bare = sb.root.join("other.git");
+        fs::create_dir_all(&work).expect("create dir");
+        sb.git(&work, &["init", "-q", "--initial-branch=main"]);
+        fs::write(work.join("other.txt"), "other\n").expect("write");
+        sb.git(&work, &["add", "-A"]);
+        sb.git(&work, &["commit", "-q", "-m", "other"]);
+        let tip = sb.git(&work, &["rev-parse", "HEAD"]);
+        sb.git(
+            &sb.root,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &work.display().to_string(),
+                &bare.display().to_string(),
+            ],
+        );
+        sb.use_source(
+            ADDRESS,
+            &format!(
+                "[url \"file://{}\"]\n\tinsteadOf = {OTHER}\n",
+                bare.display()
+            ),
+        );
+        tip
+    }
+
+    /// A clone at `c2` (detached) whose pin is `c3`, so that `clone` would move it, of a source
+    /// whose tip is a fourth commit, so that `update` would pin and fetch it; and a second
+    /// repository (`another_source`) that is not the address.
+    fn behind_its_pin(name: &str) -> (Act, [String; 3]) {
+        let (sb, [_c1, c2, c3]) = source3(name);
+        let other_tip = another_source(&sb);
+        let act = Act::new(sb, ADDRESS, Some(&c2));
+        let runner = Logged::new(&act.sb);
+        act.clone(&runner).expect("clone at the older pin");
+        act.set_pin(Some(&c3));
+        let c4 = advance(&act.sb, "four.txt");
+        assert_ne!(c4, other_tip);
+        assert_eq!(act.head(), c2);
+        (act, [c2, c3, other_tip])
+    }
+
+    /// Every ref of the clone with its id, `refs/noted/tip` and `refs/remotes` among them.
+    fn all_refs(act: &Act) -> String {
+        act.git_in(&["for-each-ref", "--format=%(refname) %(objectname)"])
+    }
+
+    /// `inspect` says `Elsewhere` with the two values in `shown`, and `update` and `clone` stop
+    /// after C0 and C6: no fetch, no switch, no clone, no write, no `.new-` directory.
+    fn two_values_are_elsewhere_and_nothing_moves(
+        act: &Act,
+        [c2, c3, _]: &[String; 3],
+        case: &str,
+        shown: [&str; 2],
+    ) {
+        let urls = act.git_in(&[
+            "config",
+            "--local",
+            "--includes",
+            "--get-all",
+            "remote.origin.url",
+        ]);
+        assert_eq!(
+            urls,
+            format!("{}\n{}", shown[0], shown[1]),
+            "{case}: the setup"
+        );
+
+        let runner = Logged::new(&act.sb);
+        let (head, branch, refs, item) =
+            (act.head(), act.branch(), all_refs(act), act.item_bytes());
+        let (repos, pin) = (act.repos_names(), act.pin());
+        assert_eq!(
+            (head.as_str(), pin.as_deref()),
+            (c2.as_str(), Some(c3.as_str()))
+        );
+
+        match act.state(&runner) {
+            CloneState::Elsewhere { origin, expected } => {
+                assert_eq!(
+                    origin,
+                    format!("more than one address (2): {}, {}", shown[0], shown[1]),
+                    "{case}"
+                );
+                assert_eq!(expected, ADDRESS);
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+        assert_eq!(
+            runner.kinds(),
+            [K::Origin],
+            "{case}: inspect stops after C6"
+        );
+
+        runner.forget();
+        for (name, failure) in [
+            (
+                "update",
+                act.update(&runner, None).expect_err("update stops"),
+            ),
+            ("clone", act.clone(&runner).expect_err("clone stops")),
+        ] {
+            let GitFailure::NotAllowed(text) = &failure else {
+                panic!("{case} {name}: {failure:?}");
+            };
+            assert!(
+                text.contains("more than one address (2)"),
+                "{case} {name}: {text}"
+            );
+            assert!(text.contains("noted repo clone"), "{case} {name}: {text}");
+            assert!(!text.contains("set-url"), "{case} {name}: {text}");
+        }
+        assert_eq!(
+            runner.kinds(),
+            [K::Version, K::Origin, K::Version, K::Origin],
+            "{case}: C0 and C6 of each action, no C3, no C3b, no C4, no clone"
+        );
+        assert_eq!(act.head(), head, "{case}");
+        assert_eq!(act.branch(), branch, "{case}");
+        assert_eq!(
+            all_refs(act),
+            refs,
+            "{case}: refs/noted/tip, refs/remotes and the rest"
+        );
+        assert_eq!(act.item_bytes(), item, "{case}: no pin is written");
+        assert_eq!(act.pin(), pin, "{case}");
+        assert_eq!(act.repos_names(), repos, "{case}: no .new- directory");
+    }
+
+    #[test]
+    fn a_clone_with_two_values_of_the_origin_is_elsewhere_in_either_order_and_nothing_moves() {
+        // The address is not the first: `git fetch origin` would use the other one.
+        let (act, found) = behind_its_pin("two-values-other-first");
+        act.git_in(&["config", "--local", "--unset-all", "remote.origin.url"]);
+        act.git_in(&["config", "--local", "--add", "remote.origin.url", OTHER]);
+        act.git_in(&["config", "--local", "--add", "remote.origin.url", ADDRESS]);
+        two_values_are_elsewhere_and_nothing_moves(
+            &act,
+            &found,
+            "other, address",
+            [OTHER, ADDRESS],
+        );
+
+        // The address is the first: `git config --get` would say it, and so would a reader that
+        // takes the first value.
+        let (act, found) = behind_its_pin("two-values-address-first");
+        act.git_in(&["config", "--local", "--add", "remote.origin.url", OTHER]);
+        two_values_are_elsewhere_and_nothing_moves(
+            &act,
+            &found,
+            "address, other",
+            [ADDRESS, OTHER],
+        );
+
+        // The same value twice is two values (h13).
+        let (act, found) = behind_its_pin("two-values-the-same");
+        act.git_in(&["config", "--local", "--add", "remote.origin.url", ADDRESS]);
+        two_values_are_elsewhere_and_nothing_moves(
+            &act,
+            &found,
+            "address twice",
+            [ADDRESS, ADDRESS],
+        );
+    }
+
+    #[test]
+    fn a_second_value_in_an_included_file_is_elsewhere_before_and_after_the_url_line() {
+        let include = |act: &Act, value: &str| {
+            fs::write(
+                act.dir().join(".git/inc.cfg"),
+                format!("[remote \"origin\"]\n\turl = {value}\n"),
+            )
+            .expect("write the included file");
+        };
+
+        // The include comes after the `url` line of `.git/config`: its value is the second.
+        let (act, found) = behind_its_pin("include-after");
+        include(&act, OTHER);
+        act.git_in(&["config", "--local", "include.path", "inc.cfg"]);
+        let config = fs::read_to_string(act.dir().join(".git/config")).expect("config");
+        assert!(config.find("url = ").expect("url") < config.find("[include]").expect("include"));
+        two_values_are_elsewhere_and_nothing_moves(&act, &found, "include after", [ADDRESS, OTHER]);
+
+        // The include comes before it: its value is the first, as `git fetch origin` reads it.
+        let (act, found) = behind_its_pin("include-before");
+        include(&act, OTHER);
+        let path = act.dir().join(".git/config");
+        let config = fs::read_to_string(&path).expect("config");
+        fs::write(&path, format!("[include]\n\tpath = inc.cfg\n{config}")).expect("write config");
+        two_values_are_elsewhere_and_nothing_moves(
+            &act,
+            &found,
+            "include before",
+            [OTHER, ADDRESS],
+        );
+
+        // An included file that holds the address again makes it twice.
+        let (act, found) = behind_its_pin("include-the-same");
+        include(&act, ADDRESS);
+        act.git_in(&["config", "--local", "include.path", "inc.cfg"]);
+        two_values_are_elsewhere_and_nothing_moves(
+            &act,
+            &found,
+            "include, same",
+            [ADDRESS, ADDRESS],
+        );
+    }
+
+    #[test]
+    fn an_include_of_a_file_that_is_missing_changes_nothing_and_update_works() {
+        // The control: git ignores a missing included file, C6 prints the one value, and both
+        // actions run as they do without the include (c07).
+        let (act, [c2, c3, _]) = behind_its_pin("include-missing");
+        act.git_in(&["config", "--local", "include.path", "missing.cfg"]);
+        assert!(!act.dir().join(".git/missing.cfg").exists());
+        let urls = act.git_in(&[
+            "config",
+            "--local",
+            "--includes",
+            "--get-all",
+            "remote.origin.url",
+        ]);
+        assert_eq!(urls, ADDRESS);
+
+        let runner = Logged::new(&act.sb);
+        match act.state(&runner) {
+            CloneState::Behind { by: 1, .. } => {}
+            other => panic!("{other:?}"),
+        }
+        // `clone` moves to the pin and writes nothing; then `update` fetches and pins the tip.
+        let before = act.store_files();
+        assert_eq!(
+            act.clone(&runner).expect("clone"),
+            CloneOutcome::Moved { commit: c3.clone() }
+        );
+        assert_eq!(act.head(), c3);
+        assert_eq!(act.changed_since(&before), BTreeSet::new());
+        let out = act.update(&runner, None).expect("update");
+        let UpdateOutcome::Pinned { commit, moved } = out else {
+            panic!("{out:?}");
+        };
+        assert!(moved && commit != c3 && commit != c2);
+        assert_eq!(act.pin(), Some(commit.clone()));
+        assert_eq!(act.head(), commit);
+        only_item_changed(&act, &before);
+        assert_eq!(runner.count(K::FetchTip), 1);
+    }
+
     // -----------------------------------------------------------------------------------------
     // update
     // -----------------------------------------------------------------------------------------
