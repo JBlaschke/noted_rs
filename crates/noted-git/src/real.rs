@@ -286,14 +286,15 @@ mod sys {
 
     impl Leader {
         /// Whether the child has exited, without reaping it: an exited leader that is not reaped
-        /// keeps its process id from being reused as another group's id.
+        /// keeps its process id from being reused as another group's id. macOS answers
+        /// `waitid(WEXITED)` for a child that is only stopped too, so the answer is looked at.
         fn exited(&self) -> io::Result<bool> {
             if self.status.is_some() {
                 return Ok(true);
             }
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
             let state = retry_on_intr(|| waitid(WaitId::Pid(self.pid), options))?;
-            Ok(state.is_some())
+            Ok(state.is_some_and(|s| s.exited() || s.killed() || s.dumped()))
         }
 
         fn reap(&mut self) -> io::Result<ExitStatus> {
