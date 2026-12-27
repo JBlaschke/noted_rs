@@ -15,6 +15,7 @@ noted-core.workspace = true
 noted-highlight.workspace = true
 noted-sync.workspace = true
 noted-archive.workspace = true
+noted-git = { path = "../noted-git" }
 ratatui.workspace = true
 crossterm.workspace = true
 tui-markdown.workspace = true
