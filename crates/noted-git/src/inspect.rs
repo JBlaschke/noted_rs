@@ -224,12 +224,17 @@ pub(crate) fn parse_status(output: &GitOutput) -> Status {
     let mut branch = None;
     let mut detached = false;
     let mut entries = false;
-    for field in output.stdout.split(|byte| *byte == 0) {
+    let mut fields = output.stdout.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
         if field.is_empty() {
             continue;
         }
         let Some(header) = field.strip_prefix(b"# ") else {
             entries = true;
+            if field.starts_with(b"2 ") {
+                // A rename or copy: the field after it is its old path, whatever it looks like.
+                fields.next();
+            }
             continue;
         };
         if let Some(oid) = header.strip_prefix(b"branch.oid ") {
@@ -525,6 +530,27 @@ mod tests {
         ));
         assert!(status.tracked_changes);
         assert_eq!(status.said.as_deref(), Some("sub/s.txt: Permission denied"));
+    }
+
+    #[test]
+    fn the_old_path_of_a_rename_is_never_a_header() {
+        let rename = "2 R. N... 100644 100644 100644 aaaa bbbb R100 g\0";
+        let fake_oid = format!("# branch.oid {}", "0".repeat(40));
+        let status = parse_status(&answer(&(headers("main") + rename + &fake_oid + "\0"), &[]));
+        assert_eq!(status.head.as_deref(), Some(OID));
+        assert!(status.tracked_changes);
+        let status = parse_status(&answer(
+            &(headers("main") + rename + "# branch.head (detached)\0"),
+            &[],
+        ));
+        assert!(!status.detached);
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        // Exactly one field is skipped: the field after the old path is read as any field.
+        let status = parse_status(&answer(
+            &(headers("main") + rename + "old\0# branch.head x\0"),
+            &[],
+        ));
+        assert_eq!(status.branch.as_deref(), Some("x"));
     }
 
     #[test]
