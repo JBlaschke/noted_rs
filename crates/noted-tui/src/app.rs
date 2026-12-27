@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use crate::keymap::Binding;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use noted_core::ops::{NewRepository, RepositoryPatch, ResourcePatch};
-use noted_core::repository::RepoInput;
 use noted_core::ops::{self, CardSlot, OpError, StageKey, WorkflowEdit};
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, NewResource, Placement, StagesEdit};
+use noted_core::ops::{NewRepository, RepositoryPatch, ResourcePatch};
+use noted_core::repository::RepoInput;
 use noted_core::{Change, Expect, Hash, Index, Item, ItemId, StageStatus, Store, Workflow};
 use noted_core::{config::StoreConfig, label::LabelDef};
 use noted_sync::{ParkedContent, SyncReport, SyncStatus};

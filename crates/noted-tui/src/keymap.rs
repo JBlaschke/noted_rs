@@ -182,7 +182,12 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "g Home",
         Action::First,
-        Scope::Views(&[ViewId::Items, ViewId::Board, ViewId::Workflows, ViewId::Sync]),
+        Scope::Views(&[
+            ViewId::Items,
+            ViewId::Board,
+            ViewId::Workflows,
+            ViewId::Sync,
+        ]),
         "first row",
     ),
     bind("Home", Action::First, Scope::Views(ITEM), "first row"),

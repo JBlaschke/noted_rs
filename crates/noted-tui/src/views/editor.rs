@@ -215,7 +215,15 @@ fn found_in_item(target: &Target, item: &Item) -> Result<Found, &'static str> {
                 .ok_or(RESOURCE_GONE)?;
             Found {
                 lead: Some("Note".into()),
-                title: resource.title.as_ref().unwrap_or(&resource.url).clone(),
+                title: resource
+                    .title
+                    .clone()
+                    .or_else(|| {
+                        resource
+                            .repository()
+                            .and_then(|r| r.host().map(str::to_owned))
+                    })
+                    .unwrap_or_else(|| resource.url.clone()),
                 text: resource.note.clone().unwrap_or_default(),
             }
         }
