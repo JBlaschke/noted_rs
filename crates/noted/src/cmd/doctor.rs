@@ -105,11 +105,9 @@ fn repository_findings(
             }
         }
         None => {
-            for (name, present) in [
-                ("git_ref", resource.git_ref.is_some()),
-                ("git_pin", resource.git_pin.is_some()),
-            ] {
-                if present {
+            // Without `git` the keys stay in `extra`, whatever their type.
+            for name in ["git_ref", "git_pin"] {
+                if resource.extra.contains_key(name) {
                     problems.push(format!(
                         "{}: a repository key on a resource that has no git; it is kept and not used",
                         key(name)
