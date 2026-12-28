@@ -1524,6 +1524,12 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         .then(|| views::editor::unsaved_text(&state.editor))
         .flatten()
         .map(|text| term::write_draft(&store, &text));
+    if state.git.is_some() && !term.interrupted() {
+        // The join can take seconds against a git that ignores the stop; a failed draw is no reason
+        // to skip it, and after a signal the terminal may be gone, so nothing is drawn then.
+        state.shared.message = Some(Message::notice("stopping git"));
+        let _ = terminal.draw(|frame| view(&state, frame));
+    }
     git.shutdown();
     // After a signal the terminal may already be gone; the job is stopped, so the error is moot.
     if let Err(err) = term.suspend()
