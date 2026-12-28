@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use noted_core::{ItemId, Store};
+use noted_core::{Hash, ItemId, Store};
 use noted_git::{
     Cancel, CloneOptions, CloneOutcome, CloneState, GitFailure, GitReport, GitRunner, Mode, Target,
     UpdateOptions, UpdateOutcome, clean_line,
@@ -146,6 +146,8 @@ pub struct Running {
     pub pin: Option<String>,
     /// The reference as drawn.
     pub git_ref: Option<String>,
+    /// The item's hash as drawn, which the request carried.
+    pub hash: Hash,
     /// Set when `Esc` or `Stop git` asked it to stop.
     pub stopping: bool,
 }
@@ -162,6 +164,7 @@ impl Running {
             address: target.address.clone(),
             pin: target.pin.clone(),
             git_ref: target.git_ref.clone(),
+            hash: target.hash,
             stopping: false,
         }
     }

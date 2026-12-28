@@ -1688,3 +1688,47 @@ fn a_clone_that_wrote_no_pin_keeps_nothing_over_the_reload() {
         (false, "item changed; reloading".to_owned())
     );
 }
+
+#[test]
+fn a_reload_that_lands_before_the_answer_leaves_no_flag_behind() {
+    // The pin is written by the git thread, so the store's reload can come before `GitDone`.
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+    select(&mut scene, "example.org");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    pin(&scene, &rid, "git@example.org:team/other.git", None);
+    scene.state.shared.message = None;
+    let loads = reload(&mut scene);
+    assert!(loads.iter().any(|e| matches!(e, Effect::LoadItem(_))));
+    for effect in &loads {
+        let reply = perform(&scene.store, "fixture", effect).unwrap();
+        update(&mut scene.state, reply);
+    }
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: true,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), None)),
+    );
+    assert!(message(&scene).1.starts_with("cloned at"));
+    reload(&mut scene);
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}

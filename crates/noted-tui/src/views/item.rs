@@ -1225,7 +1225,7 @@ pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> V
                     state: read.clone(),
                 });
             }
-            state.item.keep_message = wrote_pin(report);
+            state.item.keep_message = wrote_pin(report) && drawn_as_started(state, &job);
             state.shared.message = Some(Message::info(printable(&report_sentence(report, &job))));
         }
         Err(failure) => {
@@ -1233,7 +1233,7 @@ pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> V
             if stale && job.kind == GitKind::Status {
                 effects.push(Effect::Reload);
             }
-            state.item.keep_message = stale;
+            state.item.keep_message = stale && drawn_as_started(state, &job);
             let sentence = printable(&failure_sentence(job.kind, failure));
             state.shared.message = Some(if matches!(failure, noted_git::GitFailure::Stopped) {
                 Message::notice(sentence)
@@ -1243,6 +1243,18 @@ pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> V
         }
     }
     effects
+}
+
+/// Whether the item on screen is still the revision the job started from. The write of the pin
+/// reaches the view as a reload that may come before the answer; then it has been shown and
+/// there is no later reload that would need the sentence kept.
+fn drawn_as_started(state: &State, job: &Running) -> bool {
+    state.item.id == Some(job.item)
+        && state
+            .item
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.hash == job.hash)
 }
 
 /// The pin that the stored item holds once the job's report is applied.
@@ -1423,6 +1435,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::CopyPath => {
             let path = item.clone_path(&state.shared)?;
+            state.shared.message = Some(Message::info("copied the path of the clone"));
             return Some(vec![Effect::Copy(path.display().to_string())]);
         }
         Action::AttachFile if item.on_resources() => {
@@ -1537,6 +1550,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         Action::CopyLink => {
             if let Some(resource) = item.repository() {
                 let command = resource.repository()?.clone_command(&id, &resource.id)?;
+                state.shared.message = Some(Message::info("copied the clone command"));
                 return Some(vec![Effect::Copy(command)]);
             }
             return Some(vec![Effect::Copy(format!("noted:{id}"))]);
