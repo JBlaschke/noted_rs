@@ -296,13 +296,13 @@ pub const BINDINGS: &[Binding] = &[
         "g",
         Action::AddRepository,
         Scope::Views(ITEM),
-        "first row; on Resources, add a repository (its address, then its title)",
+        "first row; on Resources, add a repository",
     ),
     bind(
         "p",
         Action::CopyPath,
         Scope::Views(ITEM),
-        "copy the path of the selected repository's clone",
+        "copy the path of a repository's clone",
     ),
     bind(
         "e",
@@ -351,7 +351,7 @@ pub const BINDINGS: &[Binding] = &[
         "r",
         Action::Rename,
         Scope::Views(ITEM),
-        "rename the selected stage, or edit a link, file or repository",
+        "rename the selected stage, or edit a resource",
     ),
     bind(
         "f",
@@ -460,7 +460,7 @@ pub const BINDINGS: &[Binding] = &[
         "y",
         Action::CopyLink,
         Scope::Views(ITEM),
-        "copy a noted: link, or the clone command of the selected repository",
+        "copy a noted: link, or a repository's clone command",
     ),
     bind(
         "Tab",
