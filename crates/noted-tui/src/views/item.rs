@@ -1268,7 +1268,11 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             _ => (),
         }
     } else if action == Action::UpdateRepository {
-        return None;
+        if state.shared.sync == crate::app::SyncIndicator::NoRemote {
+            state.shared.message = Some(Message::notice("this store has no remote"));
+            return Some(vec![]);
+        }
+        return Some(vec![Effect::Job(crate::worker::Job::Sync)]);
     }
     let graph_focus = state.item.graph_focus;
     let has_graph = graph_layout(state).is_some();
@@ -2752,11 +2756,8 @@ pub fn offers(state: &State, action: Action) -> bool {
             Some(resource) => resource.repository().is_some_and(|r| r.kind().is_ok()),
             None => detail.item.todo.is_some(),
         },
-        Action::UpdateRepository => state
-            .item
-            .repository()
-            .and_then(|resource| resource.repository())
-            .is_some_and(|r| r.kind().is_ok()),
+        // On a repository row `u` asks about git; on any other row it is the sync of every view.
+        Action::UpdateRepository => true,
         Action::AttachFile => state.item.on_resources(),
         Action::AddRepository if state.item.on_resources() && !state.item.graph_focus => true,
         Action::AddRepository => offers(state, Action::First),

@@ -1717,6 +1717,11 @@ impl Shared {
 }
 
 impl State {
+    /// The git job that runs, if any.
+    pub fn git_job(&self) -> Option<&crate::gitjob::Running> {
+        self.git.as_ref()
+    }
+
     /// Whether the frame needs an animation tick.
     pub fn animating(&self) -> bool {
         self.shared.sync == SyncIndicator::Syncing

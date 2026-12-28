@@ -229,7 +229,7 @@ rows, a repository 160x45 colour
 
 
 
- g add repo · r edit · p path · y command · e note · d remove · : commands · ? help
+ c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 rows, a repository 160x45 plain
@@ -276,7 +276,7 @@ rows, a repository 160x45 plain
 
 
 
- g add repo · r edit · p path · y command · e note · d remove · : commands · ? help
+ c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 rows, a repository 160x45 ascii
@@ -323,7 +323,7 @@ rows, a repository 160x45 ascii
 
 
 
- g add repo | r edit | p path | y command | e note | d remove | : commands | ? help
+ c clone | u update | s state | r edit | p path | y command | g add repo | e note | d remove | : commands | ? help
  noted  Cluster board  Item | Onboard new user: A. Lovelace
 
 rows, a repository 120x40 colour
@@ -365,7 +365,7 @@ rows, a repository 120x40 colour
 
 
 
- g add repo · r edit · p path · y command · e note · d remove · : commands · ? help
+ c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
 rows, a bad address 160x45 colour

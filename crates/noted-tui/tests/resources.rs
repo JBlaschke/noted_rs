@@ -9,8 +9,10 @@ use noted_core::{
     ops::{NewRepository, PinChange},
     repository::{HTTP_NOTICE, RepoInput, clone_dir_name},
 };
+use noted_git::GitFailure;
 use noted_tui::{
     Effect, Msg, State, ViewId,
+    gitjob::{GitAnswer, GitRequest},
     app::{OpOk, OpRequest, TextTarget, available, drive, perform, render_to_string, update},
     keymap::Action,
     views,
@@ -623,10 +625,27 @@ fn a_bad_stored_address_is_text_offers_only_r_e_d_and_is_written_back_byte_for_b
         Action::CopyPath,
         Action::CopyLink,
         Action::SetStatus,
+        Action::CancelReopen,
     ] {
         assert!(!offered(&scene, action), "{action:?}");
     }
-    for key in ["o", "O", "x", "p", "y", "s"] {
+    // `c`, `u` and `s` say why nothing happens and write nothing.
+    for key in ["c", "s", "u"] {
+        let before = documents(&scene.store);
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{key}");
+        assert_eq!(
+            message(&scene),
+            (
+                false,
+                "this address fails its check, so git is not run; r edits the address".into()
+            ),
+            "{key}"
+        );
+        assert_eq!(documents(&scene.store), before, "{key}");
+    }
+    for key in ["o", "O", "x", "p", "y"] {
         let before = (text(&scene), documents(&scene.store));
         let effects = press(&mut scene, key);
         assert!(effects.is_empty(), "{key}: {effects:?}");
@@ -1038,40 +1057,44 @@ fn c_on_a_repository_row_never_cancels_the_todo() {
         scene.state.shared.vim = vim;
         let before = documents(&scene.store);
         let state_before = todo_state(&scene);
-        for (name, said) in [
-            (
-                "noted source",
-                "not in this build yet: noted repo clone clones it, y copies the command",
-            ),
-            (
-                "example.org",
-                "not in this build yet: noted repo clone clones it, y copies the command",
-            ),
-            ("odd one", "not in this build yet"),
-        ] {
+        for (name, git) in [("noted source", true), ("example.org", true), ("odd one", false)] {
             select(&mut scene, name);
             scene.state.shared.message = None;
-            assert!(!offered(&scene, Action::CancelReopen), "{name}");
-            assert!(
-                !available(&scene.state)
-                    .iter()
-                    .any(|b| b.action == Action::CancelReopen),
-                "{name}"
-            );
-            // A second `y` would answer a question that must not be open.
-            for key in ["c", "y"] {
-                let effects = press(&mut scene, key);
-                if key == "c" {
-                    assert!(effects.is_empty(), "{name}: {effects:?}");
-                    assert!(scene.state.prompt.is_none(), "{name}");
-                    assert_eq!(message(&scene), (false, said.to_owned()), "{name}");
-                }
-                assert!(
-                    !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+            assert_eq!(offered(&scene, Action::CancelReopen), git, "{name}");
+            let effects = press(&mut scene, "c");
+            if git {
+                // The clone is a git job; nothing is written here, and no question is open.
+                let [Effect::Git(request)] = &effects[..] else {
+                    panic!("{name}: {effects:?}")
+                };
+                assert!(matches!(**request, GitRequest::Clone(..)), "{name}");
+                assert!(scene.state.prompt.is_none(), "{name}");
+                // The job is over before the next row's key.
+                let id = scene.state.git_job().unwrap().id;
+                update(
+                    &mut scene.state,
+                    Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+                );
+            } else {
+                assert!(effects.is_empty(), "{name}: {effects:?}");
+                assert!(scene.state.prompt.is_none(), "{name}");
+                assert_eq!(
+                    message(&scene),
+                    (
+                        false,
+                        "this address fails its check, so git is not run; r edits the address"
+                            .into()
+                    ),
                     "{name}"
                 );
             }
             assert!(!text(&scene).contains("cancel this todo"), "{name}");
+            // A second `y` would answer a question that must not be open.
+            let effects = press(&mut scene, "y");
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+                "{name}"
+            );
         }
         assert_eq!(documents(&scene.store), before, "vim {vim}");
         assert_eq!(todo_state(&scene), state_before, "vim {vim}");
@@ -1106,18 +1129,32 @@ fn c_on_a_link_a_file_and_a_stage_still_asks_to_cancel() {
 fn s_and_u_on_a_repository_row_write_nothing() {
     let mut scene = scene(&["full", "bad"], (160, 60), "\t\t\t");
     let before = documents(&scene.store);
-    for name in ["noted source", "odd one"] {
-        select(&mut scene, name);
-        let effects = press(&mut scene, "s");
-        assert!(effects.is_empty(), "{name}: {effects:?}");
-        assert!(scene.state.prompt.is_none(), "{name}");
-        // `u` is the global sync key: no remote is configured, so it only says so.
-        let effects = press(&mut scene, "u");
-        assert!(
-            !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
-            "{name}: {effects:?}"
-        );
-        assert!(scene.state.prompt.is_none(), "{name}");
+    select(&mut scene, "noted source");
+    // `s` is a local read through the git worker; the effect is a request, not a write.
+    let effects = press(&mut scene, "s");
+    let [Effect::Git(request)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert!(matches!(**request, GitRequest::Status(_)));
+    let id = scene.state.git_job().unwrap().id;
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+    );
+    // `u` asks first, and the question is the only effect of the key.
+    let effects = press(&mut scene, "u");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(text(&scene).contains("fetch main and pin its tip?"));
+    let effects = press(&mut scene, "n");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(scene.state.prompt.is_none());
+    assert!(scene.state.git_job().is_none());
+    // On the bad row the keys only say why.
+    select(&mut scene, "odd one");
+    for key in ["s", "u"] {
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{key}");
     }
     assert_eq!(documents(&scene.store), before);
 }

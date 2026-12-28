@@ -288,7 +288,7 @@ pub const BINDINGS: &[Binding] = &[
         "c",
         Action::CancelReopen,
         Scope::Views(ITEMS),
-        "cancel or reopen the todo; on a repository, clone it",
+        "cancel or reopen the todo, or clone a repo",
     ),
     bind(
         "n",
@@ -312,7 +312,7 @@ pub const BINDINGS: &[Binding] = &[
         "u",
         Action::UpdateRepository,
         Scope::Views(ITEM),
-        "update the selected repository: fetch and pin its tip (asks first)",
+        "update a repository (asks first), else sync",
     ),
     bind(
         "e",
@@ -398,7 +398,7 @@ pub const BINDINGS: &[Binding] = &[
         "s",
         Action::SetStatus,
         Scope::Views(ITEM),
-        "choose a stage status, save the selected file, or show the state of a repository's clone",
+        "stage status, save a file, or repo state",
     ),
     bind(
         "m",
@@ -725,7 +725,11 @@ pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> 
         .into_iter()
         .filter(|(b, _)| match b.scope {
             Scope::Views(_) => offers(state, b.action),
-            Scope::Global => visible_in_help(state, b) && !(typing && b.action == Action::Back),
+            Scope::Global => {
+                visible_in_help(state, b)
+                    && !(typing && b.action == Action::Back)
+                    && (b.action != Action::StopGit || state.git.is_some())
+            }
         })
         .collect()
 }
@@ -743,8 +747,11 @@ pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
         return state.sync.can_act_on_selection();
     }
     match binding.action {
-        Action::SyncNow => state.shared.sync != crate::app::SyncIndicator::NoRemote,
-        Action::StopGit => state.git.is_some(),
+        // In the Item view `u` is the repository update, which syncs on any other row.
+        Action::SyncNow => {
+            state.shared.sync != crate::app::SyncIndicator::NoRemote
+                && state.view != ViewId::Item
+        }
         _ => true,
     }
 }

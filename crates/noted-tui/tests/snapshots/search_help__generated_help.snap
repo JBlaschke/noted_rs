@@ -17,7 +17,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          A: add a note below this one                            │
  │          t: add a todo (asks for a workflow)                     │
  │          T: add a todo below this one                            │
- │          c: cancel or reopen the todo                            │
+ │          c: cancel or reopen the todo, or clone a repo           │
  │          r: rename                                               │
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
@@ -56,7 +56,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
+ │          X: stop git                                             │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -74,7 +74,7 @@ expression: "frames.join(\"\\n\\n\")"
  │     g Home: first row                                            │
  │      G End: last row                                             │
  │      Enter: open                                                 │
- │          c: cancel or reopen the todo                            │
+ │          c: cancel or reopen the todo, or clone a repo           │
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
  │      Space: tick the stage, or the next open stage               │
@@ -118,7 +118,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
+ │          X: stop git                                             │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -172,7 +172,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
+ │          X: stop git                                             │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -209,10 +209,11 @@ expression: "frames.join(\"\\n\\n\")"
  │          A: add a note below this one                            │
  │          t: add a todo (asks for a workflow)                     │
  │          T: add a todo below this one                            │
- │          c: cancel or reopen the todo                            │
+ │          c: cancel or reopen the todo, or clone a repo           │
  │          n: choose stage needs                                   │
  │          g: first row; on Resources, add a repository            │
  │          p: copy the path of a repository's clone                │
+ │          u: update a repository (asks first), else sync          │
  │     h Left: Stages graph: go to the previous layer               │
  │    l Right: Stages graph: go to the next layer                   │
  │          r: rename the selected stage, or edit a resource        │
@@ -220,7 +221,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
  │      Space: mark the selected stage done                         │
- │          s: choose a stage status, or save the selected file     │
+ │          s: stage status, save a file, or repo state             │
  │          J: move the selected stage down                         │
  │          K: move the selected stage up                           │
  │          d: delete the selected stage or resource (asks first)   │
@@ -252,8 +253,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
- │                                                                  │
+ │          X: stop git                                             │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -294,7 +294,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
+ │          X: stop git                                             │
  │                                                                  │
  │                                                                  │
  │                                                                  │
