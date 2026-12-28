@@ -212,10 +212,16 @@ pub fn report_sentence(report: &GitReport, running: &Running) -> String {
             "the pin {} could not be fetched; the clone is not at the pin; noted repo update pins the tip",
             short(running.pin.as_deref().unwrap_or_default())
         ),
-        GitReport::Updated(UpdateOutcome::Pinned { commit, moved: true }) => {
+        GitReport::Updated(UpdateOutcome::Pinned {
+            commit,
+            moved: true,
+        }) => {
             format!("pinned {}; the clone moved to it", short(commit))
         }
-        GitReport::Updated(UpdateOutcome::Pinned { commit, moved: false }) => {
+        GitReport::Updated(UpdateOutcome::Pinned {
+            commit,
+            moved: false,
+        }) => {
             format!("pinned {}; the clone is at it", short(commit))
         }
         GitReport::Updated(UpdateOutcome::AlreadyTip) => "the pin is already the tip".to_owned(),
@@ -233,7 +239,9 @@ pub fn wrote_pin(report: &GitReport) -> bool {
     matches!(
         report,
         GitReport::Cloned(CloneOutcome::Cloned { pinned: true, .. })
-            | GitReport::Updated(UpdateOutcome::Pinned { .. } | UpdateOutcome::PinnedNotMoved { .. })
+            | GitReport::Updated(
+                UpdateOutcome::Pinned { .. } | UpdateOutcome::PinnedNotMoved { .. }
+            )
     )
 }
 
@@ -279,7 +287,9 @@ struct Job {
 type Cancels = Arc<Mutex<HashMap<u64, Cancel>>>;
 
 fn locked(cancels: &Cancels) -> MutexGuard<'_, HashMap<u64, Cancel>> {
-    cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    cancels
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The second thread: one [`GitRequest`] at a time. Dropping it stops the job that runs and waits
@@ -392,30 +402,16 @@ fn run_job(
                 mode: Mode::Batch,
                 ..*options
             };
-            noted_git::clone_repository(
-                runner,
-                store,
-                target,
-                options,
-                &job.cancel,
-                &mut progress,
-            )
-            .map(GitReport::Cloned)
+            noted_git::clone_repository(runner, store, target, options, &job.cancel, &mut progress)
+                .map(GitReport::Cloned)
         }
         GitRequest::Update(target, options) => {
             let options = UpdateOptions {
                 mode: Mode::Batch,
                 ..options.clone()
             };
-            noted_git::update_repository(
-                runner,
-                store,
-                target,
-                options,
-                &job.cancel,
-                &mut progress,
-            )
-            .map(GitReport::Updated)
+            noted_git::update_repository(runner, store, target, options, &job.cancel, &mut progress)
+                .map(GitReport::Updated)
         }
         GitRequest::Status(target) => {
             noted_git::inspect(runner, store.dir(), target, &job.cancel).map(GitReport::State)

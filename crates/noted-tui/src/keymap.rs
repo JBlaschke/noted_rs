@@ -749,8 +749,7 @@ pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
     match binding.action {
         // In the Item view `u` is the repository update, which syncs on any other row.
         Action::SyncNow => {
-            state.shared.sync != crate::app::SyncIndicator::NoRemote
-                && state.view != ViewId::Item
+            state.shared.sync != crate::app::SyncIndicator::NoRemote && state.view != ViewId::Item
         }
         _ => true,
     }

@@ -16,11 +16,11 @@ expression: "format!(\"{colour}\\n\\n{styles}\")"
  │          A: add a note below this one                                                  3: board                                                            │
  │          t: add a todo (asks for a workflow)                                           4: workflows                                                        │
  │          T: add a todo below this one                                                  /: filter the items                                                 │
- │          c: cancel or reopen the todo                                                  S: sync                                                             │
+ │          c: cancel or reopen the todo, or clone a repo                                 S: sync                                                             │
  │          r: rename                                                                     ?: help                                                             │
  │          e: edit body                                                           : Ctrl-P: commands                                                         │
  │          E: edit in $EDITOR                                                            q: quit                                                             │
- │      Space: tick the stage, or the next open stage                                                                                                         │
+ │      Space: tick the stage, or the next open stage                                     X: stop git                                                         │
  │          s: choose a stage status                                                                                                                          │
  │          m: move to a new parent                                                                                                                           │
  │          J: move down among siblings                                                                                                                       │
@@ -196,7 +196,7 @@ expression: "format!(\"{colour}\\n\\n{styles}\")"
 14:2..3 Reset/Reset NONE ""
 14:3..5 Cyan/Reset NONE ""
 14:5..15 Reset/Reset DIM "       c:"
-14:15..81 Reset/Reset NONE "cancel or reopen the todo"
+14:15..81 Reset/Reset NONE "cancel or reopen the todo, or clone a repo"
 14:81..83 Cyan/Reset NONE ""
 14:83..93 Reset/Reset DIM "       S:"
 14:93..158 Reset/Reset NONE "sync"
@@ -240,7 +240,10 @@ expression: "format!(\"{colour}\\n\\n{styles}\")"
 18:2..3 Reset/Reset NONE ""
 18:3..5 Cyan/Reset NONE ""
 18:5..15 Reset/Reset DIM "   Space:"
-18:15..158 Reset/Reset NONE "tick the stage, or the next open stage"
+18:15..81 Reset/Reset NONE "tick the stage, or the next open stage"
+18:81..83 Cyan/Reset NONE ""
+18:83..93 Reset/Reset DIM "       X:"
+18:93..158 Reset/Reset NONE "stop git"
 18:158..159 Cyan/Reset NONE "│"
 18:159..160 Reset/Reset NONE ""
 19:0..1 Reset/Reset NONE ""

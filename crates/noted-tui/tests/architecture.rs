@@ -1654,3 +1654,201 @@ fn sync_offers_only_pages_that_can_scroll_and_replays_the_same_distance() {
     }
     assert!(offers(&state, Action::PageUp) && !offers(&state, Action::PageDown));
 }
+
+// WP-177b: the git worker, with runners that start no process.
+mod git_worker {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
+    };
+    use std::time::Duration;
+
+    use noted_core::{Hash, ItemId};
+    use noted_git::{
+        CallKind, Cancel, CloneOptions, GitCall, GitError, GitFailure, GitOutput, GitRunner, Mode,
+        Target,
+    };
+    use noted_tui::{
+        Msg,
+        gitjob::{GitRequest, GitWorker},
+    };
+
+    /// Answers the version call, then reports `lines` and waits for the cancel of the clone call.
+    struct Blocking {
+        lines: Vec<String>,
+        started: AtomicUsize,
+        returned: AtomicBool,
+    }
+
+    impl Blocking {
+        fn new(lines: &[&str]) -> Arc<Blocking> {
+            Arc::new(Blocking {
+                lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+                started: AtomicUsize::new(0),
+                returned: AtomicBool::new(false),
+            })
+        }
+    }
+
+    impl GitRunner for Blocking {
+        fn run(
+            &self,
+            call: &GitCall,
+            cancel: &Cancel,
+            line: &mut dyn FnMut(&str),
+        ) -> Result<GitOutput, GitError> {
+            if call.kind == CallKind::Version {
+                return Ok(GitOutput {
+                    code: Some(0),
+                    stdout: b"git version 2.39.5\n".to_vec(),
+                    stderr_tail: vec![],
+                });
+            }
+            self.started.fetch_add(1, Ordering::SeqCst);
+            for raw in &self.lines {
+                line(raw);
+            }
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.returned.store(true, Ordering::SeqCst);
+            Err(GitError::Stopped)
+        }
+    }
+
+    struct Panicking;
+
+    impl GitRunner for Panicking {
+        fn run(
+            &self,
+            _: &GitCall,
+            _: &Cancel,
+            _: &mut dyn FnMut(&str),
+        ) -> Result<GitOutput, GitError> {
+            panic!("git must not be run")
+        }
+    }
+
+    fn request(item: ItemId) -> GitRequest {
+        GitRequest::Clone(
+            Target {
+                item,
+                rid: "r4m7qa".into(),
+                address: "https://example.org/team/noted_rs.git".into(),
+                git_ref: Some("main".into()),
+                pin: None,
+                hash: Hash::of(b"x"),
+            },
+            CloneOptions {
+                depth: None,
+                max_bytes: None,
+                mode: Mode::Batch,
+            },
+        )
+    }
+
+    fn worker(runner: Arc<dyn GitRunner>) -> (GitWorker, Receiver<Msg>, ItemId, tempfile::TempDir) {
+        let (state, store, dir) = super::common::fixture("store-v12");
+        let item = state.shared.index.resolve("01M8RQKSEG").unwrap();
+        let (tx, rx) = mpsc::channel();
+        (GitWorker::spawn(store, runner, tx), rx, item, dir)
+    }
+
+    fn next(rx: &Receiver<Msg>) -> Msg {
+        rx.recv_timeout(Duration::from_secs(20)).expect("an answer")
+    }
+
+    #[test]
+    fn progress_is_cleaned_throttled_and_followed_by_the_answer_of_a_stop() {
+        let hostile = "Receiving objects: \u{1b}[2J 41%\u{202e}";
+        let lines: Vec<&str> = std::iter::repeat_n(hostile, 60).collect();
+        let runner = Blocking::new(&lines);
+        let (worker, rx, item, _dir) = worker(runner.clone());
+        worker.submit(7, request(item));
+        let Msg::GitProgress(7, first) = next(&rx) else {
+            panic!("the first message is a progress line")
+        };
+        assert!(
+            first.starts_with("Receiving objects:") && first.ends_with("41%"),
+            "{first:?}"
+        );
+        assert!(!first.contains(['\u{1b}', '\u{202e}']));
+        // A burst of 60 lines within a few milliseconds shows at most one more.
+        std::thread::sleep(Duration::from_millis(50));
+        worker.cancel(8);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !runner.returned.load(Ordering::SeqCst),
+            "another id stopped the job"
+        );
+        worker.cancel(7);
+        let mut progress = 1;
+        let answer = loop {
+            match next(&rx) {
+                Msg::GitProgress(7, _) => progress += 1,
+                Msg::GitDone(7, answer) => break answer,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(progress <= 3, "{progress} progress lines of 60");
+        assert!(
+            matches!(answer.result(), Err(GitFailure::Stopped)),
+            "{answer:?}"
+        );
+        assert!(answer.state().is_none());
+    }
+
+    #[test]
+    fn shutdown_stops_the_job_and_waits_for_it() {
+        let runner = Blocking::new(&["Receiving objects: 1%"]);
+        let (mut worker, rx, item, _dir) = worker(runner.clone());
+        worker.submit(1, request(item));
+        assert!(matches!(next(&rx), Msg::GitProgress(1, _)));
+        assert!(!runner.returned.load(Ordering::SeqCst));
+        worker.shutdown();
+        // The call has returned when shutdown does: no git of this process outlives it.
+        assert!(runner.returned.load(Ordering::SeqCst));
+        assert!(
+            matches!(next(&rx), Msg::GitDone(1, answer) if matches!(answer.result(), Err(GitFailure::Stopped)))
+        );
+        // A second shutdown, and a job after it, are harmless.
+        worker.shutdown();
+        worker.submit(2, request(item));
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn dropping_the_worker_stops_a_running_job_too() {
+        let runner = Blocking::new(&[]);
+        let (worker, rx, item, _dir) = worker(runner.clone());
+        worker.submit(1, request(item));
+        while runner.started.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(worker);
+        assert!(runner.returned.load(Ordering::SeqCst));
+        assert!(matches!(next(&rx), Msg::GitDone(1, _)));
+    }
+
+    #[test]
+    fn a_runner_that_panics_gives_a_failure_and_the_thread_goes_on() {
+        let (worker, rx, item, _dir) = worker(Arc::new(Panicking));
+        for id in [1, 2] {
+            worker.submit(id, request(item));
+            let Msg::GitDone(got, answer) = next(&rx) else {
+                panic!("an answer")
+            };
+            assert_eq!(got, id);
+            assert!(matches!(answer.result(), Err(GitFailure::Git(_))));
+        }
+    }
+
+    #[test]
+    fn an_idle_worker_runs_nothing_and_says_nothing() {
+        let (worker, rx, _store, _dir) = worker(Arc::new(Panicking));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        drop(worker);
+        assert!(rx.try_recv().is_err());
+    }
+}
