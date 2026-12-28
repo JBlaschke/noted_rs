@@ -897,7 +897,7 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                         .filter(|j| j.id == *id && !j.stopping && !shown_error)
                     {
                         let text = format!("{}: {line}", job.progress_label());
-                        state.shared.message = Some(Message::info(views::item::printable(&text)));
+                        state.shared.message = Some(Message::notice(views::item::printable(&text)));
                     }
                 }
                 Msg::GitDone(id, answer) => {
@@ -1008,7 +1008,7 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 if state.git.is_none() {
                     state.git_issued = state.git_issued.wrapping_add(1);
                     let running = crate::gitjob::Running::new(state.git_issued, &request);
-                    state.shared.message = Some(Message::info(views::item::printable(
+                    state.shared.message = Some(Message::notice(views::item::printable(
                         &running.progress_label(),
                     )));
                     state.git = Some(running);

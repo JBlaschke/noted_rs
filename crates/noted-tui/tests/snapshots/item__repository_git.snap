@@ -47,7 +47,7 @@ a clone runs, with progress 160x45 colour
 
 
  c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
- noted  Cluster board  Item · Onboard new user: A. Lovelace   ✓ cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
+ noted  Cluster board  Item · Onboard new user: A. Lovelace   • cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
 
 a clone runs, with progress 160x45 plain
  Onboard new user: A. Lovelace
@@ -94,7 +94,7 @@ a clone runs, with progress 160x45 plain
 
 
  c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
- noted  Cluster board  Item · Onboard new user: A. Lovelace   ✓ cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
+ noted  Cluster board  Item · Onboard new user: A. Lovelace   • cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
 
 a clone runs, with progress 160x45 ascii
  Onboard new user: A. Lovelace
@@ -141,7 +141,7 @@ a clone runs, with progress 160x45 ascii
 
 
  c clone | u update | s state | r edit | p path | y command | g add repo | e note | d remove | : commands | ? help
- noted  Cluster board  Item | Onboard new user: A. Lovelace  ok cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
+ noted  Cluster board  Item | Onboard new user: A. Lovelace   * cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
 
 a clone runs, with progress 120x40 colour
  Onboard new user: A. Lovelace
@@ -181,7 +181,7 @@ a clone runs, with progress 120x40 colour
 
 
 
- ✓ cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
+ • cloning example.org/team/noted_rs.git: Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s
  c clone · u update · s state · r edit · p path · y command · g add repo · e note · d remove · : commands · ? help
  noted  Cluster board  Item · Onboard new user: A. Lovelace
 
