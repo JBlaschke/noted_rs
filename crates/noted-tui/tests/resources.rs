@@ -1597,6 +1597,39 @@ fn a_finished_job_says_what_it_did_and_asks_for_the_reload_that_shows_the_clone(
 }
 
 #[test]
+fn c_s_and_u_carry_the_hash_as_drawn_not_the_one_that_the_index_holds_now() {
+    // The index can be newer than the drawn item; each request names the revision that was shown.
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let drawn = scene.state.shared.index.get(&scene.id).unwrap().hash;
+    let asked_u = press(&mut scene, "u");
+    assert!(asked_u.is_empty(), "u asks first: {asked_u:?}");
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.index = noted_tui::app::snapshot(&scene.store).unwrap().index;
+    let newer = scene.state.shared.index.get(&scene.id).unwrap().hash;
+    assert_ne!(newer, drawn, "the index moved on");
+    for (keys, kind) in [
+        ("y", GitKind::Update),
+        ("c", GitKind::Clone),
+        ("s", GitKind::Status),
+    ] {
+        let request = git_request(&press(&mut scene, keys));
+        assert_eq!(request.kind(), kind);
+        assert_eq!(request.target().hash, drawn, "{keys}");
+        let id = job_id(&scene);
+        update(
+            &mut scene.state,
+            Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+        );
+    }
+}
+
+#[test]
 fn opening_the_item_again_drops_the_checked_line() {
     let mut scene = scene(&["full"], (160, 60), "\t\t\t");
     select(&mut scene, "noted source");
