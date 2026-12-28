@@ -1762,7 +1762,8 @@ mod git_worker {
     #[test]
     fn progress_is_cleaned_throttled_and_followed_by_the_answer_of_a_stop() {
         let hostile = "Receiving objects: \u{1b}[2J 41%\u{202e}";
-        let lines: Vec<&str> = std::iter::repeat_n(hostile, 60).collect();
+        let mut lines: Vec<&str> = vec!["Cloning into '/store/.noted/repos/.new-x'..."];
+        lines.extend(std::iter::repeat_n(hostile, 60));
         let runner = Blocking::new(&lines);
         let (worker, rx, item, _dir) = worker(runner.clone());
         worker.submit(7, request(item));

@@ -395,7 +395,8 @@ fn run_job(
     let mut throttle = Throttle::default();
     let mut progress = |raw: &str| {
         let line = clean_line(raw);
-        if !line.is_empty() && throttle.allow(Instant::now()) {
+        // `Cloning into '/path/of/the/store/...'` says nothing that the label does not.
+        if !line.is_empty() && !line.starts_with("Cloning into") && throttle.allow(Instant::now()) {
             let _ = results.send(Msg::GitProgress(id, line));
         }
     };
