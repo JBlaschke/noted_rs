@@ -1371,6 +1371,16 @@ fn reload(scene: &mut Scene) -> Vec<Effect> {
     )
 }
 
+/// A reload and the loads it asks for, carried out.
+fn reload_and_load(scene: &mut Scene) {
+    for effect in reload(scene) {
+        if matches!(effect, Effect::LoadItem(_)) {
+            let reply = perform(&scene.store, "fixture", &effect).unwrap();
+            update(&mut scene.state, reply);
+        }
+    }
+}
+
 #[test]
 fn nothing_but_c_u_and_s_on_a_repository_row_makes_a_git_effect() {
     // R1 (TUI half): no timer, reload, view change, item open, sync result or paste runs git.
@@ -1579,13 +1589,137 @@ fn a_finished_job_says_what_it_did_and_asks_for_the_reload_that_shows_the_clone(
         )),
         "{frame}"
     );
-    // The reload that follows does not wipe the line; opening the item again does.
+    // The reload that the job asked for does not wipe the line; the next one does.
     reload(&mut scene);
+    assert!(text(&scene).contains("(checked just now)"));
+    reload(&mut scene);
+    assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn opening_the_item_again_drops_the_checked_line() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
     assert!(text(&scene).contains("(checked just now)"));
     let id = scene.id;
     update(&mut scene.state, Msg::OpenItem(id));
-    reload(&mut scene);
+    reload_and_load(&mut scene);
     assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn a_status_answer_is_dropped_by_the_first_reload_since_none_was_its_own() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "s"));
+    let id = job_id(&scene);
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(
+            id,
+            GitAnswer::new(Ok(GitReport::State(at_pin_state())), None),
+        ),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(text(&scene).contains("(checked just now)"));
+    reload_and_load(&mut scene);
+    assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn a_reload_that_lands_before_the_answer_does_not_use_up_the_one_that_the_job_asked_for() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    reload_and_load(&mut scene);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    reload_and_load(&mut scene);
+    assert!(text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn the_reload_that_a_job_asked_for_still_drops_a_line_whose_stored_values_it_changed() {
+    // A bare repository has no pin, so each change below is the only one that differs.
+    let changes: [(&str, fn(&Scene, &str)); 4] = [
+        ("nothing", |_, _| ()),
+        ("the address", |scene, rid| {
+            ops::edit_repository(
+                &scene.store,
+                &scene.id,
+                rid,
+                ops::RepositoryPatch {
+                    address: Some("git@example.org:team/moved.git".into()),
+                    ..Default::default()
+                },
+                expect(scene),
+                "fixture",
+            )
+            .unwrap();
+        }),
+        ("the branch", |scene, rid| {
+            ops::edit_repository(
+                &scene.store,
+                &scene.id,
+                rid,
+                ops::RepositoryPatch {
+                    git_ref: Some(Some("release".into())),
+                    ..Default::default()
+                },
+                expect(scene),
+                "fixture",
+            )
+            .unwrap();
+        }),
+        ("the pin", |scene, rid| {
+            pin(scene, rid, "git@example.org:team/other.git", None);
+        }),
+    ];
+    for (what, change) in changes {
+        let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+        select(&mut scene, "example.org");
+        git_request(&press(&mut scene, "c"));
+        let id = job_id(&scene);
+        let rid = resources_of(&scene)
+            .into_iter()
+            .find(|r| r.repository().is_some())
+            .unwrap()
+            .id;
+        change(&scene, &rid);
+        let report = GitReport::Cloned(CloneOutcome::Cloned {
+            commit: PIN.into(),
+            pinned: false,
+        });
+        let effects = update(
+            &mut scene.state,
+            Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+        );
+        assert_eq!(effects, [Effect::Reload], "{what}");
+        reload_and_load(&mut scene);
+        assert_eq!(
+            text(&scene).contains("(checked just now)"),
+            what == "nothing",
+            "{what}: {}",
+            text(&scene)
+        );
+    }
 }
 
 #[test]

@@ -211,9 +211,12 @@ pub struct ItemState {
     graph_focus: bool,
     /// The message of a repository write that the reload it causes must not replace.
     keep_message: bool,
-    /// What `s`, `c` or `u` of this session found in a clone, shown until the repository row
-    /// changes or the item is opened again.
+    /// What `s`, `c` or `u` of this session found in a clone. It is shown while the stored values
+    /// it was read for are the ones drawn, and it survives one reload: the one that the finished
+    /// job asked for (`keep_checked`). Any other reload, and opening the item again, drops it.
     checked: Option<Checked>,
+    /// The next reload is the one that the job which set `checked` asked for.
+    keep_checked: bool,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
@@ -544,6 +547,9 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::Reloaded(_) => {
+            if !std::mem::take(&mut state.item.keep_checked) {
+                state.item.checked = None;
+            }
             let id = state.item.id?;
             let hash = state.shared.index.get(&id).map(|e| e.hash);
             if let Some(detail) = &state.item.detail
@@ -1228,6 +1234,7 @@ pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> V
                     pin: noted_pin_after(report, &job),
                     state: read.clone(),
                 });
+                state.item.keep_checked = !effects.is_empty();
             }
             state.item.keep_message = wrote_pin(report) && drawn_as_started(state, &job);
             state.shared.message = Some(Message::info(printable(&report_sentence(report, &job))));
