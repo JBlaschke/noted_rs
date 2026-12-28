@@ -108,6 +108,8 @@ struct StoredRepository {
     shown: String,
     address: String,
     git_ref: Option<String>,
+    /// The first seven characters of the stored pin, cleaned for drawing.
+    pin: Option<String>,
     title: Option<String>,
 }
 
@@ -875,9 +877,24 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
                 state.shared.message =
                     Some(Message::info("nothing written; the link is unchanged"));
             }
-            if let Some(message) = repository_message(&done.request, ok) {
+            let had_pin = match &done.request {
+                OpRequest::EditRepository { resource, .. } => {
+                    state.item.detail.as_ref().is_some_and(|d| {
+                        d.item
+                            .resources
+                            .iter()
+                            .find(|r| r.id == *resource)
+                            .and_then(|r| r.repository())
+                            .is_some_and(|r| r.pin.is_some())
+                    })
+                }
+                _ => false,
+            };
+            if let Some(message) = repository_message(&done.request, ok, had_pin) {
                 state.shared.message = Some(message);
-                state.item.keep_message = true;
+                // The reload that the write causes must not replace the message; when nothing
+                // was written no reload comes and a later one is not hidden.
+                state.item.keep_message = !ok.changes.is_empty();
             }
             None
         }
@@ -937,12 +954,24 @@ fn repository_address_prompt(repository: &RepositoryPrompt) -> Prompt {
 }
 
 fn repository_title_prompt(repository: &RepositoryPrompt) -> Prompt {
-    Prompt::line(
-        OWNER,
-        "repository_title",
-        "repository title (empty: none)",
-        &repository.title,
-    )
+    let label = match dropped_pin(repository) {
+        Some(pin) => format!("repository title (empty: none); the pin {pin} will be dropped"),
+        None => "repository title (empty: none)".to_owned(),
+    };
+    Prompt::line(OWNER, "repository_title", &label, &repository.title)
+}
+
+/// The pin that saving would drop: the stored one, when the address or the branch changes.
+fn dropped_pin(repository: &RepositoryPrompt) -> Option<String> {
+    let pin = repository.stored.as_ref()?.pin.clone()?;
+    match repository_request(repository) {
+        Ok(Some(OpRequest::EditRepository { patch, .. }))
+            if patch.address.is_some() || patch.git_ref.is_some() =>
+        {
+            Some(pin)
+        }
+        _ => None,
+    }
 }
 
 /// The request that the two answers make, `None` when an edit changes nothing, or what is wrong
@@ -981,7 +1010,11 @@ fn repository_request(repository: &RepositoryPrompt) -> Result<Option<OpRequest>
 }
 
 /// The message of a repository op that worked; an `http` address ends it with `HTTP_NOTICE`.
-fn repository_message(request: &OpRequest, ok: &crate::app::OpOk) -> Option<Message> {
+fn repository_message(
+    request: &OpRequest,
+    ok: &crate::app::OpOk,
+    had_pin: bool,
+) -> Option<Message> {
     let (done, address) = match request {
         OpRequest::AddRepository { input, .. } => ("repository added", Some(&input.address)),
         OpRequest::EditRepository { patch, .. } if ok.changes.is_empty() => {
@@ -992,11 +1025,18 @@ fn repository_message(request: &OpRequest, ok: &crate::app::OpOk) -> Option<Mess
         OpRequest::EditRepository { patch, .. } => ("repository changed", patch.address.as_ref()),
         _ => return None,
     };
+    let mut done = done.to_owned();
+    if let OpRequest::EditRepository { patch, .. } = request
+        && (patch.address.is_some() || patch.git_ref.is_some())
+        && had_pin
+    {
+        done.push_str("; the pin was dropped; noted repo update pins again");
+    }
     let http = address.is_some_and(|a| check_address(a) == Ok(AddressKind::Http));
     Some(Message::info(if http {
         format!("{done}; {HTTP_NOTICE}")
     } else {
-        done.to_owned()
+        done
     }))
 }
 
@@ -1283,6 +1323,10 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                         shown: shown.clone(),
                         address: stored.address.to_owned(),
                         git_ref: stored.git_ref.map(str::to_owned),
+                        pin: stored
+                            .pin
+                            .map(|p| printable(p).chars().take(7).collect::<String>())
+                            .filter(|p| !p.is_empty()),
                         title: resource.title.clone(),
                     }),
                     address: shown,

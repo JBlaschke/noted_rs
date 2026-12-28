@@ -580,7 +580,13 @@ fn r_prefills_the_address_with_the_branch_and_sends_only_what_changed() {
     let stored = titled(&scene, "noted source");
     assert_eq!(stored.git_ref.as_deref(), Some("v2"));
     assert_eq!(stored.git_pin, None, "a moved branch drops the pin");
-    assert_eq!(message(&scene), (false, "repository changed".into()));
+    assert_eq!(
+        message(&scene),
+        (
+            false,
+            "repository changed; the pin was dropped; noted repo update pins again".into()
+        )
+    );
 }
 
 #[test]
@@ -1007,6 +1013,12 @@ fn item_repository_prompt_frames() {
     );
     frames("edit, address", &ALL, "\t\t\tjr", &mut out);
     frames("remove", &ALL, "\t\t\tjd", &mut out);
+    frames(
+        "edit, title, pin dropped",
+        &ALL,
+        "\t\t\tjr\u{8}\u{8}\u{8}\u{8}v2\n",
+        &mut out,
+    );
     snapshot("repository_prompts", out);
 }
 
@@ -1157,4 +1169,71 @@ fn a_hostile_link_title_is_cleaned_in_the_editor_title_too() {
     let frame = text(&scene);
     assert!(frame.contains("abcdefghij"), "{frame}");
     assert!(clean(&frame), "editor title: {frame:?}");
+}
+
+const PIN_DROPPED: &str = "the pin 4f0b6a5 will be dropped";
+const PIN_WAS_DROPPED: &str =
+    "repository changed; the pin was dropped; noted repo update pins again";
+
+#[test]
+fn a_changed_address_or_branch_says_the_pin_goes_before_and_after_the_save() {
+    // The branch changes.
+    let mut scene = scene_with_one();
+    keys(&mut scene, "r\u{8}\u{8}\u{8}\u{8}v2\n");
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(frame.contains(PIN_DROPPED), "{frame}");
+    // The sentence fits the narrowest drawn size too.
+    let narrow = render_to_string(&scene.state, 80, 24);
+    assert!(narrow.contains(PIN_DROPPED), "{narrow}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(titled(&scene, "noted source").git_pin, None);
+    assert_eq!(message(&scene), (false, PIN_WAS_DROPPED.to_owned()));
+    // The reload that follows does not replace it.
+    keys(&mut scene, "");
+    assert_eq!(message(&scene), (false, PIN_WAS_DROPPED.to_owned()));
+
+    // The address changes, to an `http` one: the notice ends the message.
+    let mut scene = scene_with_one();
+    let erase = "\u{8}".repeat(FULL.len() + "#main".len());
+    keys(&mut scene, &format!("r{erase}http://example.org/a/b.git\n"));
+    assert!(text(&scene).contains(PIN_DROPPED));
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(
+        message(&scene),
+        (false, format!("{PIN_WAS_DROPPED}; {HTTP_NOTICE}"))
+    );
+}
+
+#[test]
+fn a_title_only_edit_of_a_pinned_repository_says_nothing_of_the_pin_and_keeps_it() {
+    let mut scene = scene_with_one();
+    let erase = "\u{8}".repeat("noted source".len());
+    keys(&mut scene, &format!("r\n{erase}renamed"));
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(!frame.contains("will be dropped"), "{frame}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    let stored = titled(&scene, "renamed");
+    assert_eq!(stored.git_pin.as_deref(), Some(PIN));
+    assert_eq!(message(&scene), (false, "repository changed".to_owned()));
+}
+
+#[test]
+fn an_address_change_without_a_pin_says_nothing_of_a_pin() {
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\tj");
+    keys(&mut scene, "r2\n");
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(!frame.contains("will be dropped"), "{frame}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(message(&scene), (false, "repository changed".to_owned()));
 }
