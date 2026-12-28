@@ -1357,7 +1357,8 @@ The third line is **built without git** (R1): the pin from the item, and `clone 
 device` or `no clone on this device · c clones it` from `Snapshot.clone_dirs` (a `readdir` of
 `.noted/repos` that the worker's snapshot makes, §8.2; it is the same call that `doctor` makes).
 After an `s`, `c` or `u` in this session the line shows the state sentence of §7.1 instead, with
-`(checked just now)` until the next reload of the item. The row's kind word is `repo`. A
+`(checked just now)` until the next reload of the item (not counting the reload that the finished
+job itself asks for). The row's kind word is `repo`. A
 stored value that fails its check is drawn as text with `this address fails its check: …` and no
 action but `r`, `e` and `d` is offered.
 
@@ -1401,7 +1402,7 @@ apart, as it does for `x`).
   can be stopped from another view. A stopped clone removes `.new-ITEMID-RID` (§5.3) and says
   `stopped; nothing was kept`.
 * **The result.** `GitDone` shows the report in the status line (`cloned at 4f0b6a5 (main);
-  pinned`), asks for `Effect::Reload` when the pin was written, and stores the `CloneState` of
+  pinned`), asks for `Effect::Reload` after every finished `c` or `u` (as built, WP-177b), and stores the `CloneState` of
   the answer in the view's state. A stale pin write reloads the item and says `changed meanwhile;
   nothing was written; press u again`.
 * **A password while the TUI owns the terminal.** git never asks: the child has stdin

@@ -4528,8 +4528,9 @@ pub enum Effect { ..,
     CancelGit(u64),                       // sets the job's Cancel
 }
 pub enum Msg { ..,
-    GitProgress(u64, String),             // a cleaned line (`clean_line`), at most ten a second
-    GitDone(u64, Result<GitReport, GitFailure>),
+    GitProgress(u64, String),             // a cleaned line (`clean_line`, then the view's `printable`), at most ten a second
+    GitDone(u64, GitAnswer),              // gitjob.rs: the action's Result<GitReport, GitFailure> behind an Arc (Msg stays
+                                          // Clone + PartialEq) and the CloneState read after a `c` or `u` that worked
 }
 ```
 
@@ -4538,12 +4539,13 @@ pub enum Msg { ..,
 only builds the request from the typed texts and the item's hash as drawn. **A git request is
 not a store job:** `noted-tui/src/gitjob.rs` holds `GitWorker`, a second thread that takes one
 `GitRequest` at a time (a clone of twenty minutes must not stop every save behind it on the one
-thread of `Worker::spawn`), built by `lib.rs` with `Arc<dyn GitRunner>` (`RealGit`; tests pass
-`FakeGit`; `TuiOptions` does not change). `update` never produces `Effect::Git` for `Msg::Tick`,
+thread of `Worker::spawn`), built by `app::run` with `GitWorker::spawn(store, runner, results)` and
+an `Arc<dyn GitRunner>` (`RealGit`; tests pass `FakeGit`; `TuiOptions` does not change). `update` never produces `Effect::Git` for `Msg::Tick`,
 `Msg::Reloaded`, a view change, the opening of an item, a sync result or a paste: only the keys of
 §9 "Resources (M12)" do (R1, tested with a `FakeGit` that panics when called). The `Target` is built
 by `update` from the item as drawn (its address, reference, pin and `hash`); the worker never reads
-an item again. A stale pin write comes back as `GitFailure::Stale`; the view reloads the item and
+an item again. After a `c` or `u` that worked, the same job calls `inspect` once (local calls only,
+still on the key that was pressed), and that `CloneState` travels in the `GitAnswer`. A stale pin write comes back as `GitFailure::Stale`; the view reloads the item and
 says so. The move prompt, `OpRequest::Move` and the stage requests are the ones that exist.
 The TUI does not open a repository's address in a browser (M12 has no web address, Q48).
 
@@ -6903,7 +6905,8 @@ says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
-* The terminal is restored on exit, on panic, on Ctrl-C and on process-directed Unix SIGINT.
+* The terminal is restored on exit, on panic, on Ctrl-C and on process-directed Unix SIGINT (from
+  M12 also on SIGTERM and SIGHUP: §9 "Resources (M12)", "Leaving while git runs").
   The input loop never waits for a snapshot: journal notifications and explicit reloads are
   coalesced on a background store worker. A failed read remains pending for a paced retry,
   including when no further journal notification arrives. Only the read is retried.
@@ -6987,7 +6990,8 @@ The kind word is `repo`; the title is the title, else the host. The third line i
 without git** (R1): the pin from the item, and `clone on this device` or `no clone on this device ·
 c clones it` from `Snapshot.clone_dirs`. After an `s`, `c` or `u` of this session the line shows
 the state sentence of `CloneState` instead, with `(checked just now)` until the next reload of the
-item. A stored value that fails its check is drawn as text with `this address fails its check: …`
+item (the one reload that the finished job itself asks for does not count, unless it changed the
+address, the branch or the pin that the sentence was read for). A stored value that fails its check is drawn as text with `this address fails its check: …`
 and no action except `r`, `e` and `d` is offered. The panel's empty line reads `No resources. a
 adds a link, g a repository, f attaches a file.` With the panel focused, each key is an entry of
 the command section only while its `offers` is true, and each request carries the item's hash as
@@ -7011,10 +7015,19 @@ stale hash reloads the item and says `changed meanwhile`. **Git while the TUI ru
 one git job at a time (a second press says `git is busy (Esc stops it)`), on the `GitWorker` of
 §5.6; the status line shows the cleaned progress (`cloning example.org:team/noted_rs.git:
 Receiving objects 41%`); `Esc` with the panel focused cancels it (a prompt, an editor or a pop-up
-gets `Esc` first), and the command section has `Stop git` while a job runs, so it can be stopped
-from another view; a stopped clone removes its `.new-` directory and says `stopped; nothing was
-kept`. `GitDone` shows the report in the status line and asks for `Effect::Reload` when the pin was
-written. **Git never asks for a password here:** the child is in batch mode (stdin `/dev/null`,
+gets `Esc` first), and the command section has `Stop git` (the key `X`) while a job runs, so it can
+be stopped from another view; a stopped clone removes its `.new-` directory and says `stopped; nothing was
+kept`. `GitDone` shows the report in the status line and asks for `Effect::Reload` after every
+finished `c` or `u`, also one that wrote no pin (the list of clones is read with the snapshot). A
+running job and its progress are drawn as a notice and the report with the done marker; a progress
+line does not replace another action's error. The sentences are those of `noted repo` (§6), except
+that a pin that could not be fetched ends `u pins the tip`; `y` and `p` say what they copied.
+**Leaving while git runs:** `q`, `:q`, Ctrl-C, SIGTERM and SIGHUP cancel the job and wait for it
+before the process ends (`stopping git` is drawn first where the terminal still lives), so no `git`
+and no `.new-` directory is left. When the main loop does not see the signal within a second (a
+closed terminal), a signal thread stops git, restores the terminal and exits with 128 plus the
+signal; while the terminal is suspended for `$EDITOR` it only stops git, and `noted` waits for the
+editor, saves the edit and quits. **Git never asks for a password here:** the child is in batch mode (stdin `/dev/null`,
 no prompt, `BatchMode`), so nothing is written to or read from the TUI's terminal; the failure
 sentence ends in the command, and `y` copies it (Q46 offers suspending the TUI instead). In the
 Items view's preview `links()` lists no repository (it lists things to open, and M12 has no web
