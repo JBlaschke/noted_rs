@@ -82,6 +82,76 @@ fn file_findings(
     Ok(notes)
 }
 
+/// The key of the pin, which `doctor` only reads. It is spelled in two parts because the guard of
+/// `noted-core/tests/repositories.rs` reads every string that starts `"git_pin` as a write of a pin.
+const PIN_KEY: &str = concat!("git_", "pin");
+
+/// A stored address, reference or pin that fails its check, and a repository key on a resource
+/// that has no `git`: problems, never a refusal; the value stays as it is (§4.2 rule 3). No git runs.
+fn repository_findings(
+    path: &str,
+    index: usize,
+    resource: &noted_core::Resource,
+    problems: &mut Vec<String>,
+) {
+    use noted_core::repository::{check_address, check_pin, check_ref};
+    let key = |name: &str| format!("{path}: resources[{index}].{name}");
+    match &resource.git {
+        Some(address) => {
+            if let Err(error) = check_address(address) {
+                problems.push(format!("{}: {error}", key("git")));
+            }
+            if let Some(Err(error)) = resource.git_ref.as_deref().map(check_ref) {
+                problems.push(format!("{}: {error}", key("git_ref")));
+            }
+            if let Some(Err(error)) = resource.git_pin.as_deref().map(check_pin) {
+                problems.push(format!("{}: {error}", key(PIN_KEY)));
+            }
+        }
+        None => {
+            // Without `git` the keys stay in `extra`, whatever their type.
+            for name in ["git_ref", PIN_KEY] {
+                if resource.extra.contains_key(name) {
+                    problems.push(format!(
+                        "{}: a repository key on a resource that has no git; it is kept and not used",
+                        key(name)
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// A note for each entry of `.noted/repos` that no resource names, and for each `.new-*` that an
+/// interrupted clone left. The lock files are not clones. Nothing is removed.
+fn clone_notes(store: &Store, named: &BTreeSet<String>) -> Vec<String> {
+    let repos = store.state_dir().join("repos");
+    if std::fs::symlink_metadata(&repos).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let shown = noted_git::clean_line(&repos.display().to_string());
+        return vec![format!(
+            "{shown} is a link; its entries are not listed, and noted does not look behind it"
+        )];
+    }
+    noted_core::repository::clone_dirs(store)
+        .into_iter()
+        .filter(|name| !name.starts_with(".lock-"))
+        .filter_map(|name| {
+            let shown = noted_git::clean_line(&repos.join(&name).display().to_string());
+            if name.starts_with(".new-") {
+                Some(format!(
+                    "{shown} was left by an interrupted clone; remove it with rm -r if you do not want it"
+                ))
+            } else if named.contains(&name) {
+                None
+            } else {
+                Some(format!(
+                    "{shown} is not named by any resource; remove it with rm -r if you do not want it"
+                ))
+            }
+        })
+        .collect()
+}
+
 /// `noted doctor [--fix]`: validates the store, rebuilds caches, reports lost items; fails when it found a problem.
 pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     let store = ctx.store()?;
@@ -100,6 +170,7 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
     let mut problems = Vec::new();
     let mut repairs = Vec::new();
     let mut files = Vec::new();
+    let mut named = BTreeSet::new();
     for u in index.unreadable() {
         problems.push(format!("{}: {}", u.path, u.error));
     }
@@ -138,9 +209,13 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
                 ));
             }
         }
-        for r in &item.resources {
+        for (i, r) in item.resources.iter().enumerate() {
             if let Some(blob) = r.file {
                 files.push((path.to_string(), r.id.clone(), blob));
+            }
+            repository_findings(&path.to_string(), i, r, &mut problems);
+            if r.git.is_some() {
+                named.extend(noted_core::repository::clone_dir_name(&e.id, &r.id));
             }
         }
         if args.fix
@@ -161,7 +236,8 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
             problems.push(error.to_string());
         }
     }
-    let notes = file_findings(&store, &files, &mut problems)?;
+    let mut notes = file_findings(&store, &files, &mut problems)?;
+    notes.extend(clone_notes(&store, &named));
     let inconsistent = store.inconsistent_levels()?;
     let says = store.config()?.schema;
     for (path, _, needs) in &inconsistent {

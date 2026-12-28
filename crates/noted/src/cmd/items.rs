@@ -219,6 +219,34 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
     println!("{}", item.body);
     for r in item.resources {
         let title = r.title.as_deref().unwrap_or("");
+        if let Some(repo) = r.repository() {
+            let clean = noted_git::clean_line;
+            let mut line = format!(
+                "{} repo {} {}",
+                clean(&r.id),
+                clean(title),
+                clean(repo.address)
+            );
+            if let Some(git_ref) = repo.git_ref {
+                line.push_str(&format!(" branch {}", clean(git_ref)));
+            }
+            if let Some(pin) = repo.pin {
+                line.push_str(&format!(
+                    " pin {}",
+                    clean(pin).chars().take(7).collect::<String>()
+                ));
+            }
+            println!("{line}");
+            match (repo.kind(), repo.clone_command(&id, &r.id)) {
+                (Ok(_), Some(command)) => println!("  clone {command}"),
+                (Err(why), _) => println!(
+                    "  this address fails its check: {}",
+                    clean(&why.to_string())
+                ),
+                (Ok(_), None) => {}
+            }
+            continue;
+        }
         match r.file {
             None => println!("{} link {title} {}", r.id, r.url),
             Some(blob) => match store.blob_meta(&blob) {
@@ -373,6 +401,18 @@ pub fn unlink(ctx: &Context, args: &cli::UnlinkArgs) -> anyhow::Result<()> {
     if !ctx.global.quiet
         && let Some(r) = removed
     {
+        if let Some(repo) = r.repository() {
+            let name = r
+                .title
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .unwrap_or(repo.address);
+            println!(
+                "removed repository {}; a clone on a device stays there",
+                noted_git::clean_line(name)
+            );
+            return Ok(());
+        }
         let name = r
             .title
             .as_deref()
@@ -392,6 +432,15 @@ pub fn unlink(ctx: &Context, args: &cli::UnlinkArgs) -> anyhow::Result<()> {
 pub fn link(ctx: &Context, args: &cli::LinkArgs) -> anyhow::Result<()> {
     let (store, index) = ctx.store_and_index()?;
     let id = resolve(&index, &args.item)?;
+    let typed = args.url.trim();
+    let is_web = ["http://", "https://"].iter().any(|scheme| {
+        typed
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    });
+    if !is_web && noted_core::repository::check_address(typed).is_ok() {
+        anyhow::bail!("this is a repository address; use noted repo add");
+    }
     let new = NewResource {
         url: args.url.clone(),
         title: args.title.clone(),

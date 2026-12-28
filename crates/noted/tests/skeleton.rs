@@ -66,6 +66,12 @@ const IMPLEMENTED: &[&[&str]] = &[
     &["attach", "01JD00", "slides.pdf"],
     &["unlink", "01JD00", "r2k9vd"],
     &["archive", "01JD00"],
+    &["repo", "add", "01JD00", "OWNER/REPO"],
+    &["repo", "edit", "01JD00"],
+    &["repo", "clone", "01JD00"],
+    &["repo", "update", "01JD00"],
+    &["repo", "status", "01JD00"],
+    &["repo", "path", "01JD00"],
     &["workflow", "ls"],
     &["workflow", "new", "paper"],
     &["workflow", "edit", "paper"],
@@ -79,6 +85,7 @@ const IMPLEMENTED: &[&[&str]] = &[
 /// The command groups, which have a `--help` of their own.
 const GROUPS: &[&[&str]] = &[
     &["label"],
+    &["repo"],
     &["workflow", "stage", "paper"],
     &["remote"],
     &["conflicts"],
@@ -140,6 +147,7 @@ fn help_lists_the_commands_of_the_design() {
         "label",
         "board",
         "archive",
+        "repo",
         "workflow",
         "doctor",
         "server",

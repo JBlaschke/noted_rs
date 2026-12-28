@@ -14,6 +14,7 @@ mod cmd {
     pub mod init;
     pub mod items;
     pub mod label;
+    pub mod repo;
     pub mod serve;
     pub mod server_admin;
     pub mod sync;
@@ -63,11 +64,25 @@ impl Invocation {
         }
     }
 
-    fn schema_notice(&self) -> Option<&'static str> {
-        let (store, before) = self.observation.as_ref()?.get()?;
-        let after = store.config().ok()?.schema;
-        (*before == Some(1) && after == 2)
-            .then_some("noted: the store is now schema 2; noted 1.1 can no longer open it")
+    /// The notices for a schema that rose in this command: 2's first, then 3's.
+    fn schema_notices(&self) -> Vec<&'static str> {
+        let Some((store, Some(before))) = self.observation.as_ref().and_then(|cell| cell.get())
+        else {
+            return Vec::new();
+        };
+        let Some(after) = store.config().ok().map(|c| c.schema) else {
+            return Vec::new();
+        };
+        let mut notices = Vec::new();
+        if *before == 1 && after >= 2 {
+            notices.push("noted: the store is now schema 2; noted 1.1 can no longer open it");
+        }
+        if *before <= 2 && after >= 3 {
+            notices.push(
+                "noted: the store is now schema 3; versions of noted before this one can no longer open it",
+            );
+        }
+        notices
     }
 }
 
@@ -199,7 +214,7 @@ fn main() -> ExitCode {
 }
 
 fn finish(ctx: &Context, result: anyhow::Result<()>, mut stderr: impl FnMut(String)) -> ExitCode {
-    if let Some(notice) = ctx.global.schema_notice() {
+    for notice in ctx.global.schema_notices() {
         stderr(notice.into());
     }
     match result {
@@ -244,6 +259,7 @@ fn run(ctx: &Context, command: Option<Command>) -> anyhow::Result<()> {
         Command::Attach(args) => cmd::items::attach(ctx, &args),
         Command::Unlink(args) => cmd::items::unlink(ctx, &args),
         Command::Archive(args) => cmd::archive::archive(ctx, &args),
+        Command::Repo(args) => cmd::repo::repo(ctx, &args),
         Command::Workflow(args) => cmd::workflow::workflow(ctx, &args),
         Command::Doctor(args) => cmd::doctor::doctor(ctx, &args),
         Command::Server(args) => cmd::server_admin::server(ctx, &args),
