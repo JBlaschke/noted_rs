@@ -1215,7 +1215,11 @@ pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> V
     }
     match answer.result() {
         Ok(report) => {
-            if let Some(read) = answer.state() {
+            let read = answer.state().or(match report {
+                noted_git::GitReport::State(read) => Some(read),
+                _ => None,
+            });
+            if let Some(read) = read {
                 state.item.checked = Some(Checked {
                     item: job.item,
                     rid: job.rid.clone(),
@@ -2381,7 +2385,8 @@ fn repository_rows(
         Span::styled("repo  ", theme.dim()),
         Span::raw(theme.truncate(&repository_name(resource, repository), room)),
     ]);
-    let room = width.saturating_sub(2 + 4);
+    // `theme.detail` puts four cells before the text, five in ASCII.
+    let room = width.saturating_sub(2 + if theme.ascii { 5 } else { 4 });
     if repository.kind().is_err() {
         let text = format!(
             "this address fails its check: {}",
@@ -2400,8 +2405,14 @@ fn repository_rows(
             && c.pin.as_deref() == repository.pin
     });
     if let Some(checked) = checked {
-        let text = format!("{} (checked just now)", checked.state);
-        let text = theme.truncate(&printable(&text), room);
+        use unicode_width::UnicodeWidthStr;
+        // The mark stays whole; the sentence gives way.
+        const MARK: &str = " (checked just now)";
+        let sentence = printable(&checked.state.to_string());
+        let text = match room.checked_sub(MARK.width()).filter(|left| *left >= 12) {
+            Some(left) => format!("{}{MARK}", theme.truncate(&sentence, left)),
+            None => theme.truncate(&format!("{sentence}{MARK}"), room),
+        };
         return (head, address, Some(theme.detail(text)));
     }
     let mut text = String::new();

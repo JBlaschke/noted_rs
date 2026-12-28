@@ -967,12 +967,24 @@ fn stable(frame: &str) -> String {
 const ALL: [&str; 5] = ["full", "bare", "pinned", "bad", "file"];
 
 fn frames(name: &str, kinds: &[&str], script: &str, out: &mut String) {
+    frames_after(name, kinds, script, &|_| {}, out);
+}
+
+/// `frames`, with `setup` run on the scene after the keys.
+fn frames_after(
+    name: &str,
+    kinds: &[&str],
+    script: &str,
+    setup: &dyn Fn(&mut Scene),
+    out: &mut String,
+) {
     for (w, h) in [(160, 45), (120, 40)] {
         for mode in ["colour", "plain", "ascii"] {
             if mode != "colour" && (w, h) != (160, 45) {
                 continue;
             }
             let mut scene = scene(kinds, (w, h), script);
+            setup(&mut scene);
             scene.state.shared.theme.ascii = mode == "ascii";
             scene.state.shared.theme.no_color = mode == "plain";
             let frame = render_to_string(&scene.state, w, h);
@@ -1644,6 +1656,7 @@ fn a_status_answer_asks_for_no_reload_and_its_sentence_does_not_hide_the_next_on
     );
     assert!(effects.is_empty(), "{effects:?}");
     assert!(message(&scene).1.starts_with("at the pin"));
+    assert!(text(&scene).contains("(checked just now)"));
     // Nothing was reloaded, so no flag may wait for a reload that never changes the item.
     add(
         &scene,
@@ -1731,4 +1744,93 @@ fn a_reload_that_lands_before_the_answer_leaves_no_flag_behind() {
         message(&scene),
         (false, "item changed; reloading".to_owned())
     );
+}
+
+#[test]
+fn item_repository_git_frames() {
+    let mut out = String::new();
+    let run = |key: &'static str| move |scene: &mut Scene| drop(press(scene, key));
+    frames_after(
+        "a clone runs, with progress",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitProgress(
+                    id,
+                    "Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s".into(),
+                ),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a clone is being stopped",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            run("c")(scene);
+            run("\x1b")(scene);
+        },
+        &mut out,
+    );
+    frames_after("the question of u", &ALL, "\t\t\tj", &run("u"), &mut out);
+    frames_after(
+        "s, the state line",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "s");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitDone(
+                    id,
+                    GitAnswer::new(
+                        Ok(GitReport::State(CloneState::Behind {
+                            by: 3,
+                            flags: Default::default(),
+                        })),
+                        None,
+                    ),
+                ),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a failure",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            let failure = GitFailure::Git(
+            "fatal: unable to access 'https://example.org/team/noted_rs.git/': Failed to connect to example.org port 443".into(),
+        );
+            update(
+                &mut scene.state,
+                Msg::GitDone(id, GitAnswer::new(Err(failure), None)),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a clone was stopped",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+            );
+        },
+        &mut out,
+    );
+    snapshot("repository_git", out);
 }
