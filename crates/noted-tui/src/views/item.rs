@@ -1,6 +1,10 @@
 //! The item, its stages and its links.
 
+use crate::gitjob::{
+    GitAnswer, GitKind, GitRequest, Running, failure_sentence, report_sentence, wrote_pin,
+};
 use crate::widgets::panel::Panel;
+use crossterm::event::KeyCode;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
@@ -132,6 +136,8 @@ enum Pending {
     /// The bytes of a file that `s` saves.
     SaveFile(ItemId, Hash),
     RemoveResource(ItemId, Hash, String),
+    /// `u` asked whether to fetch and pin the tip; the target is the item as drawn.
+    UpdateRepository(Box<noted_git::Target>),
     Needs(StagePrompt, Vec<(String, String)>),
     Cancel(ItemId, Hash, bool),
     Tags(ItemId, Hash, Vec<String>),
@@ -156,6 +162,7 @@ impl Pending {
             | Self::RemoveResource(id, ..)
             | Self::FileTitle(id, ..)
             | Self::SaveFile(id, _) => Some(*id),
+            Self::UpdateRepository(target) => Some(target.item),
             Self::Link(link) => Some(link.item),
             Self::Repository(repository) => Some(repository.item),
             Self::File(file) => Some(file.item),
@@ -177,6 +184,17 @@ struct Draft {
     prompt: Prompt,
 }
 
+/// The state of a clone that a git job read just now, with the stored values it was read for.
+#[derive(Debug, Clone)]
+struct Checked {
+    item: ItemId,
+    rid: String,
+    address: String,
+    git_ref: Option<String>,
+    pin: Option<String>,
+    state: noted_git::CloneState,
+}
+
 /// The requested item and the exact revision presented for editing.
 #[derive(Debug, Clone, Default)]
 pub struct ItemState {
@@ -193,6 +211,9 @@ pub struct ItemState {
     graph_focus: bool,
     /// The message of a repository write that the reload it causes must not replace.
     keep_message: bool,
+    /// What `s`, `c` or `u` of this session found in a clone, shown until the repository row
+    /// changes or the item is opened again.
+    checked: Option<Checked>,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
@@ -318,10 +339,13 @@ impl ItemState {
                     ];
                 }
                 return &[
-                    (Action::AddRepository, "add repo"),
+                    (Action::CancelReopen, "clone"),
+                    (Action::UpdateRepository, "update"),
+                    (Action::SetStatus, "state"),
                     (Action::Rename, "edit"),
                     (Action::CopyPath, "path"),
                     (Action::CopyLink, "command"),
+                    (Action::AddRepository, "add repo"),
                     (Action::Edit, "note"),
                     (Action::Delete, "remove"),
                     (Action::NextTab, "region"),
@@ -373,7 +397,7 @@ impl ItemState {
             Action::AddStage => {
                 self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
             }
-            Action::SetStatus if self.file().is_some() => true,
+            Action::SetStatus if self.file().is_some() || self.repository().is_some() => true,
             Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds
             | Action::Rename
@@ -581,6 +605,20 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 Err(e) => Message::error(&e.message),
             });
         }
+        Msg::Key(key)
+            if key.code == KeyCode::Esc
+                && key.modifiers.is_empty()
+                && state.git.is_some()
+                && state.item.on_resources()
+                && !state.item.graph_focus =>
+        {
+            let job = state.git.as_ref()?;
+            return Some(if job.stopping {
+                vec![]
+            } else {
+                vec![Effect::CancelGit(job.id)]
+            });
+        }
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
             (Pending::Tags(id, hash, original), "tags", Answer::Text(tags)) => {
@@ -721,6 +759,15 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     hash,
                     std::path::PathBuf::from(path),
                 ))]);
+            }
+            (Pending::UpdateRepository(target), "repository_update", Answer::Yes) => {
+                return Some(vec![Effect::Git(Box::new(GitRequest::Update(
+                    *target,
+                    noted_git::UpdateOptions {
+                        to: None,
+                        mode: noted_git::Mode::Batch,
+                    },
+                )))]);
             }
             (Pending::RemoveResource(id, hash, resource), "resource_remove", Answer::Yes) => {
                 return Some(op(OpRequest::RemoveResource {
@@ -1106,6 +1153,103 @@ fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
     state.prompt = Some(Prompt::line(OWNER, "title", "new item title", ""));
 }
 
+/// `c`, `u` and `s` on a repository row. The target is the repository as drawn, with the item's
+/// hash; the worker reads no item. `u` asks first.
+fn git_key(state: &mut State, kind: GitKind) -> Option<Vec<Effect>> {
+    let detail = state.item.detail.as_ref()?;
+    let resource = state.item.repository()?;
+    let stored = resource.repository()?;
+    if stored.kind().is_err() {
+        state.shared.message = Some(Message::notice(
+            "this address fails its check, so git is not run; r edits the address",
+        ));
+        return Some(vec![]);
+    }
+    if state.git.is_some() {
+        state.shared.message = Some(Message::notice("git is busy (Esc stops it)"));
+        return Some(vec![]);
+    }
+    let target = noted_git::Target {
+        item: detail.item.id,
+        rid: resource.id.clone(),
+        address: stored.address.to_owned(),
+        git_ref: stored.git_ref.map(str::to_owned),
+        pin: stored.pin.map(str::to_owned),
+        hash: detail.hash,
+    };
+    Some(match kind {
+        GitKind::Clone => vec![Effect::Git(Box::new(GitRequest::Clone(
+            target,
+            noted_git::CloneOptions {
+                depth: None,
+                max_bytes: None,
+                mode: noted_git::Mode::Batch,
+            },
+        )))],
+        GitKind::Status => vec![Effect::Git(Box::new(GitRequest::Status(target)))],
+        GitKind::Update => {
+            let reference = target
+                .git_ref
+                .as_deref()
+                .map(printable)
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "HEAD".to_owned());
+            state.prompt = Some(Prompt::confirm(
+                OWNER,
+                "repository_update",
+                &format!("fetch {reference} and pin its tip?"),
+            ));
+            state.item.pending = Some(Pending::UpdateRepository(Box::new(target)));
+            vec![]
+        }
+    })
+}
+
+/// What a finished git job says and asks for. A clone or update that finished (whatever it
+/// answered) asks for a reload, so that the snapshot's `clone_dirs` shows the clone; the message
+/// is kept over the reload only where the item changes with it (a pin written, or a stale write).
+pub(crate) fn git_done(state: &mut State, job: Running, answer: &GitAnswer) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if job.kind != GitKind::Status {
+        effects.push(Effect::Reload);
+    }
+    match answer.result() {
+        Ok(report) => {
+            if let Some(read) = answer.state() {
+                state.item.checked = Some(Checked {
+                    item: job.item,
+                    rid: job.rid.clone(),
+                    address: job.address.clone(),
+                    git_ref: job.git_ref.clone(),
+                    pin: noted_pin_after(report, &job),
+                    state: read.clone(),
+                });
+            }
+            state.item.keep_message = wrote_pin(report);
+            state.shared.message = Some(Message::info(printable(&report_sentence(report, &job))));
+        }
+        Err(failure) => {
+            let stale = matches!(failure, noted_git::GitFailure::Stale);
+            if stale && job.kind == GitKind::Status {
+                effects.push(Effect::Reload);
+            }
+            state.item.keep_message = stale;
+            let sentence = printable(&failure_sentence(job.kind, failure));
+            state.shared.message = Some(if matches!(failure, noted_git::GitFailure::Stopped) {
+                Message::notice(sentence)
+            } else {
+                Message::error(sentence)
+            });
+        }
+    }
+    effects
+}
+
+/// The pin that the stored item holds once the job's report is applied.
+fn noted_pin_after(report: &noted_git::GitReport, job: &Running) -> Option<String> {
+    crate::gitjob::pinned_commit(report).or_else(|| job.pin.clone())
+}
+
 fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
     // `g` adds a repository on the Resources panel and goes to the first row everywhere else.
     let action = match action {
@@ -1114,16 +1258,17 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         action => action,
     };
-    // The row's hint says `c clones it`; until the git worker binds the key, `c` there is
-    // consumed and never cancels the todo.
-    if action == Action::CancelReopen && state.item.repository().is_some() {
-        let said = if offers(state, Action::CopyLink) {
-            "not in this build yet: noted repo clone clones it, y copies the command"
-        } else {
-            "not in this build yet"
-        };
-        state.shared.message = Some(Message::notice(said));
-        return Some(vec![]);
+    // `c`, `u` and `s` mean git on a repository row and keep their other meanings elsewhere:
+    // `c` never cancels or reopens the todo from a repository row, and `u` is sync on any other.
+    if state.item.repository().is_some() {
+        match action {
+            Action::CancelReopen => return git_key(state, GitKind::Clone),
+            Action::UpdateRepository => return git_key(state, GitKind::Update),
+            Action::SetStatus => return git_key(state, GitKind::Status),
+            _ => (),
+        }
+    } else if action == Action::UpdateRepository {
+        return None;
     }
     let graph_focus = state.item.graph_focus;
     let has_graph = graph_layout(state).is_some();
@@ -2229,6 +2374,18 @@ fn repository_rows(
     let address = theme.detail(theme.truncate(&shown_address(repository), room));
     let clone = clone_dir_name(&detail.item.id, &resource.id)
         .is_some_and(|name| state.shared.clone_dirs.contains(&name));
+    let checked = state.item.checked.as_ref().filter(|c| {
+        c.item == detail.item.id
+            && c.rid == resource.id
+            && c.address == repository.address
+            && c.git_ref.as_deref() == repository.git_ref
+            && c.pin.as_deref() == repository.pin
+    });
+    if let Some(checked) = checked {
+        let text = format!("{} (checked just now)", checked.state);
+        let text = theme.truncate(&printable(&text), room);
+        return (head, address, Some(theme.detail(text)));
+    }
     let mut text = String::new();
     if let Some(pin) = repository.pin {
         text.push_str(&format!(
@@ -2591,7 +2748,15 @@ pub fn offers(state: &State, action: Action) -> bool {
             Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources)
         ),
         Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
-        Action::CancelReopen => detail.item.todo.is_some() && state.item.repository().is_none(),
+        Action::CancelReopen => match state.item.repository() {
+            Some(resource) => resource.repository().is_some_and(|r| r.kind().is_ok()),
+            None => detail.item.todo.is_some(),
+        },
+        Action::UpdateRepository => state
+            .item
+            .repository()
+            .and_then(|resource| resource.repository())
+            .is_some_and(|r| r.kind().is_ok()),
         Action::AttachFile => state.item.on_resources(),
         Action::AddRepository if state.item.on_resources() && !state.item.graph_focus => true,
         Action::AddRepository => offers(state, Action::First),
@@ -2601,6 +2766,11 @@ pub fn offers(state: &State, action: Action) -> bool {
             .described_file()
             .is_some_and(|(_, media, _)| crate::worker::viewer_extension(media).is_some()),
         Action::SetStatus if state.item.file().is_some() => state.item.described_file().is_some(),
+        Action::SetStatus if state.item.repository().is_some() => state
+            .item
+            .repository()
+            .and_then(|resource| resource.repository())
+            .is_some_and(|r| r.kind().is_ok()),
         Action::Rename | Action::Delete if state.item.on_resources() => {
             state.item.resource().is_some()
         }

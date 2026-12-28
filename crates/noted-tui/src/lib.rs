@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod editor;
+pub mod gitjob;
 pub mod keymap;
 pub mod term;
 pub mod theme;

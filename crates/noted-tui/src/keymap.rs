@@ -109,6 +109,10 @@ pub enum Action {
     AddRepository,
     /// Copy the path of the selected repository's clone (Item, Resources).
     CopyPath,
+    /// Fetch and pin the tip of the selected repository (Item, Resources); asks first.
+    UpdateRepository,
+    /// Stop the git job that runs; offered only while one does.
+    StopGit,
     /// Restore the selected parked conflict (Sync).
     Restore,
     /// Show the Items view.
@@ -284,7 +288,7 @@ pub const BINDINGS: &[Binding] = &[
         "c",
         Action::CancelReopen,
         Scope::Views(ITEMS),
-        "cancel or reopen the todo",
+        "cancel or reopen the todo; on a repository, clone it",
     ),
     bind(
         "n",
@@ -303,6 +307,12 @@ pub const BINDINGS: &[Binding] = &[
         Action::CopyPath,
         Scope::Views(ITEM),
         "copy the path of a repository's clone",
+    ),
+    bind(
+        "u",
+        Action::UpdateRepository,
+        Scope::Views(ITEM),
+        "update the selected repository: fetch and pin its tip (asks first)",
     ),
     bind(
         "e",
@@ -388,7 +398,7 @@ pub const BINDINGS: &[Binding] = &[
         "s",
         Action::SetStatus,
         Scope::Views(ITEM),
-        "choose a stage status, or save the selected file",
+        "choose a stage status, save the selected file, or show the state of a repository's clone",
     ),
     bind(
         "m",
@@ -637,6 +647,7 @@ pub const BINDINGS: &[Binding] = &[
     bind("F1", Action::ViewHelp, Scope::Views(LIST), "help"),
     bind(": Ctrl-P", Action::Palette, Scope::Global, "commands"),
     bind("q", Action::Quit, Scope::Global, "quit"),
+    bind("X", Action::StopGit, Scope::Global, "stop git"),
 ];
 
 /// The action of a key in a view: the first binding of [`BINDINGS`] whose scope names the
@@ -731,7 +742,11 @@ pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
     {
         return state.sync.can_act_on_selection();
     }
-    !(binding.action == Action::SyncNow && state.shared.sync == crate::app::SyncIndicator::NoRemote)
+    match binding.action {
+        Action::SyncNow => state.shared.sync != crate::app::SyncIndicator::NoRemote,
+        Action::StopGit => state.git.is_some(),
+        _ => true,
+    }
 }
 
 pub(crate) fn executable(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
