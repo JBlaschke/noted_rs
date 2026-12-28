@@ -1109,42 +1109,49 @@ fn stored_text_with_control_characters_is_cleaned_on_every_line() {
             "repo",
             "add",
             ITEM,
-            "https://example.org/team/b.git",
+            "https://example.org/team/b.git#dev",
             "--title",
             "Other",
         ],
     ));
     let text = fs::read_to_string(item_path(&store)).unwrap();
+    // The first repository has an id with escapes in it, the second a sound id; both have a
+    // title, an address and a branch that hold escapes (a window title, a screen clear).
     let damaged = text
         .replace(
             "title = \"Source\"",
             "title = \"S\\u001b]0;X\\u0007\\u001b[2Jx\"",
         )
         .replace(
-            "git = \"https://example.org/team/a.git\"",
-            "git = \"https://h/\\u001b]0;X\\u0007a.git\"",
+            "title = \"Other\"",
+            "title = \"O\\u001b]0;X\\u0007\\u001b[2Jy\"",
         )
+        .replace("a.git\"", "\\u001b]0;X\\u0007a.git\"")
+        .replace("b.git\"", "\\u001b[2Jb.git\"")
         .replace("git_ref = \"main\"", "git_ref = \"m\\u001b[2Jn\"")
+        .replace("git_ref = \"dev\"", "git_ref = \"d\\u001b]0;X\\u0007v\"")
         .replace(
             &format!("id = \"{first}\""),
             "id = \"a\\u001b]0;X\\u0007b\\u007fc\"",
-        )
-        .replace(&format!("id = \"{second}\""), "id = \"d\\u001b[2Je\"");
+        );
     assert_ne!(damaged, text);
     fs::write(item_path(&store), &damaged).unwrap();
     let item = noted_core::Item::parse(damaged.as_bytes()).unwrap();
-    assert!(
-        item.resources.iter().any(|r| r.id.contains('\u{1b}')),
-        "the id kept its escape"
-    );
     let bad_id = item.resources[0].id.clone();
+    assert!(bad_id.contains('\u{1b}'), "the id kept its escape");
+    let second_res = item.resources.iter().find(|r| r.id == second).unwrap();
+    assert!(second_res.git.as_deref().unwrap().contains('\u{1b}'));
     for args in [
         vec!["show", ITEM],
         vec!["repo", "status", ITEM],
         vec!["repo", "status", ITEM, &bad_id],
+        vec!["repo", "status", ITEM, &second],
         vec!["repo", "path", ITEM, &bad_id],
+        vec!["repo", "path", ITEM, &second],
         vec!["repo", "clone", ITEM, &bad_id, "--batch"],
+        vec!["repo", "clone", ITEM, &second, "--batch"],
         vec!["repo", "update", ITEM, &bad_id, "--batch"],
+        vec!["repo", "update", ITEM, &second, "--batch"],
         vec!["repo", "edit", ITEM, &bad_id, "--title", "T"],
         vec!["doctor"],
     ] {
@@ -1152,14 +1159,23 @@ fn stored_text_with_control_characters_is_cleaned_on_every_line() {
         assert_plain(&format!("{args:?} stdout"), &out);
         assert_plain(&format!("{args:?} stderr"), &err);
     }
+    // The text is there, cleaned: the second repository's status shows its title and address.
+    let (code, out, err) = sb.run(&store, &["repo", "status", ITEM, &second]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with(&format!("repository {second}  O")), "{out}");
+    assert!(
+        out.contains("  address  ") && out.contains("b.git"),
+        "{out}"
+    );
     // The "name one" list shows both ids, cleaned.
     let (code, _, err) = sb.run(&store, &["repo", "status", ITEM]);
     assert_eq!(code, 1);
-    assert_plain("name one", &err);
-    assert!(err.contains("name one: "), "{err}");
+    assert!(err.contains("name one: ") && err.contains(&second), "{err}");
     let (_, shown, _) = sb.run(&store, &["show", ITEM]);
-    assert!(shown.contains("repo S"), "{shown}");
-    assert_eq!(sb.argv(), "");
+    assert!(
+        shown.contains("repo S") && shown.contains("repo O"),
+        "{shown}"
+    );
 }
 
 /// R176-6: a stored value that fails its check is refused with one sentence and no announce line.
