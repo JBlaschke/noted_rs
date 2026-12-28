@@ -117,30 +117,31 @@ struct Save<'a> {
 }
 
 impl Save<'_> {
-    /// Checks the posted version, then writes; a refusal draws the item page with the pop-over open.
+    /// Finds the target, checks the posted version, then writes; a refusal draws the item page
+    /// with the pop-over open. The target comes first, so that a stale post to something that is
+    /// not a repository is refused as a fresh one is (404, 400) and not with a page that has no
+    /// pop-over to show the typed text in.
     fn run(self) -> Result<Response, PageError> {
         let (item, current) = item::load(self.store, self.id)?;
+        let stored = match self.target {
+            None => None,
+            Some(rid) => match item.resource(rid) {
+                None => return Err(PageError::NotFound),
+                Some(r) if r.kind() != ResourceKind::Repository => {
+                    return Err(PageError::BadRequest("not a repository".into()));
+                }
+                Some(r) => Some(r),
+            },
+        };
         let issue = match item::expected(&self.form.hash, current) {
             Err(issue) => issue,
-            Ok(expect) => {
-                let stored = match self.target {
-                    None => None,
-                    Some(rid) => match item.resource(rid) {
-                        None => return Err(PageError::NotFound),
-                        Some(r) if r.kind() != ResourceKind::Repository => {
-                            return Err(PageError::BadRequest("not a repository".into()));
-                        }
-                        Some(r) => Some(r),
-                    },
-                };
-                match self.write(expect, stored)? {
-                    Ok(rid) => {
-                        let to = format!("/items/{}#resource-{rid}", self.id);
-                        return Ok(Redirect::to(&to).into_response());
-                    }
-                    Err(issue) => issue,
+            Ok(expect) => match self.write(expect, stored)? {
+                Ok(rid) => {
+                    let to = format!("/items/{}#resource-{rid}", self.id);
+                    return Ok(Redirect::to(&to).into_response());
                 }
-            }
+                Err(issue) => issue,
+            },
         };
         self.refuse(issue)
     }

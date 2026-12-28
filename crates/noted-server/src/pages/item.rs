@@ -1412,7 +1412,7 @@ impl Typed {
                         label { "Address" (one("address", &form.address)) }
                         @if !form.branch.is_empty() { label { "Branch or tag" (one("branch", &form.branch)) } }
                         @if !form.title.is_empty() { label { "Title" (one("title", &form.title)) } }
-                        @if !form.note.is_empty() { label { "Note" textarea readonly name="note" { (&form.note) } } }
+                        @if !form.note.is_empty() { label { "Note" textarea readonly name="note" { "\n" (field_text(&form.note, form.escaped_text).0) } } }
                     },
                 }
                 button disabled { "Save" }
