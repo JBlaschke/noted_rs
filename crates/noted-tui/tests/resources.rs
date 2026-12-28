@@ -9,11 +9,13 @@ use noted_core::{
     ops::{NewRepository, PinChange},
     repository::{HTTP_NOTICE, RepoInput, clone_dir_name},
 };
-use noted_git::{CloneOutcome, CloneState, GitFailure, GitReport};
+use noted_git::{CallKind, CloneOutcome, CloneState, FakeAnswer, FakeGit, GitFailure, GitReport};
+use std::sync::Arc;
+
 use noted_tui::{
     Effect, Msg, State, ViewId,
     app::{OpOk, OpRequest, TextTarget, available, drive, perform, render_to_string, update},
-    gitjob::{GitAnswer, GitKind, GitRequest},
+    gitjob::{GitAnswer, GitKind, GitRequest, GitWorker},
     keymap::Action,
     views,
 };
@@ -1658,6 +1660,118 @@ fn c_s_and_u_carry_the_hash_as_drawn_not_the_one_that_the_index_holds_now() {
             Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
         );
     }
+}
+
+#[test]
+fn the_worker_reads_the_clone_again_after_a_job_that_worked_and_the_line_shows_it() {
+    // The answer comes from the real worker with a scripted runner, not from a hand-built one.
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let request = git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let name = clone_dir_name(&scene.id, &request.target().rid).unwrap();
+    let dir = scene.store.state_dir().join("repos").join(name);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(dir.join("mine.txt"), "my own file\n").unwrap();
+    let head = format!("# branch.oid {PIN}\0# branch.head main\0");
+    let reads = |kinds: bool| {
+        let mut steps = vec![
+            (CallKind::Origin, FakeAnswer::ok(&format!("{FULL}\0"))),
+            (CallKind::State, FakeAnswer::ok(&head)),
+            (CallKind::HasCommit, FakeAnswer::ok(&format!("{PIN}\n"))),
+            (CallKind::Shallow, FakeAnswer::ok("false\n")),
+        ];
+        if kinds {
+            steps.insert(
+                0,
+                (CallKind::Version, FakeAnswer::ok("git version 2.45.0\n")),
+            );
+        }
+        steps
+    };
+    // The clone action finds the clone at its pin; the worker then reads the state once more.
+    let fake = Arc::new(FakeGit::with_answers(
+        reads(true)
+            .into_iter()
+            .chain(reads(false))
+            .map(|(kind, answer)| answer.expecting(kind)),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = GitWorker::spawn(scene.store.clone(), fake.clone(), tx);
+    worker.submit(id, request);
+    let answer = loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+            Msg::GitDone(got, answer) => {
+                assert_eq!(got, id);
+                break answer;
+            }
+            Msg::GitProgress(..) => (),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(
+        matches!(
+            answer.result(),
+            Ok(GitReport::Cloned(CloneOutcome::AlreadyAtPin))
+        ),
+        "{answer:?}"
+    );
+    assert_eq!(
+        fake.unused(),
+        0,
+        "the second reading was made: {:?}",
+        fake.kinds()
+    );
+    assert!(answer.state().is_some(), "{answer:?}");
+    update(&mut scene.state, Msg::GitDone(id, answer));
+    let frame = text(&scene);
+    assert!(
+        frame.contains(&format!(
+            "at the pin {SENTENCE_PIN} (main) (checked just now)"
+        )),
+        "{frame}"
+    );
+}
+
+#[test]
+fn a_stale_answer_after_the_item_was_left_keeps_nothing_over_the_next_reload() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    press(&mut scene, "u");
+    git_request(&press(&mut scene, "y"));
+    let id = job_id(&scene);
+    // The person goes to another item while the job runs.
+    let other = scene.state.shared.index.resolve("01M8RQKTDR").unwrap();
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(other)]);
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stale), None)),
+    );
+    assert!(message(&scene).0, "the stale answer is shown");
+    // A later change of the item on screen shows its own message, not the sentence of the job.
+    scene.state.shared.message = None;
+    let seen = ops::load_item(&scene.store, &other).unwrap().1;
+    ops::add_repository(
+        &scene.store,
+        &other,
+        NewRepository {
+            input: RepoInput {
+                address: "git@example.org:team/third.git".into(),
+                git_ref: None,
+            },
+            title: None,
+            note: None,
+        },
+        Expect::Hash(seen),
+        "fixture",
+    )
+    .unwrap();
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
 }
 
 #[test]
