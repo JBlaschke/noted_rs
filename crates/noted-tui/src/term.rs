@@ -38,8 +38,15 @@ pub struct Term {
     #[cfg(unix)]
     interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(unix)]
-    signal: signal_hook::SigId,
+    signals: [signal_hook::SigId; 3],
+    finishing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)]
+    watch: Option<signal_hook::iterator::Handle>,
 }
+
+/// How long the main loop has, after SIGTERM or SIGHUP, to leave through its own path.
+#[cfg(unix)]
+const TAKE_OVER_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Term {
     /// Enters raw mode and the alternate screen and installs the panic hook.
@@ -47,11 +54,31 @@ impl Term {
         install_hook();
         #[cfg(unix)]
         let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // SIGTERM and SIGHUP (also a closed pane) end `run` through the same path as SIGINT, so
+        // that a running `git` is stopped and joined before the process ends.
+        #[cfg(unix)]
+        let signals = {
+            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+            use signal_hook::low_level::unregister;
+            let register = |signal| signal_hook::flag::register(signal, interrupted.clone());
+            let int = register(SIGINT)?;
+            let terminate = register(SIGTERM).inspect_err(|_| {
+                unregister(int);
+            })?;
+            let hup = register(SIGHUP).inspect_err(|_| {
+                unregister(int);
+                unregister(terminate);
+            })?;
+            [int, terminate, hup]
+        };
         let mut term = Term {
             #[cfg(unix)]
-            signal: signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted.clone())?,
+            signals,
             #[cfg(unix)]
             interrupted,
+            finishing: std::sync::Arc::default(),
+            #[cfg(unix)]
+            watch: None,
         };
         term.resume()?;
         Ok(term)
@@ -65,6 +92,44 @@ impl Term {
         #[cfg(not(unix))]
         {
             false
+        }
+    }
+
+    /// Says that the main loop has ended and is shutting down by itself.
+    pub(crate) fn finishing(&self) {
+        self.finishing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Starts the thread that ends the process when SIGTERM or SIGHUP finds the main loop stuck.
+    ///
+    /// crossterm's `poll` spins for ever once the terminal is gone (it reads end-of-file again
+    /// and again), so a flag that the loop checks is never seen then. When the loop has not
+    /// started to finish one second after the signal, `stop` is called (it must stop what
+    /// runs and wait for it), the terminal is restored and the process exits with 128 plus the
+    /// signal. A failure to start the thread is not fatal: the flag still works for a live terminal.
+    #[cfg(unix)]
+    pub(crate) fn watch(&mut self, stop: impl FnOnce() + Send + 'static) {
+        use signal_hook::consts::{SIGHUP, SIGTERM};
+        let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else {
+            return;
+        };
+        let handle = signals.handle();
+        let finishing = self.finishing.clone();
+        let spawned = std::thread::Builder::new()
+            .name("noted-signals".into())
+            .spawn(move || {
+                if let Some(signal) = signals.forever().next() {
+                    take_over(signal, &finishing, TAKE_OVER_AFTER, stop, |code| {
+                        restore();
+                        std::process::exit(code)
+                    });
+                }
+            });
+        if spawned.is_ok() {
+            self.watch = Some(handle);
+        } else {
+            handle.close();
         }
     }
 
@@ -90,6 +155,30 @@ impl Term {
     }
 }
 
+/// The body of the signal thread after `signal` arrived: if the main loop has not begun to
+/// finish within `grace`, call `stop`, then `exit` with 128 plus the signal.
+#[cfg(unix)]
+fn take_over(
+    signal: i32,
+    finishing: &std::sync::atomic::AtomicBool,
+    grace: std::time::Duration,
+    stop: impl FnOnce(),
+    exit: impl FnOnce(i32),
+) {
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline {
+        if finishing.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if finishing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    stop();
+    exit(128 + signal);
+}
+
 /// Whether the terminal is in TUI mode now. Tests use it to see that a panic restored it.
 pub fn is_active() -> bool {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -109,7 +198,13 @@ impl Drop for Term {
     fn drop(&mut self) {
         restore();
         #[cfg(unix)]
-        signal_hook::low_level::unregister(self.signal);
+        if let Some(handle) = self.watch.take() {
+            handle.close();
+        }
+        #[cfg(unix)]
+        for id in self.signals {
+            signal_hook::low_level::unregister(id);
+        }
     }
 }
 
@@ -264,5 +359,57 @@ mod tests {
         assert!(!is_active());
         restore();
         assert_eq!(RESTORED.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod take_over_tests {
+    use super::take_over;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn a_stuck_loop_is_taken_over_after_the_grace() {
+        let finishing = AtomicBool::new(false);
+        let stopped = AtomicUsize::new(0);
+        let code = AtomicI32::new(0);
+        take_over(
+            1,
+            &finishing,
+            Duration::from_millis(30),
+            || {
+                assert_eq!(code.load(Ordering::SeqCst), 0, "stop comes before exit");
+                stopped.fetch_add(1, Ordering::SeqCst);
+            },
+            |c| code.store(c, Ordering::SeqCst),
+        );
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(code.load(Ordering::SeqCst), 129);
+    }
+
+    #[test]
+    fn a_loop_that_is_finishing_is_left_alone() {
+        let finishing = AtomicBool::new(true);
+        take_over(
+            15,
+            &finishing,
+            Duration::from_millis(30),
+            || panic!("the loop was finishing"),
+            |_| panic!("the loop was finishing"),
+        );
+        let late = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                late.store(true, Ordering::Relaxed);
+            });
+            take_over(
+                15,
+                &late,
+                Duration::from_millis(2000),
+                || panic!("the loop began to finish within the grace"),
+                |_| panic!("the loop began to finish within the grace"),
+            );
+        });
     }
 }

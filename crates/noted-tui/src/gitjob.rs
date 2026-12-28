@@ -367,6 +367,13 @@ impl GitWorker {
         }
     }
 
+    /// A handle that stops the running job and waits for it from another thread.
+    pub fn stopper(&self) -> GitStop {
+        GitStop {
+            cancels: self.cancels.clone(),
+        }
+    }
+
     /// Stops what runs and waits for the thread.
     pub fn shutdown(&mut self) {
         for cancel in locked(&self.cancels).values() {
@@ -375,6 +382,33 @@ impl GitWorker {
         self.jobs = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+/// Stops the job of a [`GitWorker`] without owning it; for the thread that ends the process.
+#[derive(Clone)]
+pub struct GitStop {
+    cancels: Cancels,
+}
+
+impl GitStop {
+    /// Cancels every job and waits, at most `limit`, until the thread has finished with it (git
+    /// reaped, its `.new-…` directory removed). Returns whether none is left.
+    pub fn stop_and_wait(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            {
+                let jobs = locked(&self.cancels);
+                if jobs.is_empty() {
+                    return true;
+                }
+                jobs.values().for_each(Cancel::cancel);
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

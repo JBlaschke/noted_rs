@@ -1820,6 +1820,25 @@ mod git_worker {
     }
 
     #[test]
+    fn the_stop_handle_ends_a_job_from_another_thread_and_waits_for_it() {
+        let runner = Blocking::new(&[]);
+        let (worker, rx, item, _dir) = worker(runner.clone());
+        let stop = worker.stopper();
+        assert!(stop.stop_and_wait(Duration::from_secs(5)), "nothing runs");
+        worker.submit(1, request(item));
+        while runner.started.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let from_elsewhere =
+            std::thread::spawn(move || stop.stop_and_wait(Duration::from_secs(20)));
+        assert!(from_elsewhere.join().unwrap(), "the job was gone in time");
+        assert!(runner.returned.load(Ordering::SeqCst));
+        assert!(
+            matches!(next(&rx), Msg::GitDone(1, answer) if matches!(answer.result(), Err(GitFailure::Stopped)))
+        );
+    }
+
+    #[test]
     fn dropping_the_worker_stops_a_running_job_too() {
         let runner = Blocking::new(&[]);
         let (worker, rx, item, _dir) = worker(runner.clone());

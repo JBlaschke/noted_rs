@@ -1318,6 +1318,10 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     command::draw(state, frame, parts.command);
 }
 
+/// How long the signal thread waits for a stopped `git` before it ends the process anyway.
+#[cfg(unix)]
+const GIT_STOP_WAIT: Duration = Duration::from_secs(10);
+
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
 /// on exit, on panic and on Ctrl-C.
 pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
@@ -1347,6 +1351,13 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         move |effect| perform(&store, &actor, &effect).expect("only store effects go to StoreIo")
     });
     let mut term = term::Term::enter()?;
+    #[cfg(unix)]
+    term.watch({
+        let stop = git.stopper();
+        move || {
+            stop.stop_and_wait(GIT_STOP_WAIT);
+        }
+    });
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let size = terminal.size()?;
     let mut messages = VecDeque::from([
@@ -1501,12 +1512,18 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             messages.push_back(Msg::RefreshEditorPreview);
         }
     }
+    term.finishing();
     let draft = (state.view == ViewId::Editor)
         .then(|| views::editor::unsaved_text(&state.editor))
         .flatten()
         .map(|text| term::write_draft(&store, &text));
     git.shutdown();
-    term.suspend()?;
+    // After a signal the terminal may already be gone; the job is stopped, so the error is moot.
+    if let Err(err) = term.suspend()
+        && !term.interrupted()
+    {
+        return Err(err.into());
+    }
     if let Some(path) = draft {
         eprintln!("draft retained at {}", path?.display());
     }
