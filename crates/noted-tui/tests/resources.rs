@@ -1237,3 +1237,53 @@ fn an_address_change_without_a_pin_says_nothing_of_a_pin() {
     update(&mut scene.state, reply);
     assert_eq!(message(&scene), (false, "repository changed".to_owned()));
 }
+
+#[test]
+fn an_answer_of_nothing_written_does_not_hide_the_next_reload_message() {
+    // `r` never sends a patch that changes nothing, so the answer is made here, at the
+    // handling of `OpDone`: the store has nothing to reload, and a later change must be told.
+    let mut scene = scene_with_one();
+    let rid = titled(&scene, "noted source").id;
+    let request = OpRequest::EditRepository {
+        id: scene.id,
+        resource: rid,
+        patch: ops::RepositoryPatch {
+            title: Some(Some("same".into())),
+            ..Default::default()
+        },
+        expect: Expect::Hash(hash_of(&scene)),
+    };
+    update(
+        &mut scene.state,
+        Msg::OpDone(Box::new(noted_tui::app::OpDone {
+            owner: ViewId::Item,
+            request,
+            result: Ok(OpOk::default()),
+        })),
+    );
+    assert_eq!(
+        message(&scene),
+        (
+            false,
+            "nothing written; the repository is unchanged".to_owned()
+        )
+    );
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}
