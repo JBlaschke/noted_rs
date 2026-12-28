@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use noted_server::ServeConfig;
 use serde_json::Value;
 
 const ITEM: &str = "01M8RQKRF80000000000000001";
@@ -815,7 +814,7 @@ fn get(addr: SocketAddr, path: &str) -> (String, String) {
         .unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut reply = Vec::new();
@@ -825,13 +824,33 @@ fn get(addr: SocketAddr, path: &str) -> (String, String) {
     (status, reply)
 }
 
+/// The status line of a stream that does not end: the first bytes are read and the connection dropped.
+fn get_stream(addr: SocketAddr, path: &str) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = [0u8; 512];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n])
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// R1: opening a store, listing, showing, `doctor`, a sync round and every page of `noted serve`
 /// start no `git`, whether the repository has a clone or not.
 #[test]
 fn nothing_but_an_explicit_repo_command_starts_git() {
     let sb = Sandbox::new();
     let alone = sb.store("store-v12", "alone");
-    sb.ok(
+    let rid_alone = added(&sb.ok(
         &alone,
         &[
             "repo",
@@ -841,7 +860,7 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
             "--title",
             "Src",
         ],
-    );
+    ));
     let cloned = sb.store("store-v12", "cloned");
     let rid_cloned = added(&sb.ok(
         &cloned,
@@ -875,23 +894,35 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
         "FAKE clone\n"
     );
 
-    // Every page of `noted serve`, over each store.
-    let pages = [
-        "/".to_owned(),
-        "/board".to_owned(),
-        "/items".to_owned(),
-        format!("/items/{ITEM}"),
-        format!("/items/{ITEM}/edit"),
-        "/items/new".to_owned(),
-        "/labels".to_owned(),
-        "/workflows".to_owned(),
-        "/sync".to_owned(),
-        "/tree".to_owned(),
-        "/todos".to_owned(),
-        "/search?q=Operations".to_owned(),
-        "/healthz".to_owned(),
-    ];
-    for store in [&alone, &cloned] {
+    // Every page of `noted serve` that reads the item, over each store.
+    let stage_item = "01M8RQKVD00000000000000004";
+    for (store, rid) in [(&alone, &rid_alone), (&cloned, &rid_cloned)] {
+        let pages = [
+            "/".to_owned(),
+            "/board".to_owned(),
+            "/items".to_owned(),
+            format!("/items/{ITEM}"),
+            format!("/items/{ITEM}/edit"),
+            format!("/items/{ITEM}/peek"),
+            format!("/items/{ITEM}/move"),
+            format!("/items/{ITEM}/workflow"),
+            format!("/items/{ITEM}/resources/{rid}/note"),
+            format!("/items/{stage_item}"),
+            format!("/items/{stage_item}/stages/s40001/text"),
+            "/items/new".to_owned(),
+            "/labels".to_owned(),
+            "/labels/doing".to_owned(),
+            "/label-colors.css".to_owned(),
+            "/workflows".to_owned(),
+            "/workflows/onboarding".to_owned(),
+            "/static/app.css".to_owned(),
+            "/static/app.js".to_owned(),
+            "/sync".to_owned(),
+            "/tree".to_owned(),
+            "/todos".to_owned(),
+            "/search?q=Operations".to_owned(),
+            "/healthz".to_owned(),
+        ];
         let (_server, addr) = start_serve(&sb, store);
         for page in &pages {
             let (status, _) = get(addr, page);
@@ -901,31 +932,21 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
                 "{page}: {status}"
             );
         }
+        // The event stream does not end: read its first bytes and let go.
+        let status = get_stream(addr, "/events");
+        assert!(status.contains(" 200 "), "/events: {status}");
     }
     assert_eq!(sb.argv(), "", "a page of noted serve ran git");
 
-    // A sync round with a server that holds the repository, before and after a clone exists.
+    // A sync round, before and after a clone exists, against a `noted serve` child that has the
+    // recorder first on its `PATH` too, so that the server side is recorded as well.
     let server_dir = sb.store("store-v12", "server");
     sb.ok(
         &server_dir,
         &["repo", "add", ITEM, "http://127.0.0.1:1/a.git#main"],
     );
-    let store = noted_core::Store::open(&server_dir).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let server = runtime
-        .block_on(noted_server::start(ServeConfig {
-            store: store.clone(),
-            bind: "127.0.0.1:0".into(),
-            config: Default::default(),
-            allow_hosts: vec![],
-            open_browser: false,
-        }))
-        .unwrap();
-    let url = server.url();
-    sb.ok(sb.root(), &["clone", &url, "client"]);
+    let (_server, addr) = start_serve(&sb, &server_dir);
+    sb.ok(sb.root(), &["clone", &format!("http://{addr}"), "client"]);
     let client = sb.root().join("client");
     assert!(
         fs::read_to_string(item_path(&client))
@@ -942,13 +963,12 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
     fs::create_dir_all(client.join(format!(".noted/repos/{ITEM}-{client_rid}/.git"))).unwrap();
     sb.ok(&client, &["link", ITEM, "https://example.org/edited"]);
     sb.ok(&client, &["sync"]);
-    store.reconcile().unwrap();
     assert!(
         fs::read_to_string(item_path(&server_dir))
             .unwrap()
-            .contains("https://example.org/edited")
+            .contains("https://example.org/edited"),
+        "the edit reached the server"
     );
-    runtime.block_on(server.shutdown()).unwrap();
     assert_eq!(sb.argv(), "", "a sync round ran git");
 }
 
@@ -1141,6 +1161,10 @@ fn stored_text_with_control_characters_is_cleaned_on_every_line() {
     assert!(bad_id.contains('\u{1b}'), "the id kept its escape");
     let second_res = item.resources.iter().find(|r| r.id == second).unwrap();
     assert!(second_res.git.as_deref().unwrap().contains('\u{1b}'));
+    // A directory of `.noted/repos` that no resource names, with an escape in its name.
+    fs::create_dir_all(store.join(".noted/repos").join("zz\u{1b}[2Jzz\u{7}")).unwrap();
+    let (_, out, _) = sb.run(&store, &["doctor"]);
+    assert!(out.contains("is not named by any resource"), "{out}");
     for args in [
         vec!["show", ITEM],
         vec!["repo", "status", ITEM],
