@@ -2107,13 +2107,14 @@ fn rows(
 
 /// A stored text as one printable, bounded line: control characters, line separators and format
 /// characters (bidirectional controls, zero-width characters, tags) are dropped.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     const MAX: usize = 300;
     let invisible = |c: char| {
         c.is_control()
             || matches!(
                 c,
                 '\u{ad}'
+                    | '\u{61c}'
                     | '\u{200b}'..='\u{200f}'
                     | '\u{2028}'..='\u{202e}'
                     | '\u{2060}'..='\u{2064}'

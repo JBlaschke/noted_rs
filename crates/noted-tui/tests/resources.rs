@@ -19,6 +19,9 @@ use noted_tui::{
 const T1: &str = "01M8RQKSEG";
 const FULL: &str = "https://example.org/team/noted_rs.git";
 const PIN: &str = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4";
+/// A title with U+202E, U+2066, U+200B and U+061C, as it stands in a TOML basic string.
+const HOSTILE_TOML: &str = "ab\\u202ecd\\u2066ef\\u200bgh\\u061cij";
+const HOSTILE_CHARS: [char; 4] = ['\u{202e}', '\u{2066}', '\u{200b}', '\u{61c}'];
 const BAD: &str = "file:///etc/pass\u{1b}[31mwd\u{7}";
 
 struct Scene {
@@ -105,6 +108,15 @@ fn place_bad(scene: &Scene, rid: &str, address: &str, title: Option<&str>) {
     std::fs::write(path, format!("{}{block}{}", &text[..close], &text[close..])).unwrap();
 }
 
+/// Writes one more link into the item's file by hand, with a title as it stands in TOML.
+fn place_link(scene: &Scene, rid: &str, url: &str, title: &str) {
+    let path = scene.store.dir().join(DocPath::item(&scene.id).as_str());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let close = text[4..].find("\n+++\n").unwrap() + 4;
+    let block = format!("\n[[resources]]\nid = \"{rid}\"\nurl = \"{url}\"\ntitle = \"{title}\"");
+    std::fs::write(path, format!("{}{block}{}", &text[..close], &text[close..])).unwrap();
+}
+
 /// A copy of `store-v12` whose T1 item has the repositories of `kinds` after its link: `full` (a
 /// title, a branch, a pin and a clone), `bare` (no title, no pin, no clone), `pinned` (a pin, no
 /// clone), `cloned` (a clone, no pin) and `bad` (a stored address that fails its check). The item
@@ -147,6 +159,18 @@ fn scene(kinds: &[&str], size: (u16, u16), script: &str) -> Scene {
                 clone_dir(&scene, &rid);
             }
             "bad" => place_bad(&scene, "r4m7qa", BAD, Some("odd one")),
+            "hostile" => place_bad(
+                &scene,
+                "r5h0st",
+                "https://example.org/team/hostile.git",
+                Some(HOSTILE_TOML),
+            ),
+            "hostile-link" => place_link(
+                &scene,
+                "r6l1nk",
+                "https://example.org/hostile",
+                HOSTILE_TOML,
+            ),
             "file" => {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("Budget 2027.txt");
@@ -1084,4 +1108,53 @@ fn s_and_u_on_a_repository_row_write_nothing() {
         assert!(scene.state.prompt.is_none(), "{name}");
     }
     assert_eq!(documents(&scene.store), before);
+}
+
+fn clean(frame: &str) -> bool {
+    !frame.contains(HOSTILE_CHARS)
+}
+
+#[test]
+fn a_hostile_title_reaches_no_row_question_message_or_editor_title() {
+    let mut scene = scene(&["hostile"], (160, 60), "\t\t\t");
+    select(&mut scene, "abcdefghij");
+    let frame = text(&scene);
+    assert!(clean(&frame), "row: {frame:?}");
+    // The stored title keeps its characters: only the drawing is cleaned.
+    let stored = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.git.as_deref() == Some("https://example.org/team/hostile.git"))
+        .unwrap();
+    assert!(stored.title.as_deref().unwrap().contains('\u{202e}'));
+    press(&mut scene, "d");
+    let frame = text(&scene);
+    assert!(frame.contains("remove repository abcdefghij?"), "{frame}");
+    assert!(clean(&frame), "question: {frame:?}");
+    press(&mut scene, "n");
+    keys(&mut scene, "e");
+    let frame = text(&scene);
+    assert!(frame.contains("abcdefghij"), "{frame}");
+    assert!(clean(&frame), "editor title: {frame:?}");
+    let effects = keys(&mut scene, "\x1b");
+    let _ = effects;
+    let frame = text(&scene);
+    assert!(clean(&frame), "after the editor: {frame:?}");
+    // An edit of the address answers with a message that holds none of them either.
+    keys(&mut scene, "r\n\n");
+    if let Some(m) = &scene.state.shared.message {
+        assert!(clean(&m.text), "message: {:?}", m.text);
+    }
+    assert!(clean(&text(&scene)));
+}
+
+#[test]
+fn a_hostile_link_title_is_cleaned_in_the_editor_title_too() {
+    let mut scene = scene(&["hostile-link"], (160, 60), "\t\t\t");
+    select(&mut scene, "abcdefghij");
+    let frame = text(&scene);
+    assert!(clean(&frame), "row: {frame:?}");
+    keys(&mut scene, "e");
+    let frame = text(&scene);
+    assert!(frame.contains("abcdefghij"), "{frame}");
+    assert!(clean(&frame), "editor title: {frame:?}");
 }

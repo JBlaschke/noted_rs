@@ -222,6 +222,8 @@ fn found_in_item(target: &Target, item: &Item) -> Result<Found, &'static str> {
                         .and_then(|r| r.host().map(str::to_owned))
                 })
                 .unwrap_or_else(|| resource.url.clone());
+            // A stored title is text from a file, never trusted: it goes to the terminal clean.
+            let title = super::item::printable(&title);
             Found {
                 lead: Some("Note".into()),
                 // A repository with a bad address has neither a title nor a link address.
