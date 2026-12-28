@@ -17,7 +17,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  |          A: add a note below this one                                                          |
  |          t: add a todo (asks for a workflow)                                                   |
  |          T: add a todo below this one                                                          |
- |          c: cancel or reopen the todo                                                          |
+ |          c: cancel or reopen the todo, or clone a repo                                         |
  |          r: rename                                                                             |
  |          e: edit body                                                                          |
  |          E: edit in $EDITOR                                                                    |
@@ -154,7 +154,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 15:2..3 Reset/Reset NONE ""
 15:3..5 Cyan/Reset NONE ""
 15:5..15 Reset/Reset DIM "       c:"
-15:15..98 Reset/Reset NONE "cancel or reopen the todo"
+15:15..98 Reset/Reset NONE "cancel or reopen the todo, or clone a repo"
 15:98..99 Cyan/Reset NONE "|"
 15:99..100 Reset/Reset NONE ""
 16:0..1 Reset/Reset NONE ""

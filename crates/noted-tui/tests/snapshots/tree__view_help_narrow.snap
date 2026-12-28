@@ -17,8 +17,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │          A: add a note below this one          │
 │          t: add a todo (asks for a workflow)   │
 │          T: add a todo below this one          │
-│          c: cancel or reopen the todo          │
-│          r: rename                             │
+│          c: cancel or reopen the todo, or      │
+│             clone a repo                       │
 ╰────────────────────────────────────────────────╯
 down scroll · esc back · : commands · ? help
 noted  Cluster notes  Help
@@ -113,13 +113,13 @@ noted  Cluster notes  Help
 15:1..2 Reset/Reset NONE ""
 15:2..4 Cyan/Reset NONE ""
 15:4..14 Reset/Reset DIM "       c:"
-15:14..49 Reset/Reset NONE "cancel or reopen the todo"
+15:14..49 Reset/Reset NONE "cancel or reopen the todo, or"
 15:49..50 Cyan/Reset NONE "│"
 16:0..1 Cyan/Reset NONE "│"
 16:1..2 Reset/Reset NONE ""
 16:2..4 Cyan/Reset NONE ""
-16:4..14 Reset/Reset DIM "       r:"
-16:14..49 Reset/Reset NONE "rename"
+16:4..14 Reset/Reset DIM ""
+16:14..49 Reset/Reset NONE "clone a repo"
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
 18:0..4 Reset/Reset NONE "down"

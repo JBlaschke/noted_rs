@@ -16,11 +16,11 @@ expression: ascii
  |          A: add a note below this one                                                  3: board                                                            |
  |          t: add a todo (asks for a workflow)                                           4: workflows                                                        |
  |          T: add a todo below this one                                                  /: filter the items                                                 |
- |          c: cancel or reopen the todo                                                  S: sync                                                             |
+ |          c: cancel or reopen the todo, or clone a repo                                 S: sync                                                             |
  |          r: rename                                                                     ?: help                                                             |
  |          e: edit body                                                           : Ctrl-P: commands                                                         |
  |          E: edit in $EDITOR                                                            q: quit                                                             |
- |      Space: tick the stage, or the next open stage                                                                                                         |
+ |      Space: tick the stage, or the next open stage                                     X: stop git                                                         |
  |          s: choose a stage status                                                                                                                          |
  |          m: move to a new parent                                                                                                                           |
  |          J: move down among siblings                                                                                                                       |

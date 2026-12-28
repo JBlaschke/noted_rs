@@ -139,6 +139,9 @@ pub struct State {
     spinner: usize,
     pending_blob: Option<Hash>,
     pending_file: Option<u64>,
+    git_issued: u64,
+    /// The git job that runs, if any; there is one at a time.
+    pub(crate) git: Option<crate::gitjob::Running>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
@@ -676,6 +679,10 @@ pub enum Msg {
         /// The warnings, or why nothing was archived.
         result: Result<Vec<String>, JobFailed>,
     },
+    /// A cleaned progress line of the git job with this id.
+    GitProgress(u64, String),
+    /// The answer of the git job with this id.
+    GitDone(u64, crate::gitjob::GitAnswer),
     /// End the program.
     Quit,
 }
@@ -715,6 +722,11 @@ pub enum Effect {
     Copy(String),
     /// Give work to the worker thread; answered with the message the [`Job`] names.
     Job(Job),
+    /// Run a git job on the git worker; `update` assigns its id. Answered with
+    /// `Msg::GitProgress` and `Msg::GitDone`.
+    Git(Box<crate::gitjob::GitRequest>),
+    /// Stop the git job with this id.
+    CancelGit(u64),
 }
 
 /// Changes the state for one message and says what has to be done. Pure: it reads no clock,
@@ -875,6 +887,24 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                     }
                 }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
+                Msg::GitProgress(id, line) => {
+                    // An error from another action stays until the job's own answer, which always
+                    // replaces the message; a progress line is not worth hiding a failure.
+                    let shown_error = state.shared.message.as_ref().is_some_and(|m| m.error);
+                    if let Some(job) = state
+                        .git
+                        .as_ref()
+                        .filter(|j| j.id == *id && !j.stopping && !shown_error)
+                    {
+                        let text = format!("{}: {line}", job.progress_label());
+                        state.shared.message = Some(Message::notice(views::item::printable(&text)));
+                    }
+                }
+                Msg::GitDone(id, answer) => {
+                    if let Some(job) = state.git.take_if(|j| j.id == *id) {
+                        effects.extend(views::item::git_done(state, job, answer));
+                    }
+                }
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::DraftWritten(result) => {
                     state.shared.message = Some(match result {
@@ -974,6 +1004,24 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                     hash,
                 }));
             }
+            Effect::Git(request) => {
+                if state.git.is_none() {
+                    state.git_issued = state.git_issued.wrapping_add(1);
+                    let running = crate::gitjob::Running::new(state.git_issued, &request);
+                    state.shared.message = Some(Message::notice(views::item::printable(
+                        &running.progress_label(),
+                    )));
+                    state.git = Some(running);
+                    work.push(Effect::Git(request));
+                }
+            }
+            Effect::CancelGit(id) => {
+                if let Some(job) = state.git.as_mut().filter(|j| j.id == id) {
+                    job.stopping = true;
+                    state.shared.message = Some(Message::notice("stopping git"));
+                    work.push(Effect::CancelGit(id));
+                }
+            }
             other => work.push(other),
         }
     }
@@ -1012,6 +1060,14 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
         Some(Action::ViewHelp) => Msg::Go(ViewId::Help),
         Some(Action::ViewSync) => Msg::Go(ViewId::Sync),
         Some(Action::Quit) => Msg::Quit,
+        Some(Action::StopGit) => {
+            return state
+                .git
+                .as_ref()
+                .filter(|job| !job.stopping)
+                .map(|job| vec![Effect::CancelGit(job.id)])
+                .unwrap_or_default();
+        }
         Some(Action::SyncNow) if state.shared.sync == SyncIndicator::NoRemote => {
             state.shared.message = Some(Message::notice("this store has no remote"));
             return vec![];
@@ -1269,6 +1325,10 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     command::draw(state, frame, parts.command);
 }
 
+/// How long the signal thread waits for a stopped `git` before it ends the process anyway.
+#[cfg(unix)]
+const GIT_STOP_WAIT: Duration = Duration::from_secs(10);
+
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
 /// on exit, on panic and on Ctrl-C.
 pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
@@ -1286,6 +1346,11 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     let jobs = StoreJobs::new(store.clone(), &opts.actor);
     // The temporary copies of `O` go when the TUI exits, not when the worker thread is reaped.
     let _copies = jobs.copies_guard();
+    let mut git = crate::gitjob::GitWorker::spawn(
+        store.clone(),
+        std::sync::Arc::new(noted_git::RealGit::new()),
+        results_tx.clone(),
+    );
     let worker = Worker::spawn(Box::new(jobs), results_tx);
     let mut store_io = StoreIo::spawn({
         let store = store.clone();
@@ -1293,6 +1358,13 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         move |effect| perform(&store, &actor, &effect).expect("only store effects go to StoreIo")
     });
     let mut term = term::Term::enter()?;
+    #[cfg(unix)]
+    term.watch({
+        let stop = git.stopper();
+        move || {
+            stop.stop_and_wait(GIT_STOP_WAIT);
+        }
+    });
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let size = terminal.size()?;
     let mut messages = VecDeque::from([
@@ -1344,7 +1416,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             &mut store_io,
             &mut messages,
             Instant::now(),
-            |effect| match effect {
+            |effect, state| match effect {
                 Effect::Edit(id, hash) => {
                     term.suspend()?;
                     let result =
@@ -1378,6 +1450,17 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 }
                 Effect::Job(job) => {
                     worker.submit(job);
+                    Ok(None)
+                }
+                Effect::Git(request) => {
+                    // `update` made the job and its id with this effect.
+                    if let Some(job) = &state.git {
+                        git.submit(job.id, *request);
+                    }
+                    Ok(None)
+                }
+                Effect::CancelGit(id) => {
+                    git.cancel(id);
                     Ok(None)
                 }
                 other => Ok(terminal_effect(other)
@@ -1436,11 +1519,24 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             messages.push_back(Msg::RefreshEditorPreview);
         }
     }
+    term.finishing();
     let draft = (state.view == ViewId::Editor)
         .then(|| views::editor::unsaved_text(&state.editor))
         .flatten()
         .map(|text| term::write_draft(&store, &text));
-    term.suspend()?;
+    if state.git.is_some() && !term.interrupted() {
+        // The join can take seconds against a git that ignores the stop; a failed draw is no reason
+        // to skip it, and after a signal the terminal may be gone, so nothing is drawn then.
+        state.shared.message = Some(Message::notice("stopping git"));
+        let _ = terminal.draw(|frame| view(&state, frame));
+    }
+    git.shutdown();
+    // After a signal the terminal may already be gone; the job is stopped, so the error is moot.
+    if let Err(err) = term.suspend()
+        && !term.interrupted()
+    {
+        return Err(err.into());
+    }
     if let Some(path) = draft {
         eprintln!("draft retained at {}", path?.display());
     }
@@ -1452,14 +1548,14 @@ fn process_messages(
     store_io: &mut StoreIo,
     messages: &mut VecDeque<Msg>,
     now: Instant,
-    mut external: impl FnMut(Effect) -> io::Result<Option<Msg>>,
+    mut external: impl FnMut(Effect, &State) -> io::Result<Option<Msg>>,
 ) -> io::Result<bool> {
     store_io.poll(now, messages)?;
     let redraw = messages.iter().any(|m| !matches!(m, Msg::Tick(_)))
         || (!messages.is_empty() && state.animating());
     for msg in messages.drain(..) {
-        dispatch(state, msg, |effect| {
-            route_io(store_io, effect, &mut external)
+        dispatch(state, msg, |effect, state| {
+            route_io(store_io, effect, |effect| external(effect, state))
         })?;
         if state.quit {
             break;
@@ -1651,6 +1747,11 @@ impl Shared {
 }
 
 impl State {
+    /// The git job that runs, if any.
+    pub fn git_job(&self) -> Option<&crate::gitjob::Running> {
+        self.git.as_ref()
+    }
+
     /// Whether the frame needs an animation tick.
     pub fn animating(&self) -> bool {
         self.shared.sync == SyncIndicator::Syncing
@@ -1943,7 +2044,7 @@ pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Ms
     let mut other = Vec::new();
     for msg in msgs {
         let actor = state.shared.actor.clone();
-        let result: Result<(), std::convert::Infallible> = dispatch(state, msg, |effect| {
+        let result: Result<(), std::convert::Infallible> = dispatch(state, msg, |effect, _| {
             let reply = perform(store, &actor, &effect);
             if reply.is_none() {
                 other.push(effect);
@@ -1958,12 +2059,12 @@ pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Ms
 fn dispatch<E>(
     state: &mut State,
     msg: Msg,
-    mut execute: impl FnMut(Effect) -> Result<Option<Msg>, E>,
+    mut execute: impl FnMut(Effect, &State) -> Result<Option<Msg>, E>,
 ) -> Result<(), E> {
     let mut work: VecDeque<_> = update(state, msg).into();
     while let Some(effect) = work.pop_front() {
         let refresh = matches!(effect, Effect::Op { .. } | Effect::Edit(..));
-        if let Some(answer) = execute(effect)? {
+        if let Some(answer) = execute(effect, state)? {
             work.extend(update(state, answer));
             // Even an I/O error can follow a committed change. Refresh, never retry.
             if refresh {
@@ -2173,7 +2274,7 @@ mod tests {
         });
         let mut state = State::default();
         let mut turn = |state: &mut State, mut msgs: VecDeque<Msg>| {
-            process_messages(state, &mut store_io, &mut msgs, Instant::now(), |_| {
+            process_messages(state, &mut store_io, &mut msgs, Instant::now(), |_, _| {
                 Ok(None)
             })
             .unwrap()

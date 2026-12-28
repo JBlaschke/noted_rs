@@ -9,9 +9,13 @@ use noted_core::{
     ops::{NewRepository, PinChange},
     repository::{HTTP_NOTICE, RepoInput, clone_dir_name},
 };
+use noted_git::{CallKind, CloneOutcome, CloneState, FakeAnswer, FakeGit, GitFailure, GitReport};
+use std::sync::Arc;
+
 use noted_tui::{
     Effect, Msg, State, ViewId,
     app::{OpOk, OpRequest, TextTarget, available, drive, perform, render_to_string, update},
+    gitjob::{GitAnswer, GitKind, GitRequest, GitWorker},
     keymap::Action,
     views,
 };
@@ -623,10 +627,27 @@ fn a_bad_stored_address_is_text_offers_only_r_e_d_and_is_written_back_byte_for_b
         Action::CopyPath,
         Action::CopyLink,
         Action::SetStatus,
+        Action::CancelReopen,
     ] {
         assert!(!offered(&scene, action), "{action:?}");
     }
-    for key in ["o", "O", "x", "p", "y", "s"] {
+    // `c`, `u` and `s` say why nothing happens and write nothing.
+    for key in ["c", "s", "u"] {
+        let before = documents(&scene.store);
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{key}");
+        assert_eq!(
+            message(&scene),
+            (
+                false,
+                "this address fails its check, so git is not run; r edits the address".into()
+            ),
+            "{key}"
+        );
+        assert_eq!(documents(&scene.store), before, "{key}");
+    }
+    for key in ["o", "O", "x", "p", "y"] {
         let before = (text(&scene), documents(&scene.store));
         let effects = press(&mut scene, key);
         assert!(effects.is_empty(), "{key}: {effects:?}");
@@ -948,12 +969,24 @@ fn stable(frame: &str) -> String {
 const ALL: [&str; 5] = ["full", "bare", "pinned", "bad", "file"];
 
 fn frames(name: &str, kinds: &[&str], script: &str, out: &mut String) {
+    frames_after(name, kinds, script, &|_| {}, out);
+}
+
+/// `frames`, with `setup` run on the scene after the keys.
+fn frames_after(
+    name: &str,
+    kinds: &[&str],
+    script: &str,
+    setup: &dyn Fn(&mut Scene),
+    out: &mut String,
+) {
     for (w, h) in [(160, 45), (120, 40)] {
         for mode in ["colour", "plain", "ascii"] {
             if mode != "colour" && (w, h) != (160, 45) {
                 continue;
             }
             let mut scene = scene(kinds, (w, h), script);
+            setup(&mut scene);
             scene.state.shared.theme.ascii = mode == "ascii";
             scene.state.shared.theme.no_color = mode == "plain";
             let frame = render_to_string(&scene.state, w, h);
@@ -1038,40 +1071,48 @@ fn c_on_a_repository_row_never_cancels_the_todo() {
         scene.state.shared.vim = vim;
         let before = documents(&scene.store);
         let state_before = todo_state(&scene);
-        for (name, said) in [
-            (
-                "noted source",
-                "not in this build yet: noted repo clone clones it, y copies the command",
-            ),
-            (
-                "example.org",
-                "not in this build yet: noted repo clone clones it, y copies the command",
-            ),
-            ("odd one", "not in this build yet"),
+        for (name, git) in [
+            ("noted source", true),
+            ("example.org", true),
+            ("odd one", false),
         ] {
             select(&mut scene, name);
             scene.state.shared.message = None;
-            assert!(!offered(&scene, Action::CancelReopen), "{name}");
-            assert!(
-                !available(&scene.state)
-                    .iter()
-                    .any(|b| b.action == Action::CancelReopen),
-                "{name}"
-            );
-            // A second `y` would answer a question that must not be open.
-            for key in ["c", "y"] {
-                let effects = press(&mut scene, key);
-                if key == "c" {
-                    assert!(effects.is_empty(), "{name}: {effects:?}");
-                    assert!(scene.state.prompt.is_none(), "{name}");
-                    assert_eq!(message(&scene), (false, said.to_owned()), "{name}");
-                }
-                assert!(
-                    !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+            assert_eq!(offered(&scene, Action::CancelReopen), git, "{name}");
+            let effects = press(&mut scene, "c");
+            if git {
+                // The clone is a git job; nothing is written here, and no question is open.
+                let [Effect::Git(request)] = &effects[..] else {
+                    panic!("{name}: {effects:?}")
+                };
+                assert!(matches!(**request, GitRequest::Clone(..)), "{name}");
+                assert!(scene.state.prompt.is_none(), "{name}");
+                // The job is over before the next row's key.
+                let id = scene.state.git_job().unwrap().id;
+                update(
+                    &mut scene.state,
+                    Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+                );
+            } else {
+                assert!(effects.is_empty(), "{name}: {effects:?}");
+                assert!(scene.state.prompt.is_none(), "{name}");
+                assert_eq!(
+                    message(&scene),
+                    (
+                        false,
+                        "this address fails its check, so git is not run; r edits the address"
+                            .into()
+                    ),
                     "{name}"
                 );
             }
             assert!(!text(&scene).contains("cancel this todo"), "{name}");
+            // A second `y` would answer a question that must not be open.
+            let effects = press(&mut scene, "y");
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+                "{name}"
+            );
         }
         assert_eq!(documents(&scene.store), before, "vim {vim}");
         assert_eq!(todo_state(&scene), state_before, "vim {vim}");
@@ -1106,18 +1147,32 @@ fn c_on_a_link_a_file_and_a_stage_still_asks_to_cancel() {
 fn s_and_u_on_a_repository_row_write_nothing() {
     let mut scene = scene(&["full", "bad"], (160, 60), "\t\t\t");
     let before = documents(&scene.store);
-    for name in ["noted source", "odd one"] {
-        select(&mut scene, name);
-        let effects = press(&mut scene, "s");
-        assert!(effects.is_empty(), "{name}: {effects:?}");
-        assert!(scene.state.prompt.is_none(), "{name}");
-        // `u` is the global sync key: no remote is configured, so it only says so.
-        let effects = press(&mut scene, "u");
-        assert!(
-            !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
-            "{name}: {effects:?}"
-        );
-        assert!(scene.state.prompt.is_none(), "{name}");
+    select(&mut scene, "noted source");
+    // `s` is a local read through the git worker; the effect is a request, not a write.
+    let effects = press(&mut scene, "s");
+    let [Effect::Git(request)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert!(matches!(**request, GitRequest::Status(_)));
+    let id = scene.state.git_job().unwrap().id;
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+    );
+    // `u` asks first, and the question is the only effect of the key.
+    let effects = press(&mut scene, "u");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(text(&scene).contains("fetch main and pin its tip?"));
+    let effects = press(&mut scene, "n");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(scene.state.prompt.is_none());
+    assert!(scene.state.git_job().is_none());
+    // On the bad row the keys only say why.
+    select(&mut scene, "odd one");
+    for key in ["s", "u"] {
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{key}");
     }
     assert_eq!(documents(&scene.store), before);
 }
@@ -1286,4 +1341,840 @@ fn an_answer_of_nothing_written_does_not_hide_the_next_reload_message() {
         message(&scene),
         (false, "item changed; reloading".to_owned())
     );
+}
+
+// WP-177b: the keys c, u and s of a repository row, the git job in the state, and R1.
+
+const SENTENCE_PIN: &str = "4f0b6a5";
+
+fn job_id(scene: &Scene) -> u64 {
+    scene.state.git_job().expect("a git job runs").id
+}
+
+fn git_request(effects: &[Effect]) -> GitRequest {
+    let [Effect::Git(request)] = effects else {
+        panic!("{effects:?}")
+    };
+    (**request).clone()
+}
+
+fn at_pin_state() -> CloneState {
+    CloneState::AtPin {
+        commit: PIN.into(),
+        branch: Some("main".into()),
+        flags: Default::default(),
+    }
+}
+
+fn reload(scene: &mut Scene) -> Vec<Effect> {
+    update(
+        &mut scene.state,
+        Msg::Reloaded(Box::new(noted_tui::app::snapshot(&scene.store).unwrap())),
+    )
+}
+
+/// A reload and the loads it asks for, carried out.
+fn reload_and_load(scene: &mut Scene) {
+    for effect in reload(scene) {
+        if matches!(effect, Effect::LoadItem(_)) {
+            let reply = perform(&scene.store, "fixture", &effect).unwrap();
+            update(&mut scene.state, reply);
+        }
+    }
+}
+
+#[test]
+fn nothing_but_c_u_and_s_on_a_repository_row_makes_a_git_effect() {
+    // R1 (TUI half): no timer, reload, view change, item open, sync result or paste runs git.
+    let mut scene = scene(&["full", "bare", "bad"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let id = scene.id;
+    let mut effects = Vec::new();
+    for msg in [
+        Msg::Tick(jiff::Timestamp::UNIX_EPOCH),
+        Msg::Tick(jiff::Timestamp::UNIX_EPOCH),
+        Msg::Resize {
+            width: 120,
+            height: 40,
+        },
+        Msg::Paste("c".into()),
+        Msg::Paste("u\ns\n".into()),
+        Msg::SyncStarted,
+        Msg::Go(ViewId::Items),
+        Msg::Go(ViewId::Item),
+        Msg::OpenItem(id),
+    ] {
+        effects.extend(update(&mut scene.state, msg));
+        effects.extend(
+            update(
+                &mut scene.state,
+                Msg::Reloaded(Box::new(noted_tui::app::snapshot(&scene.store).unwrap())),
+            )
+            .into_iter()
+            .chain(update(&mut scene.state, Msg::Failed("fake".into()))),
+        );
+    }
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Git(_))),
+        "{effects:?}"
+    );
+    assert!(scene.state.git_job().is_none());
+    // The three keys on a good row are the only ways in.
+    let mut scene = self::scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    for (key, kind) in [("c", GitKind::Clone), ("s", GitKind::Status)] {
+        let request = git_request(&press(&mut scene, key));
+        assert_eq!(request.kind(), kind);
+        let id = job_id(&scene);
+        update(
+            &mut scene.state,
+            Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+        );
+    }
+    assert!(press(&mut scene, "u").is_empty());
+    let request = git_request(&press(&mut scene, "y"));
+    assert_eq!(request.kind(), GitKind::Update);
+}
+
+#[test]
+fn every_request_carries_the_item_as_drawn() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let GitRequest::Clone(target, options) = git_request(&press(&mut scene, "c")) else {
+        panic!()
+    };
+    assert_eq!(
+        (target.item, target.address.as_str(), target.hash),
+        (scene.id, FULL, hash_of(&scene))
+    );
+    assert_eq!(
+        (target.git_ref.as_deref(), target.pin.as_deref()),
+        (Some("main"), Some(PIN))
+    );
+    assert_eq!(target.rid, titled(&scene, "noted source").id);
+    assert_eq!(options.mode, noted_git::Mode::Batch);
+    assert_eq!(scene.state.git_job().unwrap().kind, GitKind::Clone);
+}
+
+#[test]
+fn a_second_press_while_a_job_runs_says_busy_and_esc_stops_it() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    assert_eq!(
+        message(&scene),
+        (false, "cloning example.org/team/noted_rs.git".to_owned())
+    );
+    for key in ["c", "s", "u"] {
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{key}");
+        assert_eq!(
+            message(&scene),
+            (false, "git is busy (Esc stops it)".to_owned()),
+            "{key}"
+        );
+    }
+    // A prompt gets the first Esc.
+    press(&mut scene, "r");
+    assert!(scene.state.prompt.is_some());
+    assert!(press(&mut scene, "\x1b").is_empty());
+    assert!(scene.state.prompt.is_none());
+    assert_eq!(press(&mut scene, "\x1b"), [Effect::CancelGit(id)]);
+    assert_eq!(message(&scene).1, "stopping git");
+    assert!(scene.state.git_job().unwrap().stopping);
+    assert!(press(&mut scene, "\x1b").is_empty());
+    // Late progress of a job that is stopping does not replace the sentence.
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving objects 90%".into()),
+    );
+    assert_eq!(message(&scene).1, "stopping git");
+    let before = documents(&scene.store);
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+    );
+    assert!(effects.contains(&Effect::Reload), "{effects:?}");
+    assert_eq!(
+        message(&scene),
+        (false, "stopped; nothing was kept".to_owned())
+    );
+    assert!(scene.state.git_job().is_none());
+    assert_eq!(documents(&scene.store), before);
+    // With no job, Esc does nothing here.
+    assert!(press(&mut scene, "\x1b").is_empty());
+}
+
+#[test]
+fn stop_git_is_a_command_while_a_job_runs_and_works_from_another_view() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    assert!(
+        !available(&scene.state)
+            .iter()
+            .any(|b| b.action == Action::StopGit)
+    );
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    assert!(
+        available(&scene.state)
+            .iter()
+            .any(|b| b.action == Action::StopGit)
+    );
+    update(&mut scene.state, Msg::Go(ViewId::Items));
+    assert_eq!(scene.state.view, ViewId::Items);
+    assert_eq!(press(&mut scene, "X"), [Effect::CancelGit(id)]);
+}
+
+#[test]
+fn what_git_prints_is_cleaned_before_it_reaches_the_status_line() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving\u{1b}[2J objects\u{202e} 41%".into()),
+    );
+    let (_, line) = message(&scene);
+    assert!(
+        !line.contains('\u{1b}') && !line.contains('\u{202e}'),
+        "{line:?}"
+    );
+    assert!(
+        line.starts_with("cloning example.org/team/noted_rs.git: Receiving"),
+        "{line:?}"
+    );
+    assert!(!text(&scene).contains('\u{1b}'));
+    // The same for a failure that carries what git said, and for a progress line of another job.
+    update(&mut scene.state, Msg::GitProgress(id + 1, "other".into()));
+    assert!(!message(&scene).1.contains("other"));
+    let failure = GitFailure::Git("fatal: \u{1b}[31mbad\u{202e} thing".into());
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(failure), None)),
+    );
+    let (error, line) = message(&scene);
+    assert!(error);
+    assert!(
+        !line.contains('\u{1b}') && !line.contains('\u{202e}'),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_progress_line_does_not_hide_an_error_but_the_answer_still_shows() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving objects 10%".into()),
+    );
+    assert!(message(&scene).1.contains("Receiving objects 10%"));
+    update(&mut scene.state, Msg::Failed("could not save".into()));
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving objects 50%".into()),
+    );
+    assert_eq!(message(&scene), (true, "could not save".to_owned()));
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    assert_eq!(
+        message(&scene),
+        (false, format!("cloned at {SENTENCE_PIN} (main)"))
+    );
+}
+
+#[test]
+fn a_finished_job_says_what_it_did_and_asks_for_the_reload_that_shows_the_clone() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    // A clone that wrote no pin still asks for a reload: `clone_dirs` is read there.
+    assert_eq!(effects, [Effect::Reload]);
+    assert_eq!(
+        message(&scene),
+        (false, format!("cloned at {SENTENCE_PIN} (main)"))
+    );
+    let frame = text(&scene);
+    assert!(
+        frame.contains(&format!(
+            "at the pin {SENTENCE_PIN} (main) (checked just now)"
+        )),
+        "{frame}"
+    );
+    // The reload that the job asked for does not wipe the line; the next one does.
+    reload(&mut scene);
+    assert!(text(&scene).contains("(checked just now)"));
+    reload(&mut scene);
+    assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn c_s_and_u_carry_the_hash_as_drawn_not_the_one_that_the_index_holds_now() {
+    // The index can be newer than the drawn item; each request names the revision that was shown.
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let drawn = scene.state.shared.index.get(&scene.id).unwrap().hash;
+    let asked_u = press(&mut scene, "u");
+    assert!(asked_u.is_empty(), "u asks first: {asked_u:?}");
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.index = noted_tui::app::snapshot(&scene.store).unwrap().index;
+    let newer = scene.state.shared.index.get(&scene.id).unwrap().hash;
+    assert_ne!(newer, drawn, "the index moved on");
+    for (keys, kind) in [
+        ("y", GitKind::Update),
+        ("c", GitKind::Clone),
+        ("s", GitKind::Status),
+    ] {
+        let request = git_request(&press(&mut scene, keys));
+        assert_eq!(request.kind(), kind);
+        assert_eq!(request.target().hash, drawn, "{keys}");
+        let id = job_id(&scene);
+        update(
+            &mut scene.state,
+            Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+        );
+    }
+}
+
+#[test]
+fn the_worker_reads_the_clone_again_after_a_job_that_worked_and_the_line_shows_it() {
+    // The answer comes from the real worker with a scripted runner, not from a hand-built one.
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    let request = git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let name = clone_dir_name(&scene.id, &request.target().rid).unwrap();
+    let dir = scene.store.state_dir().join("repos").join(name);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(dir.join("mine.txt"), "my own file\n").unwrap();
+    let head = format!("# branch.oid {PIN}\0# branch.head main\0");
+    let reads = |kinds: bool| {
+        let mut steps = vec![
+            (CallKind::Origin, FakeAnswer::ok(&format!("{FULL}\0"))),
+            (CallKind::State, FakeAnswer::ok(&head)),
+            (CallKind::HasCommit, FakeAnswer::ok(&format!("{PIN}\n"))),
+            (CallKind::Shallow, FakeAnswer::ok("false\n")),
+        ];
+        if kinds {
+            steps.insert(
+                0,
+                (CallKind::Version, FakeAnswer::ok("git version 2.45.0\n")),
+            );
+        }
+        steps
+    };
+    // The clone action finds the clone at its pin; the worker then reads the state once more.
+    let fake = Arc::new(FakeGit::with_answers(
+        reads(true)
+            .into_iter()
+            .chain(reads(false))
+            .map(|(kind, answer)| answer.expecting(kind)),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = GitWorker::spawn(scene.store.clone(), fake.clone(), tx);
+    worker.submit(id, request);
+    let answer = loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+            Msg::GitDone(got, answer) => {
+                assert_eq!(got, id);
+                break answer;
+            }
+            Msg::GitProgress(..) => (),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(
+        matches!(
+            answer.result(),
+            Ok(GitReport::Cloned(CloneOutcome::AlreadyAtPin))
+        ),
+        "{answer:?}"
+    );
+    assert_eq!(
+        fake.unused(),
+        0,
+        "the second reading was made: {:?}",
+        fake.kinds()
+    );
+    assert!(answer.state().is_some(), "{answer:?}");
+    update(&mut scene.state, Msg::GitDone(id, answer));
+    let frame = text(&scene);
+    assert!(
+        frame.contains(&format!(
+            "at the pin {SENTENCE_PIN} (main) (checked just now)"
+        )),
+        "{frame}"
+    );
+}
+
+#[test]
+fn a_stale_answer_after_the_item_was_left_keeps_nothing_over_the_next_reload() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    press(&mut scene, "u");
+    git_request(&press(&mut scene, "y"));
+    let id = job_id(&scene);
+    // The person goes to another item while the job runs.
+    let other = scene.state.shared.index.resolve("01M8RQKTDR").unwrap();
+    drive(&mut scene.state, &scene.store, [Msg::OpenItem(other)]);
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stale), None)),
+    );
+    assert!(message(&scene).0, "the stale answer is shown");
+    // A later change of the item on screen shows its own message, not the sentence of the job.
+    scene.state.shared.message = None;
+    let seen = ops::load_item(&scene.store, &other).unwrap().1;
+    ops::add_repository(
+        &scene.store,
+        &other,
+        NewRepository {
+            input: RepoInput {
+                address: "git@example.org:team/third.git".into(),
+                git_ref: None,
+            },
+            title: None,
+            note: None,
+        },
+        Expect::Hash(seen),
+        "fixture",
+    )
+    .unwrap();
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}
+
+#[test]
+fn opening_the_item_again_drops_the_checked_line() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    assert!(text(&scene).contains("(checked just now)"));
+    let id = scene.id;
+    update(&mut scene.state, Msg::OpenItem(id));
+    reload_and_load(&mut scene);
+    assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn a_status_answer_is_dropped_by_the_first_reload_since_none_was_its_own() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "s"));
+    let id = job_id(&scene);
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(
+            id,
+            GitAnswer::new(Ok(GitReport::State(at_pin_state())), None),
+        ),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(text(&scene).contains("(checked just now)"));
+    reload_and_load(&mut scene);
+    assert!(!text(&scene).contains("(checked just now)"));
+}
+
+#[test]
+fn a_reload_that_lands_before_the_answer_does_not_use_up_the_one_that_the_job_asked_for() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    reload_and_load(&mut scene);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    reload_and_load(&mut scene);
+    assert!(text(&scene).contains("(checked just now)"));
+}
+
+/// A change of the stored item, made with the id of the repository.
+type Change = fn(&Scene, &str);
+
+#[test]
+fn the_reload_that_a_job_asked_for_still_drops_a_line_whose_stored_values_it_changed() {
+    // A bare repository has no pin, so each change below is the only one that differs.
+    let changes: [(&str, Change); 4] = [
+        ("nothing", |_, _| ()),
+        ("the address", |scene, rid| {
+            ops::edit_repository(
+                &scene.store,
+                &scene.id,
+                rid,
+                ops::RepositoryPatch {
+                    address: Some("git@example.org:team/moved.git".into()),
+                    ..Default::default()
+                },
+                expect(scene),
+                "fixture",
+            )
+            .unwrap();
+        }),
+        ("the branch", |scene, rid| {
+            ops::edit_repository(
+                &scene.store,
+                &scene.id,
+                rid,
+                ops::RepositoryPatch {
+                    git_ref: Some(Some("release".into())),
+                    ..Default::default()
+                },
+                expect(scene),
+                "fixture",
+            )
+            .unwrap();
+        }),
+        ("the pin", |scene, rid| {
+            pin(scene, rid, "git@example.org:team/other.git", None);
+        }),
+    ];
+    for (what, change) in changes {
+        let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+        select(&mut scene, "example.org");
+        git_request(&press(&mut scene, "c"));
+        let id = job_id(&scene);
+        let rid = resources_of(&scene)
+            .into_iter()
+            .find(|r| r.repository().is_some())
+            .unwrap()
+            .id;
+        change(&scene, &rid);
+        let report = GitReport::Cloned(CloneOutcome::Cloned {
+            commit: PIN.into(),
+            pinned: false,
+        });
+        let effects = update(
+            &mut scene.state,
+            Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+        );
+        assert_eq!(effects, [Effect::Reload], "{what}");
+        reload_and_load(&mut scene);
+        assert_eq!(
+            text(&scene).contains("(checked just now)"),
+            what == "nothing",
+            "{what}: {}",
+            text(&scene)
+        );
+    }
+}
+
+#[test]
+fn a_pin_that_a_job_wrote_keeps_its_sentence_over_the_reload() {
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+    select(&mut scene, "example.org");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    // The store has the pin that the action wrote.
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    pin(&scene, &rid, "git@example.org:team/other.git", None);
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: true,
+    });
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    assert_eq!(effects, [Effect::Reload]);
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (
+            false,
+            format!("cloned at {SENTENCE_PIN}; pinned {SENTENCE_PIN}")
+        )
+    );
+}
+
+#[test]
+fn a_stale_pin_write_reloads_and_says_to_press_u_again() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    press(&mut scene, "uy");
+    let id = job_id(&scene);
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stale), None)),
+    );
+    assert!(effects.contains(&Effect::Reload), "{effects:?}");
+    assert_eq!(
+        message(&scene),
+        (
+            true,
+            "changed meanwhile; nothing was written; press u again".to_owned()
+        )
+    );
+    assert!(scene.state.git_job().is_none());
+}
+
+#[test]
+fn a_status_answer_asks_for_no_reload_and_its_sentence_does_not_hide_the_next_one() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "s"));
+    let id = job_id(&scene);
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(
+            id,
+            GitAnswer::new(Ok(GitReport::State(at_pin_state())), None),
+        ),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(message(&scene).1.starts_with("at the pin"));
+    assert!(text(&scene).contains("(checked just now)"));
+    // Nothing was reloaded, so no flag may wait for a reload that never changes the item.
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}
+
+#[test]
+fn a_clone_that_wrote_no_pin_keeps_nothing_over_the_reload() {
+    // A `c` that wrote no pin asks for a reload without a sentence to keep.
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    update(
+        &mut scene.state,
+        Msg::GitDone(
+            id,
+            GitAnswer::new(Ok(GitReport::Cloned(CloneOutcome::AlreadyAtPin)), None),
+        ),
+    );
+    assert_eq!(message(&scene).1, "already at the pin");
+    reload(&mut scene);
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}
+
+#[test]
+fn a_reload_that_lands_before_the_answer_leaves_no_flag_behind() {
+    // The pin is written by the git thread, so the store's reload can come before `GitDone`.
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+    select(&mut scene, "example.org");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    pin(&scene, &rid, "git@example.org:team/other.git", None);
+    scene.state.shared.message = None;
+    let loads = reload(&mut scene);
+    assert!(loads.iter().any(|e| matches!(e, Effect::LoadItem(_))));
+    for effect in &loads {
+        let reply = perform(&scene.store, "fixture", effect).unwrap();
+        update(&mut scene.state, reply);
+    }
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: true,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), None)),
+    );
+    assert!(message(&scene).1.starts_with("cloned at"));
+    reload(&mut scene);
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    reload(&mut scene);
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}
+
+#[test]
+fn item_repository_git_frames() {
+    let mut out = String::new();
+    let run = |key: &'static str| move |scene: &mut Scene| drop(press(scene, key));
+    frames_after(
+        "a clone runs, with progress",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitProgress(
+                    id,
+                    "Receiving objects: 41% (410/1000), 1.20 MiB | 2.40 MiB/s".into(),
+                ),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a clone is being stopped",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            run("c")(scene);
+            run("\x1b")(scene);
+        },
+        &mut out,
+    );
+    frames_after("the question of u", &ALL, "\t\t\tj", &run("u"), &mut out);
+    frames_after(
+        "s, the state line",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "s");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitDone(
+                    id,
+                    GitAnswer::new(
+                        Ok(GitReport::State(CloneState::Behind {
+                            by: 3,
+                            flags: Default::default(),
+                        })),
+                        None,
+                    ),
+                ),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a failure",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            let failure = GitFailure::Git(
+            "fatal: unable to access 'https://example.org/team/noted_rs.git/': Failed to connect to example.org port 443".into(),
+        );
+            update(
+                &mut scene.state,
+                Msg::GitDone(id, GitAnswer::new(Err(failure), None)),
+            );
+        },
+        &mut out,
+    );
+    frames_after(
+        "a clone was stopped",
+        &ALL,
+        "\t\t\tj",
+        &|scene| {
+            press(scene, "c");
+            let id = job_id(scene);
+            update(
+                &mut scene.state,
+                Msg::GitDone(id, GitAnswer::new(Err(GitFailure::Stopped), None)),
+            );
+        },
+        &mut out,
+    );
+    snapshot("repository_git", out);
+}
+
+#[test]
+fn a_login_failure_ends_with_the_command_that_y_copies() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    let item = scene.id.to_string();
+    let command = format!("noted repo clone {item} {rid}");
+    let failure = GitFailure::Git(format!(
+        "git could not log in to example.org (it needs a key or a password); where git can ask, run: {command}"
+    ));
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(failure), None)),
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Git(_))));
+    let (error, line) = message(&scene);
+    assert!(error);
+    assert!(line.ends_with(&command), "{line:?}");
+    // The TUI never asks for a password: no prompt is open and no job runs.
+    assert!(scene.state.prompt.is_none());
+    assert!(scene.state.git_job().is_none());
 }
