@@ -888,7 +888,14 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::GitProgress(id, line) => {
-                    if let Some(job) = state.git.as_ref().filter(|j| j.id == *id && !j.stopping) {
+                    // An error from another action stays until the job's own answer, which always
+                    // replaces the message; a progress line is not worth hiding a failure.
+                    let shown_error = state.shared.message.as_ref().is_some_and(|m| m.error);
+                    if let Some(job) = state
+                        .git
+                        .as_ref()
+                        .filter(|j| j.id == *id && !j.stopping && !shown_error)
+                    {
                         let text = format!("{}: {line}", job.progress_label());
                         state.shared.message = Some(Message::info(views::item::printable(&text)));
                     }

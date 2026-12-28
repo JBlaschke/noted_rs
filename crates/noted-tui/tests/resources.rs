@@ -1563,6 +1563,37 @@ fn what_git_prints_is_cleaned_before_it_reaches_the_status_line() {
 }
 
 #[test]
+fn a_progress_line_does_not_hide_an_error_but_the_answer_still_shows() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving objects 10%".into()),
+    );
+    assert!(message(&scene).1.contains("Receiving objects 10%"));
+    update(&mut scene.state, Msg::Failed("could not save".into()));
+    update(
+        &mut scene.state,
+        Msg::GitProgress(id, "Receiving objects 50%".into()),
+    );
+    assert_eq!(message(&scene), (true, "could not save".to_owned()));
+    let report = GitReport::Cloned(CloneOutcome::Cloned {
+        commit: PIN.into(),
+        pinned: false,
+    });
+    update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Ok(report), Some(at_pin_state()))),
+    );
+    assert_eq!(
+        message(&scene),
+        (false, format!("cloned at {SENTENCE_PIN} (main)"))
+    );
+}
+
+#[test]
 fn a_finished_job_says_what_it_did_and_asks_for_the_reload_that_shows_the_clone() {
     let mut scene = scene(&["full"], (160, 60), "\t\t\t");
     select(&mut scene, "noted source");
