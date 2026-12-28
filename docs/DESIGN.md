@@ -5335,6 +5335,10 @@ noted repo path ITEM [RID]
   `choose_mode` (interactive when stdin and stderr are terminals, never with `--batch`).
   `--max-size` takes `500M` or `8G` (up to 64 GiB). `update --to COMMIT` pins a commit of the
   user's choice, 40 or 64 hex digits, never a name.
+  **An interrupt** (SIGINT, SIGTERM or SIGHUP) during `clone` or `update` stops `git`, waits until
+  it has gone, removes the unfinished `.new-ITEMID-RID` and ends with `noted: error: stopped` and
+  exit code 1; the pin is not written. A second signal while git is stopping changes nothing. In
+  interactive mode only the child is signalled, as §5.8 says (R176-1).
 * `status` runs `noted_git::inspect`: local calls only, **never the network**, no git at all when
   there is no clone. `path` prints the clone's directory and nothing else, runs no git, and exits 1
   with `no clone on this device (noted repo clone …)` when there is none.
@@ -5355,6 +5359,8 @@ noted repo path ITEM [RID]
   `resources[0].git_ref: a repository key on a resource that has no git; it is kept and not used`), the finding `PATH needs schema 3 and noted.toml says 2` for a store that
   holds a repository under a lower schema, and a **note** for each directory of `.noted/repos/` that
   no resource names (`may be removed with rm -r`) and for each `.new-*` an interrupted clone left.
+  When `.noted/repos` itself is a link, `doctor` prints one note (`PATH is a link; its entries are
+  not listed, and noted does not look behind it`) and no `rm -r` advice (R176-4).
 
 ---------------------------------------------------------------------------------------------------
 
