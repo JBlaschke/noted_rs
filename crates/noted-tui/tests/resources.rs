@@ -1833,10 +1833,13 @@ fn a_reload_that_lands_before_the_answer_does_not_use_up_the_one_that_the_job_as
     assert!(text(&scene).contains("(checked just now)"));
 }
 
+/// A change of the stored item, made with the id of the repository.
+type Change = fn(&Scene, &str);
+
 #[test]
 fn the_reload_that_a_job_asked_for_still_drops_a_line_whose_stored_values_it_changed() {
     // A bare repository has no pin, so each change below is the only one that differs.
-    let changes: [(&str, fn(&Scene, &str)); 4] = [
+    let changes: [(&str, Change); 4] = [
         ("nothing", |_, _| ()),
         ("the address", |scene, rid| {
             ops::edit_repository(
