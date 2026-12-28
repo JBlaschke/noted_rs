@@ -354,6 +354,67 @@ fn with_ref(target: &Target) -> String {
         .unwrap_or_default()
 }
 
+/// Turns SIGINT, SIGTERM and SIGHUP into a `Cancel` for as long as it lives, so that `noted` does
+/// not end before the action has returned: the runner stops `git` (its group, in batch mode) and
+/// the clone's `.new-…` is removed, and only then does the command fail with `stopped`. The
+/// handlers are in place when `watch` returns, before any call is made. A second signal while the
+/// stop is under way only cancels again: the stop is bounded (`GIT_STOP_GRACE`, then `KILL`), and
+/// ending `noted` earlier would leave `git` behind.
+struct Interrupts {
+    done: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Interrupts {
+    fn watch(cancel: &Cancel) -> anyhow::Result<Interrupts> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (int, term, hup) = {
+            let _inside = runtime.enter();
+            (
+                signal(SignalKind::interrupt())?,
+                signal(SignalKind::terminate())?,
+                signal(SignalKind::hangup())?,
+            )
+        };
+        let (done, finished) = tokio::sync::oneshot::channel::<()>();
+        let cancel = cancel.clone();
+        let thread = std::thread::Builder::new()
+            .name("noted-interrupts".into())
+            .spawn(move || {
+                let (mut int, mut term, mut hup) = (int, term, hup);
+                runtime.block_on(async {
+                    let mut finished = finished;
+                    loop {
+                        tokio::select! {
+                            _ = int.recv() => cancel.cancel(),
+                            _ = term.recv() => cancel.cancel(),
+                            _ = hup.recv() => cancel.cancel(),
+                            _ = &mut finished => break,
+                        }
+                    }
+                });
+            })?;
+        Ok(Interrupts {
+            done: Some(done),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn mode_of(flag: Option<Mode>) -> Mode {
     choose_mode(
         flag,
@@ -394,6 +455,8 @@ fn clone(
         },
     );
     let mut progress = Progress::new(!ctx.global.quiet && mode == Mode::Batch);
+    let cancel = Cancel::new();
+    let _interrupts = Interrupts::watch(&cancel)?;
     let result = clone_repository(
         &RealGit::new(),
         &chosen.store,
@@ -403,7 +466,7 @@ fn clone(
             max_bytes: max_size,
             mode,
         },
-        &Cancel::new(),
+        &cancel,
         &mut |line| progress.line(line),
     );
     progress.finish();
@@ -449,12 +512,14 @@ fn update(
         ),
     );
     let mut progress = Progress::new(!ctx.global.quiet && mode == Mode::Batch);
+    let cancel = Cancel::new();
+    let _interrupts = Interrupts::watch(&cancel)?;
     let result = update_repository(
         &RealGit::new(),
         &chosen.store,
         &target,
         UpdateOptions { to, mode },
-        &Cancel::new(),
+        &cancel,
         &mut |line| progress.line(line),
     );
     progress.finish();

@@ -24,6 +24,15 @@ d=$(dirname "$0")
 case " $* " in
   *" --version "*) echo "git version 2.43.0"; exit 0;;
 esac
+case " $* " in
+  *" clone "*) for a; do last=$a; done; mkdir -p "$last/.git";;
+esac
+if [ -f "$d/hang" ]; then
+  read -r hang < "$d/hang"
+  case " $* " in
+    *" $hang "*) echo $$ >> "$d/pids"; exec sleep 600;;
+  esac
+fi
 if [ -f "$d/script" ]; then
   while IFS='	' read -r key code out; do
     case " $* " in
@@ -135,6 +144,102 @@ impl Sandbox {
     fn script(&self, lines: &[&str]) {
         fs::write(self.bin().join("script"), lines.join("\n") + "\n").unwrap();
     }
+
+    /// From now on the fake `git` records its pid and sleeps when called with `word`.
+    fn hang_on(&self, word: &str) {
+        fs::write(self.bin().join("hang"), format!("{word}\n")).unwrap();
+    }
+
+    /// The pids of the fake `git` calls that hung.
+    fn hung(&self) -> Vec<String> {
+        fs::read_to_string(self.bin().join("pids"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Ends the fake `git` processes that a test left sleeping, by the pids they recorded.
+struct Sleepers<'a>(&'a Sandbox);
+
+impl Drop for Sleepers<'_> {
+    fn drop(&mut self) {
+        for pid in self.0.hung() {
+            let _ = Command::new("kill").args(["-KILL", &pid]).output();
+        }
+    }
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Starts `noted`, waits until the fake `git` hangs, sends `signal` to `noted` alone and returns
+/// (exit code, stdout, stderr, pid of the fake `git`) once `noted` has ended.
+fn interrupted(
+    sb: &Sandbox,
+    store: &Path,
+    args: &[&str],
+    signal: &str,
+) -> (Option<i32>, String, String, String) {
+    let mut child = sb
+        .command(store, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let pid = loop {
+        if let Some(pid) = sb.hung().first() {
+            break pid.clone();
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("noted ended ({status}) before git hung");
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("git never hung");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let sent = Command::new("kill")
+        .args([format!("-{signal}"), child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("noted did not end after {signal}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    let gone = std::time::Instant::now() + Duration::from_secs(30);
+    while alive(&pid) && std::time::Instant::now() < gone {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (status.code(), out, err, pid)
 }
 
 fn item_path(store: &Path) -> PathBuf {
@@ -841,4 +946,65 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
     );
     runtime.block_on(server.shutdown()).unwrap();
     assert_eq!(sb.argv(), "", "a sync round ran git");
+}
+
+/// R176-1: a signal to `noted` during a batch call stops `git`, removes `.new-…`, writes no pin
+/// and ends `noted` with `stopped`, whichever of the three signals it is.
+#[test]
+fn a_signal_during_a_batch_clone_stops_git_and_leaves_nothing() {
+    for signal in ["INT", "TERM", "HUP"] {
+        let sb = Sandbox::new();
+        let _sleepers = Sleepers(&sb);
+        let store = sb.store("store-v12", "store");
+        let rid = added(&sb.ok(
+            &store,
+            &["repo", "add", ITEM, "http://127.0.0.1:1/a.git#main"],
+        ));
+        let before = fs::read_to_string(item_path(&store)).unwrap();
+        sb.hang_on("clone");
+        let (code, out, err, pid) =
+            interrupted(&sb, &store, &["repo", "clone", ITEM, "--batch"], signal);
+        assert_eq!(code, Some(1), "{signal}: {out}\n{err}");
+        assert_eq!(out, "");
+        assert!(err.ends_with("noted: error: stopped\n"), "{signal}: {err}");
+        assert!(!alive(&pid), "{signal}: the fake git is still running");
+        let repos = store.join(".noted/repos");
+        let left: Vec<String> = fs::read_dir(&repos)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with(".lock-"))
+            .collect();
+        assert!(left.is_empty(), "{signal}: left in .noted/repos: {left:?}");
+        assert!(!repos.join(format!("{ITEM}-{rid}")).exists());
+        assert_eq!(fs::read_to_string(item_path(&store)).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_signal_during_a_batch_update_stops_git_and_writes_no_pin() {
+    for signal in ["INT", "TERM"] {
+        let sb = Sandbox::new();
+        let _sleepers = Sleepers(&sb);
+        let store = sb.store("store-v12", "store");
+        let rid = added(&sb.ok(
+            &store,
+            &["repo", "add", ITEM, "http://127.0.0.1:1/a.git#main"],
+        ));
+        fs::create_dir_all(store.join(format!(".noted/repos/{ITEM}-{rid}/.git"))).unwrap();
+        sb.script(&[
+            "remote.origin.url\t0\thttp://127.0.0.1:1/a.git\\0",
+            &format!("status\t0\t# branch.oid {PIN}\\0# branch.head main\\0"),
+            "is-shallow-repository\t0\tfalse\\n",
+        ]);
+        let before = fs::read_to_string(item_path(&store)).unwrap();
+        sb.hang_on("fetch");
+        let (code, out, err, pid) =
+            interrupted(&sb, &store, &["repo", "update", ITEM, "--batch"], signal);
+        assert_eq!(code, Some(1), "{signal}: {out}\n{err}");
+        assert_eq!(out, "");
+        assert!(err.ends_with("noted: error: stopped\n"), "{signal}: {err}");
+        assert!(!alive(&pid), "{signal}: the fake git is still running");
+        assert_eq!(fs::read_to_string(item_path(&store)).unwrap(), before);
+        assert!(!sb.argv().contains("[checkout]") && !sb.argv().contains("[switch]"));
+    }
 }
