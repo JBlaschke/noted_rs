@@ -207,11 +207,15 @@ fn interrupted(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let sent = Command::new("kill")
-        .args([format!("-{signal}"), child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success());
+    // `INT+INT` is a second signal right behind the first; it may arrive after `noted` has ended.
+    for (n, one) in signal.split('+').enumerate() {
+        let sent = Command::new("kill")
+            .args([format!("-{one}"), child.id().to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(sent.success() || n > 0);
+    }
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -949,10 +953,10 @@ fn nothing_but_an_explicit_repo_command_starts_git() {
 }
 
 /// R176-1: a signal to `noted` during a batch call stops `git`, removes `.new-…`, writes no pin
-/// and ends `noted` with `stopped`, whichever of the three signals it is.
+/// and ends `noted` with `stopped`, whichever of the three signals it is and also after two.
 #[test]
 fn a_signal_during_a_batch_clone_stops_git_and_leaves_nothing() {
-    for signal in ["INT", "TERM", "HUP"] {
+    for signal in ["INT", "TERM", "HUP", "INT+INT"] {
         let sb = Sandbox::new();
         let _sleepers = Sleepers(&sb);
         let store = sb.store("store-v12", "store");
