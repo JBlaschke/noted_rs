@@ -202,7 +202,7 @@ expression: "frames.join(\"\\n\\n\")"
  │   Use Items (1) to rename or delete the item itself              │
  │     j Down: move down                                            │
  │       k Up: move up                                              │
- │     g Home: first row                                            │
+ │       Home: first row                                            │
  │      G End: last row                                             │
  │      Enter: open                                                 │
  │          a: add a stage, or a link in Resources                  │
@@ -211,9 +211,11 @@ expression: "frames.join(\"\\n\\n\")"
  │          T: add a todo below this one                            │
  │          c: cancel or reopen the todo                            │
  │          n: choose stage needs                                   │
+ │          g: first row; on Resources, add a repository            │
+ │          p: copy the path of a repository's clone                │
  │     h Left: Stages graph: go to the previous layer               │
  │    l Right: Stages graph: go to the next layer                   │
- │          r: rename the selected stage, or edit a link or file    │
+ │          r: rename the selected stage, or edit a resource        │
  │          f: attach a file (asks for its path)                    │
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
@@ -224,7 +226,7 @@ expression: "frames.join(\"\\n\\n\")"
  │          d: delete the selected stage or resource (asks first)   │
  │          o: open a resource or link                              │
  │          O: open the selected file in the system viewer          │
- │          y: copy a noted: link                                   │
+ │          y: copy a noted: link, or a repository's clone command  │
  │        Tab: next panel, tab or section                           │
  │      S-Tab: previous panel, tab or section                       │
  │          #: edit labels                                          │
@@ -250,8 +252,6 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
- │                                                                  │
  │                                                                  │
  │                                                                  │
  │                                                                  │

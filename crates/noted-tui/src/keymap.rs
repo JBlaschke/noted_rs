@@ -105,6 +105,10 @@ pub enum Action {
     AttachFile,
     /// Open the selected file resource with the system's viewer (Item).
     OpenFile,
+    /// Add a repository to the open item (Item, Resources).
+    AddRepository,
+    /// Copy the path of the selected repository's clone (Item, Resources).
+    CopyPath,
     /// Restore the selected parked conflict (Sync).
     Restore,
     /// Show the Items view.
@@ -175,7 +179,18 @@ const fn bind(keys: &'static str, action: Action, scope: Scope, help: &'static s
 pub const BINDINGS: &[Binding] = &[
     bind("j Down", Action::Down, Scope::Views(LISTS), "move down"),
     bind("k Up", Action::Up, Scope::Views(LISTS), "move up"),
-    bind("g Home", Action::First, Scope::Views(LISTS), "first row"),
+    bind(
+        "g Home",
+        Action::First,
+        Scope::Views(&[
+            ViewId::Items,
+            ViewId::Board,
+            ViewId::Workflows,
+            ViewId::Sync,
+        ]),
+        "first row",
+    ),
+    bind("Home", Action::First, Scope::Views(ITEM), "first row"),
     bind("G End", Action::Last, Scope::Views(LISTS), "last row"),
     bind(
         "h Left",
@@ -278,6 +293,18 @@ pub const BINDINGS: &[Binding] = &[
         "choose stage needs",
     ),
     bind(
+        "g",
+        Action::AddRepository,
+        Scope::Views(ITEM),
+        "first row; on Resources, add a repository",
+    ),
+    bind(
+        "p",
+        Action::CopyPath,
+        Scope::Views(ITEM),
+        "copy the path of a repository's clone",
+    ),
+    bind(
         "e",
         Action::Edit,
         Scope::Views(&[ViewId::Workflows]),
@@ -324,7 +351,7 @@ pub const BINDINGS: &[Binding] = &[
         "r",
         Action::Rename,
         Scope::Views(ITEM),
-        "rename the selected stage, or edit a link or file",
+        "rename the selected stage, or edit a resource",
     ),
     bind(
         "f",
@@ -426,8 +453,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "y",
         Action::CopyLink,
-        Scope::Views(ITEMS),
+        Scope::Views(&[ViewId::Items, ViewId::Board]),
         "copy a noted: link",
+    ),
+    bind(
+        "y",
+        Action::CopyLink,
+        Scope::Views(ITEM),
+        "copy a noted: link, or a repository's clone command",
     ),
     bind(
         "Tab",

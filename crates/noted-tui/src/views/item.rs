@@ -4,7 +4,9 @@ use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, NewResource, Placement, ResourcePatch, StagesEdit},
+    item::ResourceKind,
+    ops::{NewItem, NewResource, Placement, RepositoryPatch, ResourcePatch, StagesEdit},
+    repository::{AddressKind, HTTP_NOTICE, RepoInput, check_address, clone_dir_name},
 };
 use ratatui::{
     Frame,
@@ -87,6 +89,30 @@ struct LinkPrompt {
     title: String,
 }
 
+/// The two prompts of a repository, the address with `#BRANCH` and then the title. `stored` is the
+/// repository that is edited and `None` for a new one.
+#[derive(Debug, Clone)]
+struct RepositoryPrompt {
+    item: ItemId,
+    hash: Hash,
+    stored: Option<StoredRepository>,
+    address: String,
+    title: String,
+}
+
+/// A repository as the view drew it: what an edit compares the typed texts with.
+#[derive(Debug, Clone)]
+struct StoredRepository {
+    id: String,
+    /// The text the address prompt was filled in with (cleaned, with `#BRANCH`).
+    shown: String,
+    address: String,
+    git_ref: Option<String>,
+    /// The first seven characters of the stored pin, cleaned for drawing.
+    pin: Option<String>,
+    title: Option<String>,
+}
+
 /// The two prompts of `f`, the path and then the title; the path stays as typed.
 #[derive(Debug, Clone)]
 struct FilePrompt {
@@ -99,6 +125,7 @@ struct FilePrompt {
 #[derive(Debug, Clone)]
 enum Pending {
     Link(LinkPrompt),
+    Repository(RepositoryPrompt),
     File(FilePrompt),
     /// The new title of a file: item, hash, resource and the title as stored.
     FileTitle(ItemId, Hash, String, String),
@@ -130,6 +157,7 @@ impl Pending {
             | Self::FileTitle(id, ..)
             | Self::SaveFile(id, _) => Some(*id),
             Self::Link(link) => Some(link.item),
+            Self::Repository(repository) => Some(repository.item),
             Self::File(file) => Some(file.item),
             Self::Workflow { place, .. }
             | Self::Title {
@@ -163,6 +191,8 @@ pub struct ItemState {
     /// The graph of the Stages panel holds its focus: the keys walk its nodes, and the cursor row
     /// is the selected node's. Only while the wide layout draws a graph (see [`rebuild`]).
     graph_focus: bool,
+    /// The message of a repository write that the reload it causes must not replace.
+    keep_message: bool,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft)>,
@@ -191,6 +221,23 @@ impl ItemState {
             return None;
         };
         self.detail.as_ref()?.item.resource(rid)
+    }
+
+    /// The selected resource when it is a repository.
+    fn repository(&self) -> Option<&noted_core::Resource> {
+        self.resource()
+            .filter(|r| r.kind() == ResourceKind::Repository)
+    }
+
+    /// The path of the selected repository's clone, when this device has one.
+    fn clone_path(&self, shared: &crate::app::Shared) -> Option<std::path::PathBuf> {
+        let name = clone_dir_name(&self.detail.as_ref()?.item.id, &self.repository()?.id)?;
+        let repository = self.repository()?.repository()?;
+        repository.kind().ok()?;
+        shared
+            .clone_dirs
+            .contains(&name)
+            .then(|| shared.repos_dir.join(name))
     }
 
     /// The selected file resource: its blob and what the store holds of it.
@@ -261,6 +308,25 @@ impl ItemState {
             ];
         }
         if matches!(self.target(), Some(Target::Resource(_) | Target::Copy(..))) {
+            if let Some(repository) = self.repository() {
+                if repository.repository().is_some_and(|r| r.kind().is_err()) {
+                    return &[
+                        (Action::Rename, "address"),
+                        (Action::Edit, "note"),
+                        (Action::Delete, "remove"),
+                        (Action::NextTab, "region"),
+                    ];
+                }
+                return &[
+                    (Action::AddRepository, "add repo"),
+                    (Action::Rename, "edit"),
+                    (Action::CopyPath, "path"),
+                    (Action::CopyLink, "command"),
+                    (Action::Edit, "note"),
+                    (Action::Delete, "remove"),
+                    (Action::NextTab, "region"),
+                ];
+            }
             if self.file().is_some() {
                 return &[
                     (Action::AttachFile, "attach"),
@@ -288,6 +354,7 @@ impl ItemState {
         if matches!(self.target(), Some(Target::EmptyResources)) {
             return &[
                 (Action::AddStage, "add link"),
+                (Action::AddRepository, "add repo"),
                 (Action::AttachFile, "attach file"),
                 (Action::NextTab, "region"),
             ];
@@ -459,7 +526,9 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 && Some(detail.hash) != hash
             {
                 state.item.detail = None;
+                let keep = std::mem::take(&mut state.item.keep_message);
                 if state.view == OWNER
+                    && !keep
                     && !state.shared.message.as_ref().is_some_and(|msg| msg.error)
                 {
                     state.shared.message = Some(Message::notice("item changed; reloading"));
@@ -544,6 +613,48 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 };
                 let draft = link_url_prompt(&link);
                 return Some(submit(state, request, Pending::Link(link), draft));
+            }
+            (Pending::Repository(mut repository), "repository_address", Answer::Text(address)) => {
+                repository.address = address.trim().to_owned();
+                if repository.address.is_empty() {
+                    state.shared.message =
+                        Some(Message::error("type the address of the repository"));
+                    state.prompt = Some(repository_address_prompt(&repository));
+                } else if let Err(e) = noted_core::repository::RepoInput::parse(&repository.address)
+                    && repository
+                        .stored
+                        .as_ref()
+                        .is_none_or(|s| s.shown != repository.address)
+                {
+                    state.shared.message = Some(Message::error(e.to_string()));
+                    state.prompt = Some(repository_address_prompt(&repository));
+                } else {
+                    state.prompt = Some(repository_title_prompt(&repository));
+                }
+                state.item.pending = Some(Pending::Repository(repository));
+            }
+            (Pending::Repository(mut repository), "repository_title", Answer::Text(title)) => {
+                repository.title = title.trim().to_owned();
+                let request = match repository_request(&repository) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => {
+                        state.shared.message = Some(Message::info("nothing changed"));
+                        return Some(vec![]);
+                    }
+                    Err(message) => {
+                        state.shared.message = Some(Message::error(message));
+                        state.prompt = Some(repository_address_prompt(&repository));
+                        state.item.pending = Some(Pending::Repository(repository));
+                        return Some(vec![]);
+                    }
+                };
+                let draft = repository_address_prompt(&repository);
+                return Some(submit(
+                    state,
+                    request,
+                    Pending::Repository(repository),
+                    draft,
+                ));
             }
             (Pending::File(mut file), "file_path", Answer::Text(path)) => {
                 file.path = path.trim().to_owned();
@@ -705,6 +816,8 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             let resource_op = matches!(
                 done.request,
                 OpRequest::AddResource { .. }
+                    | OpRequest::AddRepository { .. }
+                    | OpRequest::EditRepository { .. }
                     | OpRequest::AttachFile { .. }
                     | OpRequest::EditResource { .. }
                     | OpRequest::RemoveResource { .. }
@@ -764,6 +877,25 @@ fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Eff
                 state.shared.message =
                     Some(Message::info("nothing written; the link is unchanged"));
             }
+            let had_pin = match &done.request {
+                OpRequest::EditRepository { resource, .. } => {
+                    state.item.detail.as_ref().is_some_and(|d| {
+                        d.item
+                            .resources
+                            .iter()
+                            .find(|r| r.id == *resource)
+                            .and_then(|r| r.repository())
+                            .is_some_and(|r| r.pin.is_some())
+                    })
+                }
+                _ => false,
+            };
+            if let Some(message) = repository_message(&done.request, ok, had_pin) {
+                state.shared.message = Some(message);
+                // The reload that the write causes must not replace the message; when nothing
+                // was written no reload comes and a later one is not hidden.
+                state.item.keep_message = !ok.changes.is_empty();
+            }
             None
         }
         Err(_) => None,
@@ -806,6 +938,106 @@ fn submit_effect(request: OpRequest) -> Vec<Effect> {
         })],
         request => op(request),
     }
+}
+
+const REPOSITORY_ADDRESS_LABEL: &str =
+    "repository address, #BRANCH allowed (no password or token in the address)";
+
+fn repository_address_prompt(repository: &RepositoryPrompt) -> Prompt {
+    Prompt::line(
+        OWNER,
+        "repository_address",
+        REPOSITORY_ADDRESS_LABEL,
+        &repository.address,
+    )
+    .for_address()
+}
+
+fn repository_title_prompt(repository: &RepositoryPrompt) -> Prompt {
+    let label = match dropped_pin(repository) {
+        Some(pin) => format!("repository title (empty: none); the pin {pin} will be dropped"),
+        None => "repository title (empty: none)".to_owned(),
+    };
+    Prompt::line(OWNER, "repository_title", &label, &repository.title)
+}
+
+/// The pin that saving would drop: the stored one, when the address or the branch changes.
+fn dropped_pin(repository: &RepositoryPrompt) -> Option<String> {
+    let pin = repository.stored.as_ref()?.pin.clone()?;
+    match repository_request(repository) {
+        Ok(Some(OpRequest::EditRepository { patch, .. }))
+            if patch.address.is_some() || patch.git_ref.is_some() =>
+        {
+            Some(pin)
+        }
+        _ => None,
+    }
+}
+
+/// The request that the two answers make, `None` when an edit changes nothing, or what is wrong
+/// with the address as a sentence. An address that is still the text that was shown is not parsed
+/// again: a stored value that fails its check is written back byte for byte unless it is edited.
+fn repository_request(repository: &RepositoryPrompt) -> Result<Option<OpRequest>, String> {
+    let expect = Expect::Hash(repository.hash);
+    let title = Some(repository.title.clone()).filter(|t| !t.is_empty());
+    let Some(stored) = &repository.stored else {
+        let input = RepoInput::parse(&repository.address).map_err(|e| e.to_string())?;
+        return Ok(Some(OpRequest::AddRepository {
+            id: repository.item,
+            input,
+            title,
+            expect,
+        }));
+    };
+    let mut patch = RepositoryPatch::default();
+    if repository.address != stored.shown {
+        let input = RepoInput::parse(&repository.address).map_err(|e| e.to_string())?;
+        patch.address = (input.address != stored.address).then_some(input.address);
+        patch.git_ref = (input.git_ref != stored.git_ref).then_some(input.git_ref);
+    }
+    if title != stored.title {
+        patch.title = Some(title);
+    }
+    if patch == RepositoryPatch::default() {
+        return Ok(None);
+    }
+    Ok(Some(OpRequest::EditRepository {
+        id: repository.item,
+        resource: stored.id.clone(),
+        patch,
+        expect,
+    }))
+}
+
+/// The message of a repository op that worked; an `http` address ends it with `HTTP_NOTICE`.
+fn repository_message(
+    request: &OpRequest,
+    ok: &crate::app::OpOk,
+    had_pin: bool,
+) -> Option<Message> {
+    let (done, address) = match request {
+        OpRequest::AddRepository { input, .. } => ("repository added", Some(&input.address)),
+        OpRequest::EditRepository { patch, .. } if ok.changes.is_empty() => {
+            return Some(Message::info(
+                "nothing written; the repository is unchanged",
+            ));
+        }
+        OpRequest::EditRepository { patch, .. } => ("repository changed", patch.address.as_ref()),
+        _ => return None,
+    };
+    let mut done = done.to_owned();
+    if let OpRequest::EditRepository { patch, .. } = request
+        && (patch.address.is_some() || patch.git_ref.is_some())
+        && had_pin
+    {
+        done.push_str("; the pin was dropped; noted repo update pins again");
+    }
+    let http = address.is_some_and(|a| check_address(a) == Ok(AddressKind::Http));
+    Some(Message::info(if http {
+        format!("{done}; {HTTP_NOTICE}")
+    } else {
+        done
+    }))
 }
 
 fn link_title_prompt(link: &LinkPrompt) -> Prompt {
@@ -875,6 +1107,24 @@ fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
 }
 
 fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    // `g` adds a repository on the Resources panel and goes to the first row everywhere else.
+    let action = match action {
+        Action::AddRepository if !state.item.on_resources() || state.item.graph_focus => {
+            Action::First
+        }
+        action => action,
+    };
+    // The row's hint says `c clones it`; until the git worker binds the key, `c` there is
+    // consumed and never cancels the todo.
+    if action == Action::CancelReopen && state.item.repository().is_some() {
+        let said = if offers(state, Action::CopyLink) {
+            "not in this build yet: noted repo clone clones it, y copies the command"
+        } else {
+            "not in this build yet"
+        };
+        state.shared.message = Some(Message::notice(said));
+        return Some(vec![]);
+    }
     let graph_focus = state.item.graph_focus;
     let has_graph = graph_layout(state).is_some();
     let item = &mut state.item;
@@ -1011,6 +1261,21 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             state.prompt = Some(link_url_prompt(&link));
             item.pending = Some(Pending::Link(link));
         }
+        Action::AddRepository if item.on_resources() => {
+            let repository = RepositoryPrompt {
+                item: id,
+                hash: detail.hash,
+                stored: None,
+                address: String::new(),
+                title: String::new(),
+            };
+            state.prompt = Some(repository_address_prompt(&repository));
+            item.pending = Some(Pending::Repository(repository));
+        }
+        Action::CopyPath => {
+            let path = item.clone_path(&state.shared)?;
+            return Some(vec![Effect::Copy(path.display().to_string())]);
+        }
         Action::AttachFile if item.on_resources() => {
             let (path, title) = match item.kept_file.take() {
                 Some((kept, path, title)) if kept == id => (path, title),
@@ -1048,6 +1313,29 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::Rename if item.on_resources() => {
             let resource = item.resource()?;
+            if let Some(stored) = resource.repository() {
+                let shown = shown_address(&stored);
+                let repository = RepositoryPrompt {
+                    item: id,
+                    hash: detail.hash,
+                    stored: Some(StoredRepository {
+                        id: resource.id.clone(),
+                        shown: shown.clone(),
+                        address: stored.address.to_owned(),
+                        git_ref: stored.git_ref.map(str::to_owned),
+                        pin: stored
+                            .pin
+                            .map(|p| printable(p).chars().take(7).collect::<String>())
+                            .filter(|p| !p.is_empty()),
+                        title: resource.title.clone(),
+                    }),
+                    address: shown,
+                    title: resource.title.clone().unwrap_or_default(),
+                };
+                state.prompt = Some(repository_address_prompt(&repository));
+                item.pending = Some(Pending::Repository(repository));
+                return Some(vec![]);
+            }
             if resource.file.is_some() {
                 let title = resource.title.clone().unwrap_or_default();
                 state.prompt = Some(Prompt::line(
@@ -1082,7 +1370,10 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         Action::Delete if item.on_resources() => {
             let resource = item.resource()?;
             let name = resource.title.as_deref().unwrap_or(&resource.url);
-            let question = if resource.file.is_some() {
+            let question = if let Some(repository) = resource.repository() {
+                let name = repository_name(resource, &repository);
+                format!("remove repository {name}? A clone on a device stays there.")
+            } else if resource.file.is_some() {
                 format!("remove file {name}? The file stays in the store.")
             } else {
                 format!("remove link {name}?")
@@ -1094,9 +1385,15 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             ));
             state.prompt = Some(Prompt::confirm(OWNER, "resource_remove", &question));
         }
-        Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
+        Action::CopyLink => {
+            if let Some(resource) = item.repository() {
+                let command = resource.repository()?.clone_command(&id, &resource.id)?;
+                return Some(vec![Effect::Copy(command)]);
+            }
+            return Some(vec![Effect::Copy(format!("noted:{id}"))]);
+        }
         Action::Archive => {
-            let resource = item.resource().filter(|r| r.file.is_none())?;
+            let resource = item.resource().filter(|r| r.kind() == ResourceKind::Link)?;
             let rid = &resource.id;
             return Some(vec![Effect::Job(crate::worker::Job::Archive {
                 id,
@@ -1122,6 +1419,9 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
                 Target::Resource(rid) => {
                     let resource = detail.item.resource(rid)?;
+                    if resource.kind() == ResourceKind::Repository {
+                        return None;
+                    }
                     if resource.file.is_some() {
                         let (blob, media, size) = item.described_file()?;
                         if previews_as_text(media) {
@@ -1771,10 +2071,10 @@ fn rows(
         let mut first = Some(Target::EmptyResources);
         for line in crate::theme::wrap(
             &Line::styled(
-                "No resources. a adds a link, f attaches a file.",
+                "No resources. a adds a link, g a repository, f attaches a file.",
                 theme.dim(),
             ),
-            side,
+            u16::try_from(row_width).unwrap_or(u16::MAX),
         ) {
             push("Resources", first.take(), line);
         }
@@ -1785,6 +2085,27 @@ fn rows(
             Some(h) if detail.local_blobs.contains(&h) => "archived locally",
             Some(_) => "archive unavailable locally",
         };
+        if let Some(repository) = resource.repository() {
+            let (head, address, clone) =
+                repository_rows(state, detail, resource, &repository, side_width);
+            push(
+                "Resources",
+                Some(Target::Resource(resource.id.clone())),
+                head,
+            );
+            push("Resources", None, address);
+            if let Some(clone) = clone {
+                push("Resources", None, clone);
+            }
+            if let Some(first) = resource.note.as_deref().and_then(|n| n.lines().next()) {
+                push(
+                    "Resources",
+                    None,
+                    theme.detail(theme.truncate(first, side_width.saturating_sub(6))),
+                );
+            }
+            continue;
+        }
         let line = if let Some(blob) = resource.file {
             file_row(state, detail, resource, blob, row_width)
         } else {
@@ -1826,6 +2147,110 @@ fn rows(
         rows.sort_by_key(|row| order(row.section));
     }
     rows
+}
+
+/// A stored text as one printable, bounded line: control characters, line separators and format
+/// characters (bidirectional controls, zero-width characters, tags) are dropped.
+pub(crate) fn printable(text: &str) -> String {
+    const MAX: usize = 300;
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{ad}'
+                    | '\u{61c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
+    };
+    let mut out: String = text
+        .chars()
+        .filter(|c| !invisible(*c))
+        .take(MAX + 1)
+        .collect();
+    if out.chars().count() > MAX {
+        out = out.chars().take(MAX).collect();
+        out.push('…');
+    }
+    out.trim().to_owned()
+}
+
+/// The text of the address prompt of an edit: the stored address with `#BRANCH`, cleaned.
+fn shown_address(repository: &noted_core::repository::Repository<'_>) -> String {
+    let mut text = printable(repository.address);
+    if let Some(git_ref) = repository.git_ref.map(printable).filter(|r| !r.is_empty()) {
+        text.push('#');
+        text.push_str(&git_ref);
+    }
+    text
+}
+
+/// What a repository is called: its title, else the host of its address, else the cleaned address.
+fn repository_name(
+    resource: &noted_core::Resource,
+    repository: &noted_core::repository::Repository<'_>,
+) -> String {
+    let named = resource.title.as_deref().map(printable);
+    named
+        .filter(|t| !t.is_empty())
+        .or_else(|| repository.host().map(printable).filter(|h| !h.is_empty()))
+        .or_else(|| Some(printable(repository.address)).filter(|a| !a.is_empty()))
+        .unwrap_or_else(|| "repository".to_owned())
+}
+
+/// The lines of a repository: the row, the address with `#BRANCH` (or what is wrong with it) and,
+/// for an address that passes its check, the pin and whether this device has a clone, which
+/// the snapshot's `clone_dirs` answers (no process runs). `width` is the panel's width.
+fn repository_rows(
+    state: &State,
+    detail: &ItemDetail,
+    resource: &noted_core::Resource,
+    repository: &noted_core::repository::Repository<'_>,
+    width: usize,
+) -> (Line<'static>, Line<'static>, Option<Line<'static>>) {
+    let theme = &state.shared.theme;
+    let room = width.saturating_sub(2 + 6);
+    let head = Line::from(vec![
+        Span::styled("repo  ", theme.dim()),
+        Span::raw(theme.truncate(&repository_name(resource, repository), room)),
+    ]);
+    let room = width.saturating_sub(2 + 4);
+    if repository.kind().is_err() {
+        let text = format!(
+            "this address fails its check: {}",
+            shown_address(repository)
+        );
+        return (head, theme.detail(theme.truncate(&text, room)), None);
+    }
+    let address = theme.detail(theme.truncate(&shown_address(repository), room));
+    let clone = clone_dir_name(&detail.item.id, &resource.id)
+        .is_some_and(|name| state.shared.clone_dirs.contains(&name));
+    let mut text = String::new();
+    if let Some(pin) = repository.pin {
+        text.push_str(&format!(
+            "pin {}",
+            printable(pin).chars().take(7).collect::<String>()
+        ));
+        text.push_str(theme.separator());
+    }
+    text.push_str(if clone {
+        "clone on this device"
+    } else {
+        "no clone on this device"
+    });
+    if !clone {
+        text.push_str(theme.separator());
+        text.push_str("c clones it");
+    }
+    (
+        head,
+        address,
+        Some(theme.detail(theme.truncate(&text, room))),
+    )
 }
 
 /// The row of a file resource: `file  TITLE  PDF 1.2 MB`, the type and size when the
@@ -2166,8 +2591,11 @@ pub fn offers(state: &State, action: Action) -> bool {
             Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources)
         ),
         Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
-        Action::CancelReopen => detail.item.todo.is_some(),
+        Action::CancelReopen => detail.item.todo.is_some() && state.item.repository().is_none(),
         Action::AttachFile => state.item.on_resources(),
+        Action::AddRepository if state.item.on_resources() && !state.item.graph_focus => true,
+        Action::AddRepository => offers(state, Action::First),
+        Action::CopyPath => state.item.clone_path(&state.shared).is_some(),
         Action::OpenFile => state
             .item
             .described_file()
@@ -2198,11 +2626,15 @@ pub fn offers(state: &State, action: Action) -> bool {
                     }
                 })
         }
-        Action::Archive => state.item.resource().is_some_and(|r| r.file.is_none()),
+        Action::Archive => state
+            .item
+            .resource()
+            .is_some_and(|r| r.kind() == ResourceKind::Link),
         Action::Open | Action::OpenLink => match target {
             Some(Target::Resource(_) | Target::Copy(..)) => {
-                match state.item.resource().map(|r| r.file) {
-                    Some(Some(_)) => state.item.described_file().is_some(),
+                match state.item.resource().map(|r| (r.kind(), r.file)) {
+                    Some((ResourceKind::Repository, _)) => false,
+                    Some((_, Some(_))) => state.item.described_file().is_some(),
                     other => other.is_some(),
                 }
             }
@@ -2233,9 +2665,15 @@ pub fn offers(state: &State, action: Action) -> bool {
         | Action::Last
         | Action::NextTab
         | Action::PrevTab => state.item.next_row(action).is_some(),
+        Action::CopyLink => match state.item.repository() {
+            Some(resource) => resource
+                .repository()
+                .and_then(|r| r.clone_command(&detail.item.id, &resource.id))
+                .is_some(),
+            None => true,
+        },
         Action::EditTags
         | Action::ExternalEdit
-        | Action::CopyLink
         | Action::AddChild
         | Action::AddTodo
         | Action::AddChildTodo => true,

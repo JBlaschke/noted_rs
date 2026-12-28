@@ -1,0 +1,1289 @@
+//! WP-177a: repositories in the Resources panel of the Item view: the rows, `g`, `r`, `e`, `d`,
+//! `p` and `y`, and the two ops behind them. No test runs `git` or contacts a host.
+
+mod common;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{
+    DocPath, Expect, Hash, ItemId, Resource, Store, ops,
+    ops::{NewRepository, PinChange},
+    repository::{HTTP_NOTICE, RepoInput, clone_dir_name},
+};
+use noted_tui::{
+    Effect, Msg, State, ViewId,
+    app::{OpOk, OpRequest, TextTarget, available, drive, perform, render_to_string, update},
+    keymap::Action,
+    views,
+};
+
+const T1: &str = "01M8RQKSEG";
+const FULL: &str = "https://example.org/team/noted_rs.git";
+const PIN: &str = "4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4";
+/// A title with U+202E, U+2066, U+200B and U+061C, as it stands in a TOML basic string.
+const HOSTILE_TOML: &str = "ab\\u202ecd\\u2066ef\\u200bgh\\u061cij";
+const HOSTILE_CHARS: [char; 4] = ['\u{202e}', '\u{2066}', '\u{200b}', '\u{61c}'];
+const BAD: &str = "file:///etc/pass\u{1b}[31mwd\u{7}";
+
+struct Scene {
+    state: State,
+    store: Store,
+    id: ItemId,
+    // The directory stays until the end of the test.
+    _dir: tempfile::TempDir,
+}
+
+fn hash_of(scene: &Scene) -> Hash {
+    ops::load_item(&scene.store, &scene.id).unwrap().1
+}
+
+fn expect(scene: &Scene) -> Expect {
+    Expect::Hash(hash_of(scene))
+}
+
+fn resources_of(scene: &Scene) -> Vec<Resource> {
+    ops::load_item(&scene.store, &scene.id).unwrap().0.resources
+}
+
+/// The one resource with this title.
+fn titled(scene: &Scene, title: &str) -> Resource {
+    resources_of(scene)
+        .into_iter()
+        .find(|r| r.title.as_deref() == Some(title))
+        .unwrap()
+}
+
+fn add(scene: &Scene, address: &str, git_ref: Option<&str>, title: Option<&str>) -> String {
+    ops::add_repository(
+        &scene.store,
+        &scene.id,
+        NewRepository {
+            input: RepoInput {
+                address: address.into(),
+                git_ref: git_ref.map(str::to_owned),
+            },
+            title: title.map(str::to_owned),
+            note: None,
+        },
+        expect(scene),
+        "fixture",
+    )
+    .unwrap()
+    .0
+}
+
+fn pin(scene: &Scene, rid: &str, address: &str, git_ref: Option<&str>) {
+    ops::pin_repository(
+        &scene.store,
+        &scene.id,
+        rid,
+        PinChange {
+            address: address.into(),
+            git_ref: git_ref.map(str::to_owned),
+            pin: Some(PIN.into()),
+        },
+        expect(scene),
+        "fixture",
+    )
+    .unwrap();
+}
+
+fn clone_dir(scene: &Scene, rid: &str) {
+    let name = clone_dir_name(&scene.id, rid).unwrap();
+    std::fs::create_dir_all(scene.store.state_dir().join("repos").join(name)).unwrap();
+}
+
+/// Writes one more resource into the item's file by hand, the way a hostile peer could.
+fn place_bad(scene: &Scene, rid: &str, address: &str, title: Option<&str>) {
+    let path = scene.store.dir().join(DocPath::item(&scene.id).as_str());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let close = text[4..].find("\n+++\n").unwrap() + 4;
+    let escaped = address
+        .replace('\\', "\\\\")
+        .replace('\u{1b}', "\\u001b")
+        .replace('\u{7}', "\\u0007");
+    let mut block = format!("\n[[resources]]\nid = \"{rid}\"\ngit = \"{escaped}\"");
+    if let Some(title) = title {
+        block.push_str(&format!("\ntitle = \"{title}\""));
+    }
+    std::fs::write(path, format!("{}{block}{}", &text[..close], &text[close..])).unwrap();
+}
+
+/// Writes one more link into the item's file by hand, with a title as it stands in TOML.
+fn place_link(scene: &Scene, rid: &str, url: &str, title: &str) {
+    let path = scene.store.dir().join(DocPath::item(&scene.id).as_str());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let close = text[4..].find("\n+++\n").unwrap() + 4;
+    let block = format!("\n[[resources]]\nid = \"{rid}\"\nurl = \"{url}\"\ntitle = \"{title}\"");
+    std::fs::write(path, format!("{}{block}{}", &text[..close], &text[close..])).unwrap();
+}
+
+/// A copy of `store-v12` whose T1 item has the repositories of `kinds` after its link: `full` (a
+/// title, a branch, a pin and a clone), `bare` (no title, no pin, no clone), `pinned` (a pin, no
+/// clone), `cloned` (a clone, no pin) and `bad` (a stored address that fails its check). The item
+/// is open and `script` has been typed.
+fn scene(kinds: &[&str], size: (u16, u16), script: &str) -> Scene {
+    let (state, store, dir) = common::fixture("store-v12");
+    let id = state.shared.index.resolve(T1).unwrap();
+    let mut scene = Scene {
+        state,
+        store,
+        id,
+        _dir: dir,
+    };
+    for kind in kinds {
+        match *kind {
+            "full" => {
+                let rid = add(&scene, FULL, Some("main"), Some("noted source"));
+                pin(&scene, &rid, FULL, Some("main"));
+                clone_dir(&scene, &rid);
+            }
+            "bare" => {
+                add(&scene, "git@example.org:team/other.git", None, None);
+            }
+            "pinned" => {
+                let rid = add(
+                    &scene,
+                    "https://example.org/team/pinned.git",
+                    None,
+                    Some("pinned"),
+                );
+                pin(&scene, &rid, "https://example.org/team/pinned.git", None);
+            }
+            "cloned" => {
+                let rid = add(
+                    &scene,
+                    "https://example.org/team/cloned.git",
+                    None,
+                    Some("cloned"),
+                );
+                clone_dir(&scene, &rid);
+            }
+            "bad" => place_bad(&scene, "r4m7qa", BAD, Some("odd one")),
+            "hostile" => place_bad(
+                &scene,
+                "r5h0st",
+                "https://example.org/team/hostile.git",
+                Some(HOSTILE_TOML),
+            ),
+            "hostile-link" => place_link(
+                &scene,
+                "r6l1nk",
+                "https://example.org/hostile",
+                HOSTILE_TOML,
+            ),
+            "file" => {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("Budget 2027.txt");
+                std::fs::write(&path, b"fake budget\n").unwrap();
+                let file = ops::import_file(&scene.store, &path).unwrap();
+                ops::attach_file(
+                    &scene.store,
+                    &scene.id,
+                    &file,
+                    None,
+                    expect(&scene),
+                    "fixture",
+                )
+                .unwrap();
+            }
+            other => panic!("{other}"),
+        }
+    }
+    let id = scene.id;
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [
+            Msg::Reloaded(Box::new(noted_tui::app::snapshot(&scene.store).unwrap())),
+            Msg::Resize {
+                width: size.0,
+                height: size.1,
+            },
+            Msg::OpenItem(id),
+        ],
+    );
+    keys(&mut scene, script);
+    scene
+}
+
+fn key_event(c: char) -> KeyEvent {
+    KeyEvent::new(
+        match c {
+            '\u{8}' => KeyCode::Backspace,
+            '\n' => KeyCode::Enter,
+            '\t' => KeyCode::Tab,
+            '\x1b' => KeyCode::Esc,
+            _ => KeyCode::Char(c),
+        },
+        KeyModifiers::NONE,
+    )
+}
+
+fn keys(scene: &mut Scene, script: &str) -> Vec<Effect> {
+    drive(
+        &mut scene.state,
+        &scene.store,
+        script.chars().map(|c| Msg::Key(key_event(c))),
+    )
+}
+
+/// The keys without carrying out the effects, so that the requests can be read.
+fn press(scene: &mut Scene, script: &str) -> Vec<Effect> {
+    let mut last = vec![];
+    for c in script.chars() {
+        last = update(&mut scene.state, Msg::Key(key_event(c)));
+    }
+    last
+}
+
+fn text(scene: &Scene) -> String {
+    render_to_string(&scene.state, 160, 60)
+}
+
+fn message(scene: &Scene) -> (bool, String) {
+    let m = scene.state.shared.message.as_ref().unwrap();
+    (m.error, m.text.clone())
+}
+
+fn documents(store: &Store) -> std::collections::BTreeMap<DocPath, Hash> {
+    store.list().unwrap().into_iter().collect()
+}
+
+fn offered(scene: &Scene, action: Action) -> bool {
+    views::item::offers(&scene.state, action)
+}
+
+fn op_request(effects: &[Effect]) -> OpRequest {
+    let [Effect::Op { request, .. }] = effects else {
+        panic!("{effects:?}")
+    };
+    (**request).clone()
+}
+
+/// Moves the cursor to the first line of the row that shows `needle`.
+fn select(scene: &mut Scene, needle: &str) {
+    for _ in 0..12 {
+        let frame = text(scene);
+        if frame.lines().any(|l| l.contains('›') && l.contains(needle)) {
+            return;
+        }
+        keys(scene, "j");
+    }
+    panic!("{needle} is not reachable\n{}", text(scene));
+}
+
+fn line_after<'a>(frame: &'a str, needle: &str, n: usize) -> &'a str {
+    let lines: Vec<_> = frame.lines().collect();
+    let at = lines.iter().position(|l| l.contains(needle)).unwrap();
+    lines[at + n]
+}
+
+#[test]
+fn rows_show_the_pin_and_the_clone_line_from_the_snapshot_without_git() {
+    let scene = scene(&["full", "bare", "pinned", "cloned"], (160, 60), "\t\t\t");
+    let frame = text(&scene);
+    // With a pin and a clone directory.
+    assert!(frame.contains("repo  noted source"), "{frame}");
+    assert!(
+        line_after(&frame, "repo  noted source", 1).contains(&format!("{FULL}#main")),
+        "{frame}"
+    );
+    assert!(
+        line_after(&frame, "repo  noted source", 2).contains("pin 4f0b6a5 · clone on this device"),
+        "{frame}"
+    );
+    // Neither: the title is the host, there is no `#` and no pin.
+    assert!(frame.contains("repo  example.org"), "{frame}");
+    let address = line_after(&frame, "repo  example.org", 1);
+    assert!(
+        address.contains("git@example.org:team/other.git"),
+        "{frame}"
+    );
+    assert!(!address.contains('#'), "{frame}");
+    let clone = line_after(&frame, "repo  example.org", 2);
+    assert!(
+        clone.contains("no clone on this device · c clones it"),
+        "{frame}"
+    );
+    assert!(!clone.contains("pin"), "{frame}");
+    // A pin and no clone.
+    let clone = line_after(&frame, "repo  pinned", 2);
+    assert!(
+        clone.contains("pin 4f0b6a5 · no clone on this device · c clones it"),
+        "{frame}"
+    );
+    // A clone and no pin.
+    let clone = line_after(&frame, "repo  cloned", 2);
+    assert!(
+        clone.contains("clone on this device") && !clone.contains("no clone"),
+        "{frame}"
+    );
+    assert!(!clone.contains("pin"), "{frame}");
+}
+
+#[test]
+fn the_clone_line_comes_from_the_snapshot_and_not_from_drawing() {
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\t");
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    assert!(text(&scene).contains("no clone on this device"));
+    clone_dir(&scene, &rid);
+    // The directory is there, but nothing read it again: drawing and `update` do not read it.
+    assert!(text(&scene).contains("no clone on this device"));
+    assert!(
+        !scene
+            .state
+            .shared
+            .clone_dirs
+            .contains(&clone_dir_name(&scene.id, &rid).unwrap())
+    );
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    let frame = text(&scene);
+    assert!(
+        frame.contains("clone on this device") && !frame.contains("no clone"),
+        "{frame}"
+    );
+}
+
+#[test]
+fn the_empty_panel_names_the_three_keys() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let note = state.shared.index.resolve("01M6DPMPN2").unwrap();
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 160,
+                height: 45,
+            },
+            Msg::OpenItem(note),
+        ],
+    );
+    let frame = render_to_string(&state, 160, 45);
+    // The line wraps inside the panel: join the panel's lines before comparing.
+    let mut panel = frame
+        .lines()
+        .skip_while(|l| !l.contains("Resources 0"))
+        .skip(1)
+        .take_while(|l| !l.contains('╰'))
+        .filter_map(|l| l.rsplit('│').nth(1).map(str::trim));
+    let joined = panel.by_ref().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        joined, "No resources. a adds a link, g a repository, f attaches a file.",
+        "{frame}"
+    );
+}
+
+#[test]
+fn x_and_o_are_not_offered_on_a_repository_and_do_nothing() {
+    let mut scene = scene(&["full", "bare", "bad"], (160, 60), "\t\t\t");
+    for name in ["noted source", "example.org", "odd one"] {
+        select(&mut scene, name);
+        for action in [Action::Archive, Action::OpenLink, Action::OpenFile] {
+            assert!(!offered(&scene, action), "{name}: {action:?}");
+        }
+        assert!(
+            !available(&scene.state).iter().any(|b| matches!(
+                b.action,
+                Action::Archive | Action::OpenLink | Action::OpenFile
+            )),
+            "{name}"
+        );
+        let before = (text(&scene), documents(&scene.store));
+        for key in ["x", "o", "O", "\n"] {
+            let effects = press(&mut scene, key);
+            assert!(effects.is_empty(), "{name}: {key}: {effects:?}");
+        }
+        assert_eq!((text(&scene), documents(&scene.store)), before, "{name}");
+    }
+}
+
+#[test]
+fn a_repository_is_no_link_of_the_items_view() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let note = state.shared.index.resolve("01M8RQKRF8").unwrap();
+    let hash = ops::load_item(&store, &note).unwrap().1;
+    ops::add_repository(
+        &store,
+        &note,
+        NewRepository {
+            input: RepoInput::parse(FULL).unwrap(),
+            title: Some("noted source".into()),
+            note: None,
+        },
+        Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    let _keep = dir;
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Reloaded(Box::new(noted_tui::app::snapshot(&store).unwrap())),
+            Msg::Resize {
+                width: 160,
+                height: 45,
+            },
+            Msg::Go(ViewId::Items),
+        ],
+    );
+    // `o` on every row, the note's included: no link is offered, so nothing opens and no
+    // choice is asked.
+    let mut opened = vec![];
+    for _ in 0..30 {
+        opened.extend(drive(&mut state, &store, [Msg::Key(key_event('o'))]));
+        assert!(
+            state.prompt.is_none(),
+            "{}",
+            render_to_string(&state, 160, 45)
+        );
+        drive(&mut state, &store, [Msg::Key(key_event('j'))]);
+    }
+    assert!(
+        opened.iter().all(|e| !matches!(e, Effect::OpenUrl(_))),
+        "{opened:?}"
+    );
+}
+
+#[test]
+fn g_asks_for_the_address_then_the_title_and_sends_the_hash_as_drawn() {
+    let mut scene = scene(&[], (160, 60), "\t\t\t");
+    let drawn = hash_of(&scene);
+    keys(&mut scene, "g");
+    let frame = text(&scene);
+    assert!(frame.contains("repository address"), "{frame}");
+    assert!(
+        frame.contains("no password or token in the address"),
+        "{frame}"
+    );
+    keys(&mut scene, "https://example.org/team/new.git#v1\n");
+    let frame = text(&scene);
+    assert!(frame.contains("repository title"), "{frame}");
+    // An external write after the prompts were drawn does not change what the request carries.
+    let effects = press(&mut scene, "New one\n");
+    assert_eq!(
+        op_request(&effects),
+        OpRequest::AddRepository {
+            id: scene.id,
+            input: RepoInput {
+                address: "https://example.org/team/new.git".into(),
+                git_ref: Some("v1".into()),
+            },
+            title: Some("New one".into()),
+            expect: Expect::Hash(drawn),
+        }
+    );
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    let Msg::OpDone(done) = &reply else {
+        panic!("{reply:?}")
+    };
+    let ok: &OpOk = done.result.as_ref().unwrap();
+    let rid = ok.resource.clone().unwrap();
+    let stored = titled(&scene, "New one");
+    assert_eq!(stored.id, rid);
+    assert_eq!(
+        stored.git.as_deref(),
+        Some("https://example.org/team/new.git")
+    );
+    assert_eq!(stored.git_ref.as_deref(), Some("v1"));
+    update(&mut scene.state, reply);
+    assert_eq!(message(&scene), (false, "repository added".into()));
+}
+
+#[test]
+fn a_title_may_be_empty_and_an_http_address_ends_the_message_with_the_notice() {
+    let mut scene = scene(&[], (160, 60), "\t\t\t");
+    keys(&mut scene, "ghttp://example.org/team/plain.git\n\n");
+    let stored = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.git.is_some())
+        .unwrap();
+    assert_eq!(stored.title, None);
+    assert_eq!(
+        stored.git.as_deref(),
+        Some("http://example.org/team/plain.git")
+    );
+    let (error, said) = message(&scene);
+    assert!(!error);
+    assert!(said.starts_with("repository added; "), "{said}");
+    assert!(said.ends_with(HTTP_NOTICE), "{said}");
+    // The new row is selected once the item is read again.
+    let frame = text(&scene);
+    assert!(
+        frame
+            .lines()
+            .any(|l| l.contains('›') && l.contains("repo  example.org")),
+        "{frame}"
+    );
+    // `r` too: a new address that uses http ends the message with the notice.
+    keys(&mut scene, "rhttps://example.org/team/plain.git\n\n");
+    let before = message(&scene);
+    assert!(!before.1.contains("http, which"), "{before:?}");
+    let mut scene = scene_with_one();
+    keys(&mut scene, "r");
+    keys(
+        &mut scene,
+        &format!(
+            "{}http://example.org/team/other.git\n\n",
+            "\u{8}".repeat(FULL.len() + 5)
+        ),
+    );
+    let (error, said) = message(&scene);
+    assert!(!error && said.starts_with("repository changed; "), "{said}");
+    assert!(said.ends_with(HTTP_NOTICE), "{said}");
+}
+
+fn scene_with_one() -> Scene {
+    scene(&["full"], (160, 60), "\t\t\tj")
+}
+
+#[test]
+fn r_prefills_the_address_with_the_branch_and_sends_only_what_changed() {
+    let mut scene = scene_with_one();
+    let drawn = hash_of(&scene);
+    keys(&mut scene, "r");
+    let frame = text(&scene);
+    assert!(frame.contains("repository address"), "{frame}");
+    assert!(frame.contains(&format!("› {FULL}#main")), "{frame}");
+    // The branch changes, the address and the title stay.
+    keys(&mut scene, "\u{8}\u{8}\u{8}\u{8}v2\n");
+    let frame = text(&scene);
+    assert!(frame.contains("› noted source"), "{frame}");
+    let effects = press(&mut scene, "\n");
+    let id = scene.id;
+    let rid = titled(&scene, "noted source").id;
+    assert_eq!(
+        op_request(&effects),
+        OpRequest::EditRepository {
+            id,
+            resource: rid.clone(),
+            patch: ops::RepositoryPatch {
+                git_ref: Some(Some("v2".into())),
+                ..Default::default()
+            },
+            expect: Expect::Hash(drawn),
+        }
+    );
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    let stored = titled(&scene, "noted source");
+    assert_eq!(stored.git_ref.as_deref(), Some("v2"));
+    assert_eq!(stored.git_pin, None, "a moved branch drops the pin");
+    assert_eq!(
+        message(&scene),
+        (
+            false,
+            "repository changed; the pin was dropped; noted repo update pins again".into()
+        )
+    );
+}
+
+#[test]
+fn r_with_nothing_changed_writes_nothing() {
+    let mut scene = scene_with_one();
+    let before = documents(&scene.store);
+    let effects = press(&mut scene, "r\n\n");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(message(&scene), (false, "nothing changed".into()));
+    assert_eq!(documents(&scene.store), before);
+}
+
+#[test]
+fn a_bad_stored_address_is_text_offers_only_r_e_d_and_is_written_back_byte_for_byte() {
+    let mut scene = scene(&["bad"], (160, 60), "\t\t\t");
+    select(&mut scene, "odd one");
+    let frame = text(&scene);
+    assert!(
+        frame.contains("this address fails its check: file:///etc/pass[31mwd"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains('\u{1b}') && !frame.contains('\u{7}'),
+        "{frame:?}"
+    );
+    assert!(!frame.contains("c clones it"), "{frame}");
+    for action in [Action::Rename, Action::Edit, Action::Delete] {
+        assert!(offered(&scene, action), "{action:?}");
+    }
+    for action in [
+        Action::OpenLink,
+        Action::OpenFile,
+        Action::Archive,
+        Action::CopyPath,
+        Action::CopyLink,
+        Action::SetStatus,
+    ] {
+        assert!(!offered(&scene, action), "{action:?}");
+    }
+    for key in ["o", "O", "x", "p", "y", "s"] {
+        let before = (text(&scene), documents(&scene.store));
+        let effects = press(&mut scene, key);
+        assert!(effects.is_empty(), "{key}: {effects:?}");
+        assert_eq!((text(&scene), documents(&scene.store)), before, "{key}");
+    }
+    // Only the title changes: the stored address stays as it is, byte for byte.
+    let stored = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.git.is_some())
+        .unwrap();
+    assert_eq!(stored.git.as_deref(), Some(BAD));
+    let effects = press(
+        &mut scene,
+        &format!("r\n{}fixed title\n", "\u{8}".repeat("odd one".len())),
+    );
+    let OpRequest::EditRepository { patch, .. } = op_request(&effects) else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(
+        patch,
+        ops::RepositoryPatch {
+            title: Some(Some("fixed title".into())),
+            ..Default::default()
+        }
+    );
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    let after = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.git.is_some())
+        .unwrap();
+    assert_eq!(after.git.as_deref(), Some(BAD));
+    assert_eq!(after.title.as_deref(), Some("fixed title"));
+}
+
+#[test]
+fn p_and_y_copy_the_clone_path_and_the_clone_command() {
+    let mut scene = scene(&["full", "bare"], (160, 60), "\t\t\t");
+    let id = scene.id;
+    select(&mut scene, "noted source");
+    let full = titled(&scene, "noted source");
+    let expected_path = std::path::absolute(
+        scene
+            .store
+            .state_dir()
+            .join("repos")
+            .join(clone_dir_name(&id, &full.id).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        press(&mut scene, "p"),
+        [Effect::Copy(expected_path.display().to_string())]
+    );
+    let command = full
+        .repository()
+        .unwrap()
+        .clone_command(&id, &full.id)
+        .unwrap();
+    assert!(command.starts_with("noted repo clone "), "{command}");
+    assert_eq!(press(&mut scene, "y"), [Effect::Copy(command)]);
+    // Without a clone `p` is not offered and does nothing; `y` still copies the command.
+    select(&mut scene, "example.org");
+    assert!(!offered(&scene, Action::CopyPath));
+    assert!(press(&mut scene, "p").is_empty());
+    assert!(offered(&scene, Action::CopyLink));
+    assert!(
+        matches!(&press(&mut scene, "y")[..], [Effect::Copy(c)] if c.starts_with("noted repo clone "))
+    );
+}
+
+#[test]
+fn y_on_a_link_still_copies_the_noted_link() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    assert!(!offered(&scene, Action::CopyPath));
+    let id = scene.id;
+    assert_eq!(
+        press(&mut scene, "y"),
+        [Effect::Copy(format!("noted:{id}"))]
+    );
+}
+
+#[test]
+fn e_edits_the_note_and_d_asks_first_and_says_a_clone_stays() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\tj");
+    let drawn = hash_of(&scene);
+    let id = scene.id;
+    let rid = titled(&scene, "noted source").id;
+    let effects = views::item::handle(&mut scene.state, &Msg::Key(key_event('e'))).unwrap();
+    assert!(
+        matches!(&effects[..], [Effect::Msg(m)] if matches!(&**m, Msg::OpenText { target, hash }
+            if **target == (TextTarget::ResourceNote { id, resource: rid.clone() }) && *hash == drawn)),
+        "{effects:?}"
+    );
+    press(&mut scene, "d");
+    let frame = text(&scene);
+    assert!(
+        frame.contains("remove repository noted source? A clone on a device stays there."),
+        "{frame}"
+    );
+    let effects = press(&mut scene, "y");
+    assert_eq!(
+        op_request(&effects),
+        OpRequest::RemoveResource {
+            id,
+            resource: rid,
+            expect: Expect::Hash(drawn),
+        }
+    );
+}
+
+#[test]
+fn a_refusal_keeps_the_prompt_and_the_typed_text() {
+    let mut scene = scene(&[], (160, 60), "\t\t\t");
+    let before = documents(&scene.store);
+    // An address that fails its check: the prompt asks again with what was typed.
+    keys(&mut scene, "gftp://example.org/team/x.git\n");
+    let (error, said) = message(&scene);
+    assert!(error, "{said}");
+    let frame = text(&scene);
+    assert!(frame.contains("repository address"), "{frame}");
+    assert!(frame.contains("› ftp://example.org/team/x.git"), "{frame}");
+    // An empty address is not sent either.
+    keys(
+        &mut scene,
+        &format!("{}\n", "\u{8}".repeat("ftp://example.org/team/x.git".len())),
+    );
+    assert_eq!(
+        message(&scene),
+        (true, "type the address of the repository".into())
+    );
+    assert!(text(&scene).contains("repository address"));
+    assert_eq!(documents(&scene.store), before);
+}
+
+#[test]
+fn a_stale_hash_reloads_says_changed_meanwhile_and_keeps_the_typed_text() {
+    let mut scene = scene(&[], (160, 60), "\t\t\t");
+    press(&mut scene, "ghttps://example.org/team/late.git\n");
+    let effects = press(&mut scene, "Late one\n");
+    let request = op_request(&effects);
+    assert!(
+        matches!(&request, OpRequest::AddRepository { expect: Expect::Hash(h), .. } if *h == hash_of(&scene))
+    );
+    // Another writer changes the item first.
+    ops::add_resource(
+        &scene.store,
+        &scene.id,
+        ops::NewResource {
+            url: "https://example.org/meanwhile".into(),
+            ..Default::default()
+        },
+        expect(&scene),
+        "phone",
+    )
+    .unwrap();
+    let before = documents(&scene.store);
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    assert!(matches!(&reply, Msg::OpDone(done) if done.result.as_ref().is_err_and(|e| e.stale)));
+    let follow = update(&mut scene.state, reply);
+    assert!(follow.contains(&Effect::Reload), "{follow:?}");
+    assert_eq!(
+        message(&scene),
+        (true, "changed meanwhile; the item is reloaded".into())
+    );
+    assert_eq!(documents(&scene.store), before);
+    let frame = text(&scene);
+    assert!(frame.contains("repository address"), "{frame}");
+    assert!(
+        frame.contains("› https://example.org/team/late.git"),
+        "{frame}"
+    );
+    keys(&mut scene, "\n");
+    assert!(text(&scene).contains("› Late one"), "{}", text(&scene));
+}
+
+#[test]
+fn perform_carries_out_the_two_requests_with_the_hash_they_carry() {
+    let scene = scene(&["full"], (160, 60), "");
+    let id = scene.id;
+    let owner = ViewId::Item;
+    let drawn = hash_of(&scene);
+    let add = Effect::Op {
+        owner,
+        request: Box::new(OpRequest::AddRepository {
+            id,
+            input: RepoInput::parse("https://example.org/team/third.git#dev").unwrap(),
+            title: Some("third".into()),
+            expect: Expect::Hash(drawn),
+        }),
+    };
+    let reply = perform(&scene.store, "fixture", &add).unwrap();
+    let Msg::OpDone(done) = &reply else {
+        panic!("{reply:?}")
+    };
+    let ok = done.result.as_ref().unwrap();
+    assert!(ok.resource.is_some() && ok.changes.len() == 1);
+    // The same hash again is stale now, and nothing is written.
+    let after_add = documents(&scene.store);
+    let again = perform(&scene.store, "fixture", &add).unwrap();
+    assert!(matches!(&again, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
+    assert_eq!(documents(&scene.store), after_add);
+
+    let rid = titled(&scene, "third").id;
+    let edit = |patch, expect| Effect::Op {
+        owner,
+        request: Box::new(OpRequest::EditRepository {
+            id,
+            resource: rid.clone(),
+            patch,
+            expect,
+        }),
+    };
+    // A patch that repeats the stored values writes nothing and says so by an empty change list.
+    let same = ops::RepositoryPatch {
+        address: Some("https://example.org/team/third.git".into()),
+        title: Some(Some("third".into())),
+        ..Default::default()
+    };
+    let reply = perform(&scene.store, "fixture", &edit(same, expect(&scene))).unwrap();
+    let Msg::OpDone(done) = &reply else {
+        panic!("{reply:?}")
+    };
+    assert!(done.result.as_ref().unwrap().changes.is_empty());
+    assert_eq!(documents(&scene.store), after_add);
+    let patch = ops::RepositoryPatch {
+        title: Some(Some("third, renamed".into())),
+        ..Default::default()
+    };
+    let reply = perform(
+        &scene.store,
+        "fixture",
+        &edit(patch.clone(), expect(&scene)),
+    )
+    .unwrap();
+    let Msg::OpDone(done) = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(done.result.as_ref().unwrap().changes.len(), 1);
+    assert_eq!(titled(&scene, "third, renamed").id, rid);
+    let stale = perform(&scene.store, "fixture", &edit(patch, Expect::Hash(drawn))).unwrap();
+    assert!(matches!(&stale, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
+}
+
+#[test]
+fn the_g_key_goes_to_the_first_row_outside_the_resources_panel() {
+    let mut scene = scene(&["full"], (160, 60), "j");
+    let before = text(&scene);
+    keys(&mut scene, "g");
+    assert!(!text(&scene).contains("repository address"));
+    assert_ne!(text(&scene), before, "the cursor moved to the first row");
+    keys(&mut scene, "\t\t\t");
+    keys(&mut scene, "g");
+    assert!(text(&scene).contains("repository address"));
+}
+
+#[test]
+fn every_row_and_key_is_reachable_at_80x24_and_40x12() {
+    for size in [(80, 24), (40, 12)] {
+        let mut walk = scene(&["full", "bare", "bad"], size, "");
+        let mut reached = std::collections::BTreeSet::new();
+        for _ in 0..40 {
+            let frame = render_to_string(&walk.state, size.0, size.1);
+            assert!(
+                frame
+                    .lines()
+                    .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(size.0)),
+                "{size:?}\n{frame}"
+            );
+            if let Some(row) = frame
+                .lines()
+                .find(|l| l.contains('›') && l.contains("repo"))
+            {
+                let offers: Vec<_> = [
+                    Action::Rename,
+                    Action::Edit,
+                    Action::Delete,
+                    Action::CopyLink,
+                ]
+                .into_iter()
+                .filter(|a| offered(&walk, *a))
+                .collect();
+                reached.insert((row.trim().to_owned(), format!("{offers:?}")));
+            }
+            update(&mut walk.state, Msg::Key(key_event('\t')));
+            update(&mut walk.state, Msg::Key(key_event('j')));
+        }
+        assert!(
+            !reached.is_empty(),
+            "{size:?}: no repository row was reached"
+        );
+        // `g` opens its prompt from the Resources panel at this size too.
+        let mut scene = scene(&["full"], size, "\t\t\t");
+        keys(&mut scene, "g");
+        let frame = render_to_string(&scene.state, size.0, size.1);
+        assert!(
+            frame.contains("repository") || frame.contains("address"),
+            "{size:?}\n{frame}"
+        );
+    }
+}
+
+/// The Details panel says when the item changed, which is when the test wrote the resources.
+fn stable(frame: &str) -> String {
+    let mut out = String::new();
+    for line in frame.lines() {
+        match line.find("Changed  ") {
+            Some(at) if line.len() >= at + 9 + 16 && line.is_char_boundary(at + 9 + 16) => {
+                out.push_str(&line[..at + 9]);
+                out.push_str("YYYY-MM-DD HH:MM");
+                out.push_str(&line[at + 9 + 16..]);
+            }
+            _ => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+const ALL: [&str; 5] = ["full", "bare", "pinned", "bad", "file"];
+
+fn frames(name: &str, kinds: &[&str], script: &str, out: &mut String) {
+    for (w, h) in [(160, 45), (120, 40)] {
+        for mode in ["colour", "plain", "ascii"] {
+            if mode != "colour" && (w, h) != (160, 45) {
+                continue;
+            }
+            let mut scene = scene(kinds, (w, h), script);
+            scene.state.shared.theme.ascii = mode == "ascii";
+            scene.state.shared.theme.no_color = mode == "plain";
+            let frame = render_to_string(&scene.state, w, h);
+            let styles = noted_tui::app::render_styled(&scene.state, w, h);
+            let context = format!("{name} {w}x{h} {mode}");
+            assert!(!styles.contains("REVERSED"), "{context}");
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset")),
+                "{context}: a cell has a background"
+            );
+            assert!(
+                mode != "plain" || styles.lines().all(|l| l.contains("Reset/Reset")),
+                "{context}"
+            );
+            assert!(
+                mode != "ascii" || !frame.contains(|c| "╭╮╯╰│─┬┴┼▶●◐○▰▱›…·".contains(c)),
+                "{context}\n{frame}"
+            );
+            assert_eq!(frame.lines().count(), usize::from(h), "{context}");
+            assert!(
+                frame
+                    .lines()
+                    .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(w)),
+                "{context}\n{frame}"
+            );
+            out.push_str(&format!("{context}\n{}\n", stable(&frame)));
+        }
+    }
+}
+
+fn snapshot(name: &str, text: String) {
+    insta::with_settings!({ prepend_module_to_snapshot => false }, {
+        insta::assert_snapshot!(format!("item__{name}"), text);
+    });
+}
+
+#[test]
+fn item_repository_rows_frames() {
+    let mut out = String::new();
+    frames("rows, first row", &ALL, "\t\t\t", &mut out);
+    frames("rows, a repository", &ALL, "\t\t\tj", &mut out);
+    frames("rows, a bad address", &ALL, "\t\t\tjjjj", &mut out);
+    snapshot("repository_rows", out);
+}
+
+#[test]
+fn item_repository_prompt_frames() {
+    let mut out = String::new();
+    frames("add, address", &ALL, "\t\t\tg", &mut out);
+    frames(
+        "add, title",
+        &ALL,
+        "\t\t\tghttps://example.org/a/b.git#dev\n",
+        &mut out,
+    );
+    frames("edit, address", &ALL, "\t\t\tjr", &mut out);
+    frames("remove", &ALL, "\t\t\tjd", &mut out);
+    frames(
+        "edit, title, pin dropped",
+        &ALL,
+        "\t\t\tjr\u{8}\u{8}\u{8}\u{8}v2\n",
+        &mut out,
+    );
+    snapshot("repository_prompts", out);
+}
+
+fn todo_state(scene: &Scene) -> noted_core::TodoState {
+    ops::load_item(&scene.store, &scene.id)
+        .unwrap()
+        .0
+        .todo
+        .unwrap()
+        .state
+}
+
+#[test]
+fn c_on_a_repository_row_never_cancels_the_todo() {
+    for vim in [false, true] {
+        let mut scene = scene(&["full", "bare", "bad"], (160, 60), "\t\t\t");
+        scene.state.shared.vim = vim;
+        let before = documents(&scene.store);
+        let state_before = todo_state(&scene);
+        for (name, said) in [
+            (
+                "noted source",
+                "not in this build yet: noted repo clone clones it, y copies the command",
+            ),
+            (
+                "example.org",
+                "not in this build yet: noted repo clone clones it, y copies the command",
+            ),
+            ("odd one", "not in this build yet"),
+        ] {
+            select(&mut scene, name);
+            scene.state.shared.message = None;
+            assert!(!offered(&scene, Action::CancelReopen), "{name}");
+            assert!(
+                !available(&scene.state)
+                    .iter()
+                    .any(|b| b.action == Action::CancelReopen),
+                "{name}"
+            );
+            // A second `y` would answer a question that must not be open.
+            for key in ["c", "y"] {
+                let effects = press(&mut scene, key);
+                if key == "c" {
+                    assert!(effects.is_empty(), "{name}: {effects:?}");
+                    assert!(scene.state.prompt.is_none(), "{name}");
+                    assert_eq!(message(&scene), (false, said.to_owned()), "{name}");
+                }
+                assert!(
+                    !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+                    "{name}"
+                );
+            }
+            assert!(!text(&scene).contains("cancel this todo"), "{name}");
+        }
+        assert_eq!(documents(&scene.store), before, "vim {vim}");
+        assert_eq!(todo_state(&scene), state_before, "vim {vim}");
+    }
+}
+
+#[test]
+fn c_on_a_link_a_file_and_a_stage_still_asks_to_cancel() {
+    for vim in [false, true] {
+        // The link and the file sit in the Resources panel, the stages above it.
+        for (kinds, script, name) in [
+            (&["full", "file"][..], "\t\t\t", "Sample account guide"),
+            (&["full", "file"][..], "\t\t\t", "Budget 2027"),
+            (&["full"][..], "", "Provision Slurm"),
+        ] {
+            let mut scene = scene(kinds, (160, 60), script);
+            scene.state.shared.vim = vim;
+            select(&mut scene, name);
+            assert!(offered(&scene, Action::CancelReopen), "{name}");
+            assert!(press(&mut scene, "c").is_empty(), "{name}");
+            assert!(text(&scene).contains("cancel this todo"), "{name}");
+            let effects = press(&mut scene, "y");
+            let OpRequest::SetCancelled { cancelled, .. } = op_request(&effects) else {
+                panic!("{name}: {effects:?}")
+            };
+            assert!(cancelled, "{name} vim {vim}");
+        }
+    }
+}
+
+#[test]
+fn s_and_u_on_a_repository_row_write_nothing() {
+    let mut scene = scene(&["full", "bad"], (160, 60), "\t\t\t");
+    let before = documents(&scene.store);
+    for name in ["noted source", "odd one"] {
+        select(&mut scene, name);
+        let effects = press(&mut scene, "s");
+        assert!(effects.is_empty(), "{name}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{name}");
+        // `u` is the global sync key: no remote is configured, so it only says so.
+        let effects = press(&mut scene, "u");
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+            "{name}: {effects:?}"
+        );
+        assert!(scene.state.prompt.is_none(), "{name}");
+    }
+    assert_eq!(documents(&scene.store), before);
+}
+
+fn clean(frame: &str) -> bool {
+    !frame.contains(HOSTILE_CHARS)
+}
+
+#[test]
+fn a_hostile_title_reaches_no_row_question_message_or_editor_title() {
+    let mut scene = scene(&["hostile"], (160, 60), "\t\t\t");
+    select(&mut scene, "abcdefghij");
+    let frame = text(&scene);
+    assert!(clean(&frame), "row: {frame:?}");
+    // The stored title keeps its characters: only the drawing is cleaned.
+    let stored = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.git.as_deref() == Some("https://example.org/team/hostile.git"))
+        .unwrap();
+    assert!(stored.title.as_deref().unwrap().contains('\u{202e}'));
+    press(&mut scene, "d");
+    let frame = text(&scene);
+    assert!(frame.contains("remove repository abcdefghij?"), "{frame}");
+    assert!(clean(&frame), "question: {frame:?}");
+    press(&mut scene, "n");
+    keys(&mut scene, "e");
+    let frame = text(&scene);
+    assert!(frame.contains("abcdefghij"), "{frame}");
+    assert!(clean(&frame), "editor title: {frame:?}");
+    let effects = keys(&mut scene, "\x1b");
+    let _ = effects;
+    let frame = text(&scene);
+    assert!(clean(&frame), "after the editor: {frame:?}");
+    // An edit of the address answers with a message that holds none of them either.
+    keys(&mut scene, "r\n\n");
+    if let Some(m) = &scene.state.shared.message {
+        assert!(clean(&m.text), "message: {:?}", m.text);
+    }
+    assert!(clean(&text(&scene)));
+}
+
+#[test]
+fn a_hostile_link_title_is_cleaned_in_the_editor_title_too() {
+    let mut scene = scene(&["hostile-link"], (160, 60), "\t\t\t");
+    select(&mut scene, "abcdefghij");
+    let frame = text(&scene);
+    assert!(clean(&frame), "row: {frame:?}");
+    keys(&mut scene, "e");
+    let frame = text(&scene);
+    assert!(frame.contains("abcdefghij"), "{frame}");
+    assert!(clean(&frame), "editor title: {frame:?}");
+}
+
+const PIN_DROPPED: &str = "the pin 4f0b6a5 will be dropped";
+const PIN_WAS_DROPPED: &str =
+    "repository changed; the pin was dropped; noted repo update pins again";
+
+#[test]
+fn a_changed_address_or_branch_says_the_pin_goes_before_and_after_the_save() {
+    // The branch changes.
+    let mut scene = scene_with_one();
+    keys(&mut scene, "r\u{8}\u{8}\u{8}\u{8}v2\n");
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(frame.contains(PIN_DROPPED), "{frame}");
+    // The sentence fits the narrowest drawn size too.
+    let narrow = render_to_string(&scene.state, 80, 24);
+    assert!(narrow.contains(PIN_DROPPED), "{narrow}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(titled(&scene, "noted source").git_pin, None);
+    assert_eq!(message(&scene), (false, PIN_WAS_DROPPED.to_owned()));
+    // The reload that follows does not replace it.
+    keys(&mut scene, "");
+    assert_eq!(message(&scene), (false, PIN_WAS_DROPPED.to_owned()));
+
+    // The address changes, to an `http` one: the notice ends the message.
+    let mut scene = scene_with_one();
+    let erase = "\u{8}".repeat(FULL.len() + "#main".len());
+    keys(&mut scene, &format!("r{erase}http://example.org/a/b.git\n"));
+    assert!(text(&scene).contains(PIN_DROPPED));
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(
+        message(&scene),
+        (false, format!("{PIN_WAS_DROPPED}; {HTTP_NOTICE}"))
+    );
+}
+
+#[test]
+fn a_title_only_edit_of_a_pinned_repository_says_nothing_of_the_pin_and_keeps_it() {
+    let mut scene = scene_with_one();
+    let erase = "\u{8}".repeat("noted source".len());
+    keys(&mut scene, &format!("r\n{erase}renamed"));
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(!frame.contains("will be dropped"), "{frame}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    let stored = titled(&scene, "renamed");
+    assert_eq!(stored.git_pin.as_deref(), Some(PIN));
+    assert_eq!(message(&scene), (false, "repository changed".to_owned()));
+}
+
+#[test]
+fn an_address_change_without_a_pin_says_nothing_of_a_pin() {
+    let mut scene = scene(&["bare"], (160, 60), "\t\t\tj");
+    keys(&mut scene, "r2\n");
+    let frame = text(&scene);
+    assert!(frame.contains("repository title (empty: none)"), "{frame}");
+    assert!(!frame.contains("will be dropped"), "{frame}");
+    let effects = press(&mut scene, "\n");
+    let reply = perform(&scene.store, "fixture", &effects[0]).unwrap();
+    update(&mut scene.state, reply);
+    assert_eq!(message(&scene), (false, "repository changed".to_owned()));
+}
+
+#[test]
+fn an_answer_of_nothing_written_does_not_hide_the_next_reload_message() {
+    // `r` never sends a patch that changes nothing, so the answer is made here, at the
+    // handling of `OpDone`: the store has nothing to reload, and a later change must be told.
+    let mut scene = scene_with_one();
+    let rid = titled(&scene, "noted source").id;
+    let request = OpRequest::EditRepository {
+        id: scene.id,
+        resource: rid,
+        patch: ops::RepositoryPatch {
+            title: Some(Some("same".into())),
+            ..Default::default()
+        },
+        expect: Expect::Hash(hash_of(&scene)),
+    };
+    update(
+        &mut scene.state,
+        Msg::OpDone(Box::new(noted_tui::app::OpDone {
+            owner: ViewId::Item,
+            request,
+            result: Ok(OpOk::default()),
+        })),
+    );
+    assert_eq!(
+        message(&scene),
+        (
+            false,
+            "nothing written; the repository is unchanged".to_owned()
+        )
+    );
+    add(
+        &scene,
+        "git@example.org:team/third.git",
+        None,
+        Some("third"),
+    );
+    scene.state.shared.message = None;
+    drive(
+        &mut scene.state,
+        &scene.store,
+        [Msg::Reloaded(Box::new(
+            noted_tui::app::snapshot(&scene.store).unwrap(),
+        ))],
+    );
+    assert_eq!(
+        message(&scene),
+        (false, "item changed; reloading".to_owned())
+    );
+}

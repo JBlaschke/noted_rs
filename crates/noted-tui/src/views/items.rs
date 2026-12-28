@@ -1169,6 +1169,10 @@ fn links(detail: &ItemDetail) -> (Vec<String>, Vec<Effect>) {
     let mut labels = vec![];
     let mut actions = vec![];
     for r in &item.resources {
+        // A repository has no address to open: its `git` address is not a link.
+        if r.kind() == noted_core::item::ResourceKind::Repository {
+            continue;
+        }
         let label = r.title.as_deref().unwrap_or(&r.url);
         if let Some(hash) = r.archive {
             labels.push(format!("{label} (archived copy)"));

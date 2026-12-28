@@ -13,8 +13,8 @@ colour 120x40
  │   ◐ Reinstall  in progress waiting ← Test                        ││   Changed  2026-12-01 12:00                    │
  │   ○ Test  not started waiting ← Reinstall                        │╰────────────────────────────────────────────────╯
  │     └ Check the marker: …                                        │╭ Resources 0 ───────────────────────────────────╮
- ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, f attaches a    │
-                                                                     │   file.                                        │
+ ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, g a repository, │
+                                                                     │   f attaches a file.                           │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -55,8 +55,8 @@ plain 120x40
  │   ◐ Reinstall  in progress waiting ← Test                        ││   Changed  2026-12-01 12:00                    │
  │   ○ Test  not started waiting ← Reinstall                        │╰────────────────────────────────────────────────╯
  │     └ Check the marker: …                                        │╭ Resources 0 ───────────────────────────────────╮
- ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, f attaches a    │
-                                                                     │   file.                                        │
+ ╰──────────────────────────────────────────────────────────────────╯│   No resources. a adds a link, g a repository, │
+                                                                     │   f attaches a file.                           │
                                                                      ╰────────────────────────────────────────────────╯
 
 
@@ -97,8 +97,8 @@ ascii 120x40
  |   [~] Reinstall  in progress waiting <- Test                     ||   Changed  2026-12-01 12:00                    |
  |   [ ] Test  not started waiting <- Reinstall                     |+------------------------------------------------+
  |     `- Check the marker: ~                                       |+ Resources 0 -----------------------------------+
- +------------------------------------------------------------------+|   No resources. a adds a link, f attaches a    |
-                                                                     |   file.                                        |
+ +------------------------------------------------------------------+|   No resources. a adds a link, g a repository, |
+                                                                     |   f attaches a file.                           |
                                                                      +------------------------------------------------+
 
 
@@ -142,7 +142,7 @@ colour 80x24
  │     └ Check the marker: …                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 0 ───────────────────────────────────────────────────────────────╮
- │   No resources. a adds a link, f attaches a file.                          │
+ │   No resources. a adds a link, g a repository, f attaches a file.          │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -168,7 +168,7 @@ plain 80x24
  │     └ Check the marker: …                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 0 ───────────────────────────────────────────────────────────────╮
- │   No resources. a adds a link, f attaches a file.                          │
+ │   No resources. a adds a link, g a repository, f attaches a file.          │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -194,7 +194,7 @@ ascii 80x24
  |     `- Check the marker: ~                                                 |
  +----------------------------------------------------------------------------+
  + Resources 0 ---------------------------------------------------------------+
- |   No resources. a adds a link, f attaches a file.                          |
+ |   No resources. a adds a link, g a repository, f attaches a file.          |
  +----------------------------------------------------------------------------+
 
 

@@ -688,6 +688,10 @@ impl StoreJobs {
             .iter()
             .find(|r| r.id == resource)
             .ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
+        anyhow::ensure!(
+            link.kind() == noted_core::item::ResourceKind::Link,
+            "only a link has an archived copy"
+        );
         let options =
             noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
         let archived = noted_archive::archive_url(&self.store, &link.url, &options)?;
@@ -826,7 +830,53 @@ mod tests {
             index: Default::default(),
             workflows: vec![],
             default_workflow: "simple".into(),
+            clone_dirs: Default::default(),
+            repos_dir: Default::default(),
         }))
+    }
+
+    #[test]
+    fn an_archive_job_for_a_repository_is_refused_before_anything_is_fetched() {
+        use noted_core::{Expect, Kind, ops};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let (id, _) = ops::create_item(
+            &store,
+            &noted_core::Index::default(),
+            ops::NewItem {
+                kind: Kind::Note,
+                title: "a note".into(),
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap();
+        let (_, hash) = ops::load_item(&store, &id).unwrap();
+        let (rid, _) = ops::add_repository(
+            &store,
+            &id,
+            ops::NewRepository {
+                input: noted_core::repository::RepoInput {
+                    address: "https://example.invalid/team/noted.git".into(),
+                    git_ref: None,
+                },
+                title: None,
+                note: None,
+            },
+            Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+        let (item, hash) = ops::load_item(&store, &id).unwrap();
+        let before = store.list().unwrap();
+        let jobs = StoreJobs::new(store, "fixture");
+        let error = jobs
+            .archive(&id, &rid, Expect::Hash(hash))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "only a link has an archived copy");
+        assert_eq!(item.resources.len(), 1);
+        assert_eq!(jobs.store.list().unwrap(), before, "nothing was written");
     }
 
     #[test]

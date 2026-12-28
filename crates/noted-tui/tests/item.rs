@@ -208,7 +208,12 @@ fn edits_use_the_presented_hash_even_after_an_external_write() {
             matches!(&effects[..],[Effect::Msg(msg)] if matches!(&**msg,Msg::OpenText{target,hash:h} if **target==expected && *h==hash))
         );
     }
-    keys(&mut state, &store, "gjjn ");
+    // On the Resources panel `g` adds a repository (M12); `Home` goes to the first row.
+    update(
+        &mut state,
+        Msg::Key(noted_tui::keymap::press("Home").unwrap()),
+    );
+    keys(&mut state, &store, "jjn ");
     let effects = update(
         &mut state,
         Msg::Key(noted_tui::keymap::press("Enter").unwrap()),
