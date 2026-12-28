@@ -1012,3 +1012,208 @@ fn a_signal_during_a_batch_update_stops_git_and_writes_no_pin() {
         assert!(!sb.argv().contains("[checkout]") && !sb.argv().contains("[switch]"));
     }
 }
+
+const ADDRESS: &str = "http://127.0.0.1:1/a.git";
+
+/// R176-2: the success texts of `clone` and `update`, the exit code of a clone that did not
+/// move, and the one write of the pin.
+#[test]
+fn the_outcomes_of_clone_and_update_print_their_texts() {
+    let sb = Sandbox::new();
+    let store = sb.store("store-v12", "store");
+    let rid = added(&sb.ok(&store, &["repo", "add", ITEM, &format!("{ADDRESS}#main")]));
+    let short = &PIN[..7];
+
+    // A new clone: C1 makes `.new-…` (the fake makes the directory), the head is the pin.
+    sb.script(&["clone\t0\t", &format!("rev-parse\t0\t{PIN}\\n")]);
+    let (code, out, err) = sb.run(&store, &["repo", "clone", ITEM, "--batch"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(out, format!("cloned at {short} (main); pinned {short}\n"));
+    let stored = fs::read_to_string(item_path(&store)).unwrap();
+    assert_eq!(stored.matches(PIN).count(), 1, "the pin is written once");
+    assert!(stored.contains(&format!("git_pin = \"{PIN}\"")), "{stored}");
+    let repos = store.join(".noted/repos");
+    assert!(repos.join(format!("{ITEM}-{rid}/.git")).is_dir());
+    assert!(!repos.join(format!(".new-{ITEM}-{rid}")).exists());
+
+    // The clone is at the pin.
+    sb.script(&[
+        &format!("remote.origin.url\t0\t{ADDRESS}\\0"),
+        &format!("status\t0\t# branch.oid {PIN}\\0# branch.head main\\0"),
+        "is-shallow-repository\t0\tfalse\\n",
+        &format!("rev-parse\t0\t{PIN}\\n"),
+        "fetch\t0\t",
+    ]);
+    let (code, out, err) = sb.run(&store, &["repo", "clone", ITEM, "--batch"]);
+    assert_eq!((code, out.as_str()), (0, "already at the pin\n"), "{err}");
+    assert_eq!(fs::read_to_string(item_path(&store)).unwrap(), stored);
+
+    // The tip is the pin: `update` writes nothing; with `--to` it says so in other words.
+    let (code, out, err) = sb.run(&store, &["repo", "update", ITEM, "--batch"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "the pin is already the tip\n"),
+        "{err}"
+    );
+    let (code, out, err) = sb.run(&store, &["repo", "update", ITEM, "--to", PIN, "--batch"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "the pin is already that commit\n"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(item_path(&store)).unwrap(), stored);
+
+    // A clone that exists, for a reference with no pin: nothing moves and `clone` fails.
+    let other = sb.store("store-v12", "other");
+    let rid = added(&sb.ok(&other, &["repo", "add", ITEM, &format!("{ADDRESS}#main")]));
+    fs::create_dir_all(other.join(format!(".noted/repos/{ITEM}-{rid}/.git"))).unwrap();
+    let before = fs::read_to_string(item_path(&other)).unwrap();
+    let (code, out, err) = sb.run(&other, &["repo", "clone", ITEM, "--batch"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.ends_with("noted: error: the reference has no pin; nothing was changed; noted repo update pins the tip\n"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(item_path(&other)).unwrap(), before);
+}
+
+/// Every byte of what a command printed is text: no control character but the line feed.
+fn assert_plain(what: &str, text: &str) {
+    for byte in text.bytes() {
+        assert!(
+            (byte >= 0x20 && byte != 0x7f) || byte == b'\n',
+            "{what}: byte {byte:#04x} in {text:?}"
+        );
+    }
+}
+
+/// R176-2, R176-3: what a stored value holds never reaches the terminal as a control sequence.
+#[test]
+fn stored_text_with_control_characters_is_cleaned_on_every_line() {
+    let sb = Sandbox::new();
+    let store = sb.store("store-v12", "store");
+    let first = added(&sb.ok(
+        &store,
+        &[
+            "repo",
+            "add",
+            ITEM,
+            "https://example.org/team/a.git#main",
+            "--title",
+            "Source",
+        ],
+    ));
+    let second = added(&sb.ok(
+        &store,
+        &[
+            "repo",
+            "add",
+            ITEM,
+            "https://example.org/team/b.git",
+            "--title",
+            "Other",
+        ],
+    ));
+    let text = fs::read_to_string(item_path(&store)).unwrap();
+    let damaged = text
+        .replace(
+            "title = \"Source\"",
+            "title = \"S\\u001b]0;X\\u0007\\u001b[2Jx\"",
+        )
+        .replace(
+            "git = \"https://example.org/team/a.git\"",
+            "git = \"https://h/\\u001b]0;X\\u0007a.git\"",
+        )
+        .replace("git_ref = \"main\"", "git_ref = \"m\\u001b[2Jn\"")
+        .replace(
+            &format!("id = \"{first}\""),
+            "id = \"a\\u001b]0;X\\u0007b\\u007fc\"",
+        )
+        .replace(&format!("id = \"{second}\""), "id = \"d\\u001b[2Je\"");
+    assert_ne!(damaged, text);
+    fs::write(item_path(&store), &damaged).unwrap();
+    let item = noted_core::Item::parse(damaged.as_bytes()).unwrap();
+    assert!(
+        item.resources.iter().any(|r| r.id.contains('\u{1b}')),
+        "the id kept its escape"
+    );
+    let bad_id = item.resources[0].id.clone();
+    for args in [
+        vec!["show", ITEM],
+        vec!["repo", "status", ITEM],
+        vec!["repo", "status", ITEM, &bad_id],
+        vec!["repo", "path", ITEM, &bad_id],
+        vec!["repo", "clone", ITEM, &bad_id, "--batch"],
+        vec!["repo", "update", ITEM, &bad_id, "--batch"],
+        vec!["repo", "edit", ITEM, &bad_id, "--title", "T"],
+        vec!["doctor"],
+    ] {
+        let (_, out, err) = sb.run(&store, &args);
+        assert_plain(&format!("{args:?} stdout"), &out);
+        assert_plain(&format!("{args:?} stderr"), &err);
+    }
+    // The "name one" list shows both ids, cleaned.
+    let (code, _, err) = sb.run(&store, &["repo", "status", ITEM]);
+    assert_eq!(code, 1);
+    assert_plain("name one", &err);
+    assert!(err.contains("name one: "), "{err}");
+    let (_, shown, _) = sb.run(&store, &["show", ITEM]);
+    assert!(shown.contains("repo S"), "{shown}");
+    assert_eq!(sb.argv(), "");
+}
+
+/// R176-6: a stored value that fails its check is refused with one sentence and no announce line.
+#[test]
+fn a_stored_value_that_fails_its_check_gets_no_announce_line() {
+    let sb = Sandbox::new();
+    let store = sb.store("store-v12", "store");
+    let rid = added(&sb.ok(
+        &store,
+        &["repo", "add", ITEM, "https://example.org/team/a.git#main"],
+    ));
+    let text = fs::read_to_string(item_path(&store)).unwrap();
+    fs::write(
+        item_path(&store),
+        text.replace("https://example.org/team/a.git", "--upload-pack=touch FAKE"),
+    )
+    .unwrap();
+    for args in [
+        vec!["repo", "clone", ITEM, &rid, "--batch"],
+        vec!["repo", "update", ITEM, &rid, "--batch"],
+    ] {
+        let (code, out, err) = sb.run(&store, &args);
+        assert_eq!((code, out.as_str()), (1, ""), "{args:?}");
+        assert_eq!(err.lines().count(), 1, "{args:?}: {err}");
+        assert!(
+            err.starts_with("noted: error: this address fails its check"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("cloning") && !err.contains("updating"),
+            "{err}"
+        );
+    }
+    assert_eq!(sb.argv(), "git [--version]\ngit [--version]\n");
+}
+
+/// R176-4: `.noted/repos` that is a link is not listed, and gets no advice to remove anything.
+#[test]
+fn doctor_does_not_look_behind_a_repos_directory_that_is_a_link() {
+    let sb = Sandbox::new();
+    let store = sb.store("store-v12", "store");
+    sb.ok(&store, &["repo", "add", ITEM, "OWNER/REPO"]);
+    let target = sb.root().join("elsewhere");
+    fs::create_dir_all(target.join("01JF0000000000000000000000-zzzzzz")).unwrap();
+    let repos = store.join(".noted/repos");
+    let _ = fs::remove_dir_all(&repos);
+    std::os::unix::fs::symlink(&target, &repos).unwrap();
+    let (_, out, err) = sb.run(&store, &["doctor"]);
+    let notes: Vec<&str> = out.lines().filter(|l| l.starts_with("note: ")).collect();
+    assert_eq!(notes.len(), 1, "{out}\n{err}");
+    assert!(
+        notes[0].contains("is a link; its entries are not listed"),
+        "{notes:?}"
+    );
+    assert!(!out.contains("rm -r") && !out.contains("-zzzzzz"), "{out}");
+    assert!(target.join("01JF0000000000000000000000-zzzzzz").is_dir());
+}

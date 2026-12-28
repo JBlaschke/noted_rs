@@ -126,11 +126,17 @@ fn repository_findings(
 /// interrupted clone left. The lock files are not clones. Nothing is removed.
 fn clone_notes(store: &Store, named: &BTreeSet<String>) -> Vec<String> {
     let repos = store.state_dir().join("repos");
+    if std::fs::symlink_metadata(&repos).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let shown = noted_git::clean_line(&repos.display().to_string());
+        return vec![format!(
+            "{shown} is a link; its entries are not listed, and noted does not look behind it"
+        )];
+    }
     noted_core::repository::clone_dirs(store)
         .into_iter()
         .filter(|name| !name.starts_with(".lock-"))
         .filter_map(|name| {
-            let shown = repos.join(&name).display().to_string().replace(['\n', '\r'], "?");
+            let shown = noted_git::clean_line(&repos.join(&name).display().to_string());
             if name.starts_with(".new-") {
                 Some(format!(
                     "{shown} was left by an interrupted clone; remove it with rm -r if you do not want it"

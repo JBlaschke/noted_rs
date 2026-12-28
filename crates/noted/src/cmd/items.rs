@@ -221,7 +221,12 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
         let title = r.title.as_deref().unwrap_or("");
         if let Some(repo) = r.repository() {
             let clean = noted_git::clean_line;
-            let mut line = format!("{} repo {} {}", r.id, clean(title), clean(repo.address));
+            let mut line = format!(
+                "{} repo {} {}",
+                clean(&r.id),
+                clean(title),
+                clean(repo.address)
+            );
             if let Some(git_ref) = repo.git_ref {
                 line.push_str(&format!(" branch {}", clean(git_ref)));
             }

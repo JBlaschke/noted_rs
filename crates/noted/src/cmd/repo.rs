@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure};
 use noted_core::item::ResourceKind;
-use noted_core::repository::{HTTP_NOTICE, RepoInput, check_address};
+use noted_core::repository::{HTTP_NOTICE, RepoInput, Repository, check_address};
 use noted_core::{Expect, Hash, Item, ItemId, Resource, Store, ops};
 use noted_git::{
     Calls, Cancel, CloneOptions, CloneOutcome, Mode, RealGit, Target, UpdateOptions, UpdateOutcome,
@@ -166,7 +166,7 @@ fn choose(ctx: &Context, reference: &str, rid: Option<&str>) -> anyhow::Result<C
                     "item {id} has {} repositories; name one: {}",
                     many.len(),
                     many.iter()
-                        .map(|r| format!("{} ({})", r.id, label(r)))
+                        .map(|r| format!("{} ({})", clean_line(&r.id), label(r)))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
@@ -228,6 +228,8 @@ struct Patch<'a> {
 
 fn edit(ctx: &Context, reference: &str, rid: Option<&str>, patch: Patch) -> anyhow::Result<()> {
     let chosen = choose(ctx, reference, rid)?;
+    // Read for the printed line only: whether the op dropped the pin is read from the item after
+    // it; this value never feeds a write.
     let had_pin = chosen.resource()?.git_pin.is_some();
     let patch = ops::RepositoryPatch {
         address: patch.address.clone(),
@@ -346,6 +348,18 @@ fn announce(ctx: &Context, text: &str) {
     }
 }
 
+/// Whether the stored address, reference and pin pass the check that `show` uses: a target that
+/// fails it is refused by `noted-git`, and that sentence is then the only line.
+fn passes_check(target: &Target) -> bool {
+    Repository {
+        address: &target.address,
+        git_ref: target.git_ref.as_deref(),
+        pin: target.pin.as_deref(),
+    }
+    .kind()
+    .is_ok()
+}
+
 fn with_ref(target: &Target) -> String {
     target
         .git_ref
@@ -441,19 +455,21 @@ fn clone(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    announce(
-        ctx,
-        &if exists {
-            format!("checking the clone in .noted/repos/{}", clean_line(&name))
-        } else {
-            format!(
-                "cloning {}{} into .noted/repos/{}",
-                clean_line(&target.address),
-                with_ref(&target),
-                clean_line(&name)
-            )
-        },
-    );
+    if passes_check(&target) {
+        announce(
+            ctx,
+            &if exists {
+                format!("checking the clone in .noted/repos/{}", clean_line(&name))
+            } else {
+                format!(
+                    "cloning {}{} into .noted/repos/{}",
+                    clean_line(&target.address),
+                    with_ref(&target),
+                    clean_line(&name)
+                )
+            },
+        );
+    }
     let mut progress = Progress::new(!ctx.global.quiet && mode == Mode::Batch);
     let cancel = Cancel::new();
     let _interrupts = Interrupts::watch(&cancel)?;
@@ -503,14 +519,16 @@ fn update(
     let target = chosen.target()?;
     let mode = mode_of(flag);
     let to_given = to.is_some();
-    announce(
-        ctx,
-        &format!(
-            "updating {}{}",
-            clean_line(&target.address),
-            with_ref(&target)
-        ),
-    );
+    if passes_check(&target) {
+        announce(
+            ctx,
+            &format!(
+                "updating {}{}",
+                clean_line(&target.address),
+                with_ref(&target)
+            ),
+        );
+    }
     let mut progress = Progress::new(!ctx.global.quiet && mode == Mode::Batch);
     let cancel = Cancel::new();
     let _interrupts = Interrupts::watch(&cancel)?;
@@ -556,7 +574,7 @@ fn status(ctx: &Context, reference: &str, rid: Option<&str>) -> anyhow::Result<(
     let resource = chosen.resource()?;
     let title = label(resource);
     let calls = Calls::new(chosen.store.dir(), &chosen.id, &chosen.rid, Mode::Batch)?;
-    println!("repository {}  {title}", chosen.rid);
+    println!("repository {}  {title}", clean_line(&chosen.rid));
     println!("  address  {}", clean_line(&target.address));
     if let Some(git_ref) = &target.git_ref {
         println!("  branch   {}", clean_line(git_ref));
