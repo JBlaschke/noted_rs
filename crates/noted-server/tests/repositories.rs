@@ -9,7 +9,7 @@ mod by_fixture;
 use by_fixture::{Browser, Form, document};
 use dom_query::{Document, Selection};
 use noted_core::ops::{self, NewRepository, PinChange};
-use noted_core::repository::{RepoInput, check_address};
+use noted_core::repository::{RepoInput, check_address, check_ref};
 use noted_core::{DocPath, Expect, Hash, Item, ItemId, Store};
 use std::fs;
 
@@ -62,6 +62,21 @@ fn make_in(store: &Store, address: &str, git_ref: Option<&str>, title: Option<&s
 
 fn make(b: &Browser, address: &str, git_ref: Option<&str>, title: Option<&str>) -> String {
     make_in(&b.store, address, git_ref, title)
+}
+
+fn make_with_note(b: &Browser, address: &str, title: &str, note: &str) -> String {
+    let (_, hash) = load(b);
+    let new = NewRepository {
+        input: RepoInput {
+            address: address.into(),
+            git_ref: None,
+        },
+        title: Some(title.into()),
+        note: Some(note.into()),
+    };
+    ops::add_repository(&b.store, &item_id(), new, Expect::Hash(hash), "fixture")
+        .unwrap()
+        .0
 }
 
 fn pin_in(store: &Store, rid: &str, pin: &str) {
@@ -277,7 +292,7 @@ async fn the_add_pop_over_creates_a_card_with_both_commands_character_for_charac
         !doc.select("script:not([src])").exists() && !card.select("script").exists(),
         "a note is sanitized"
     );
-    // The Items page of the same store lists the item and nothing of the repository.
+    // The new card is the only one added to the Resources section.
     assert_eq!(doc.select("li.resource").length(), before + 1);
 }
 
@@ -287,7 +302,13 @@ async fn a_card_without_a_title_shows_the_host_and_the_path_and_a_default_branch
     let github = make(&b, "owner/repo", None, None);
     let scp = make(&b, "git@example.org:team/tools.git", None, None);
     let http = make(&b, "http://example.org/team/old.git", Some("v1.2"), None);
+    let port = make(&b, "https://example.org:8443/team/x.git", None, None);
     let doc = page(&b).await;
+    assert_eq!(
+        text(&card(&doc, &port).select(".resource-name")),
+        "example.org/team/x.git",
+        "the port is not part of the name"
+    );
     assert_eq!(
         text(&card(&doc, &github).select(".resource-name")),
         "github.com/owner/repo.git"
@@ -568,8 +589,8 @@ async fn a_bad_address_is_422_with_the_sentence_of_the_check_and_writes_nothing(
         if !bad.is_empty() {
             let sentence = check_address(bad).unwrap_err().to_string();
             assert!(
-                text(&again.select("[role=alert]")).contains(&sentence),
-                "{bad:?}: {}",
+                text(&again.select("[role=alert]")).contains(&format!("Address: {sentence}")),
+                "{bad:?}: the sentence stands after the name of its field: {}",
                 text(&again.select("[role=alert]"))
             );
         }
@@ -587,7 +608,11 @@ async fn a_bad_branch_is_422_and_a_bad_edit_keeps_what_was_stored() {
     let doc = document(b.submit(&form, 422).await).await;
     assert_eq!(files(&b), written);
     let said = text(&doc.select("details[data-pop][open] [role=alert]"));
-    assert!(said.starts_with("Branch or tag:"), "{said}");
+    let sentence = check_ref("--upload-pack=x").unwrap_err().to_string();
+    assert!(
+        said.contains(&format!("Branch or tag: {sentence}")),
+        "the sentence stands after the name of its field: {said}"
+    );
 
     let rid = make(&b, ADDRESS, Some("main"), Some("Plan"));
     let mut form = edit_form(&page(&b).await, &rid);
@@ -595,6 +620,13 @@ async fn a_bad_branch_is_422_and_a_bad_edit_keeps_what_was_stored() {
     form.set("address", "javascript:alert(1)");
     let doc = document(b.submit(&form, 422).await).await;
     assert_eq!(files(&b), written);
+    let sentence = check_address("javascript:alert(1)")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        text(&doc.select("details[data-pop][open] [role=alert]"))
+            .contains(&format!("Address: {sentence}"))
+    );
     assert_eq!(
         doc.select(&format!(
             "details[data-pop][open]:has(form[action$='/repositories/{rid}'])"
@@ -729,6 +761,98 @@ async fn a_stored_address_that_fails_its_check_is_text_with_no_command_and_no_co
 }
 
 #[tokio::test]
+async fn a_title_edit_writes_back_a_stored_address_with_a_hash_sign_unsplit() {
+    let b = Browser::new("store-v12", false).await;
+    let rid = make(&b, ADDRESS, Some("main"), Some("Plan"));
+    pin(&b, &rid, PIN);
+    // A hand edit: `check_address` refuses a `#`, and the form would split at it.
+    let hand = format!("{ADDRESS}#x");
+    let path = item_path(&b);
+    let bytes = fs::read_to_string(&path).unwrap();
+    let edited = bytes.replace(
+        &format!("git = \"{ADDRESS}\""),
+        &format!("git = \"{hand}\""),
+    );
+    assert_ne!(bytes, edited, "the hand edit landed");
+    fs::write(&path, &edited).unwrap();
+    let r = stored(&b, &rid);
+    assert_eq!(r.git.as_deref(), Some(hand.as_str()));
+    assert_eq!(r.git_ref.as_deref(), Some("main"));
+    assert_eq!(r.git_pin.as_deref(), Some(PIN));
+
+    let doc = page(&b).await;
+    assert!(
+        !card(&doc, &rid)
+            .select("[data-clone], [data-copy]")
+            .exists(),
+        "a value that fails its check gives no command"
+    );
+    let mut form = edit_form(&doc, &rid);
+    assert_eq!(
+        form.values["address"], hand,
+        "the form holds the stored value"
+    );
+    assert_eq!(form.values["branch"], "main");
+    form.set("title", "Still the plan");
+    b.submit(&form, 303).await;
+
+    let r = stored(&b, &rid);
+    assert_eq!(r.title.as_deref(), Some("Still the plan"));
+    assert_eq!(
+        r.git.as_deref(),
+        Some(hand.as_str()),
+        "not split at the `#`"
+    );
+    assert_eq!(r.git_ref.as_deref(), Some("main"));
+    assert_eq!(r.git_pin.as_deref(), Some(PIN), "the pin is not dropped");
+    let after = fs::read_to_string(&path).unwrap();
+    for line in [
+        format!("git = \"{hand}\""),
+        "git_ref = \"main\"".to_owned(),
+        format!("git_pin = \"{PIN}\""),
+    ] {
+        assert!(after.contains(&line), "{line} is still in the file");
+    }
+}
+
+#[tokio::test]
+async fn a_note_with_a_nul_and_a_backslash_survives_an_edit_of_the_title() {
+    let b = Browser::new("store-v12", false).await;
+    let note = "a\0b\\c";
+    let rid = make_with_note(&b, ADDRESS, "Plan", note);
+    assert_eq!(stored(&b, &rid).note.as_deref(), Some(note));
+
+    let doc = page(&b).await;
+    let mut form = edit_form(&doc, &rid);
+    assert_eq!(
+        form.values["note"], r"a\0b\\c",
+        "the note is drawn with \\0 and \\\\"
+    );
+    assert_eq!(
+        form.values.get("escaped_text").map(String::as_str),
+        Some("true"),
+        "and the form says so"
+    );
+    assert!(
+        doc.select(&format!(
+            "details[data-pop]:has(form[action$='/repositories/{rid}'])"
+        ))
+        .text()
+        .contains(r"Use \0 for NUL and \\ for a backslash in the note.")
+    );
+
+    form.set("title", "Retitled");
+    b.submit(&form, 303).await;
+    let r = stored(&b, &rid);
+    assert_eq!(r.title.as_deref(), Some("Retitled"));
+    assert_eq!(
+        r.note.as_deref(),
+        Some(note),
+        "what the form holds is read back as it was stored"
+    );
+}
+
+#[tokio::test]
 async fn a_stored_bad_branch_or_pin_gives_no_command_either() {
     let b = Browser::new("store-v12", false).await;
     let by_ref = make(&b, ADDRESS, Some("main"), None);
@@ -799,13 +923,34 @@ async fn the_repository_routes_refuse_what_is_not_a_repository_or_does_not_exist
     let rid = make(&b, ADDRESS, None, Some("Plan"));
     let mut form = edit_form(&page(&b).await, &rid);
     let written = files(&b);
-    // The link of the item is not a repository.
-    form.action = format!("/items/{ITEM}/repositories/ref001");
-    b.submit(&form, 400).await;
-    form.action = format!("/items/{ITEM}/repositories/nosuch");
-    b.submit(&form, 404).await;
-    form.action = format!("/items/01M8RQKSEG0000000000000999/repositories/{rid}");
-    b.submit(&form, 404).await;
+    let fresh = form.values["hash"].clone();
+    let stale = Hash::of(b"an older version").to_string();
+    // What is not a repository, or is not there, is refused as it is, whether the version the
+    // form carries is the current one or not: the target is found before the version is read.
+    for hash in [&fresh, &stale] {
+        form.set("hash", hash);
+        // The link of the item is not a repository.
+        form.action = format!("/items/{ITEM}/repositories/ref001");
+        b.submit(&form, 400).await;
+        form.action = format!("/items/{ITEM}/repositories/nosuch");
+        b.submit(&form, 404).await;
+        form.action = format!("/items/01M8RQKSEG0000000000000999/repositories/{rid}");
+        b.submit(&form, 404).await;
+    }
+    assert_eq!(files(&b), written);
+
+    // A stale post to a repository that is there is still the 409 with the typed text.
+    form.action = format!("/items/{ITEM}/repositories/{rid}");
+    form.set("title", "Typed title");
+    let doc = document(b.submit(&form, 409).await).await;
+    let again = doc.select(&format!(
+        "details[data-pop][open]:has(form[action$='/repositories/{rid}']) form[data-unsaved]"
+    ));
+    assert_eq!(again.length(), 1);
+    assert_eq!(
+        again.select("input[name=title]").attr("value").as_deref(),
+        Some("Typed title")
+    );
     assert_eq!(files(&b), written);
 
     // The archive route has no copy to make of a repository.
@@ -815,6 +960,14 @@ async fn the_repository_routes_refuse_what_is_not_a_repository_or_does_not_exist
     let response = b.submit(&archive, 422).await;
     let refused = document(response).await;
     assert!(refused.text().contains("a repository has no archived copy"));
+    assert_eq!(files(&b), written);
+
+    // One that was deleted after the form was drawn is gone, as it is for a fresh post: the
+    // form is stale and its repository is not there, and the answer is the 404.
+    let (_, hash) = load(&b);
+    ops::remove_resource(&b.store, &item_id(), &rid, Expect::Hash(hash), "fixture").unwrap();
+    let written = files(&b);
+    b.submit(&form, 404).await;
     assert_eq!(files(&b), written);
 }
 
@@ -946,20 +1099,68 @@ async fn noted_server_does_not_link_noted_git_and_starts_no_process() {
         fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
             .unwrap();
     assert!(!manifest.contains("noted-git"));
-    let source = fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages/repositories.rs"),
-    )
-    .unwrap();
-    assert!(!source.contains("std::process") && !source.contains("noted_git"));
+
+    fn sources(dir: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, into);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                into.push(path);
+            }
+        }
+    }
+    // The server's own exit when it is told to stop; it starts nothing.
+    const EXIT: &str =
+        "tokio::select! { result = wait => result, () = signal() => std::process::exit(0) }";
+    let mut found = Vec::new();
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert!(found.len() > 10, "the walk found the sources: {found:?}");
+    let mut exits = 0;
+    for path in &found {
+        for (n, line) in fs::read_to_string(path).unwrap().lines().enumerate() {
+            let code = line.trim();
+            if code.starts_with("//") {
+                continue;
+            }
+            let starts_a_process = ["Command::new", "process::", "noted_git", "noted-git"]
+                .iter()
+                .any(|needle| code.contains(needle));
+            if code == EXIT && path.ends_with("lib.rs") {
+                exits += 1;
+            } else {
+                assert!(
+                    !starts_a_process,
+                    "{}:{}: {code}",
+                    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                        .unwrap()
+                        .display(),
+                    n + 1
+                );
+            }
+        }
+    }
+    assert_eq!(
+        exits, 1,
+        "the one `std::process::exit` of lib.rs, and no other"
+    );
 }
 
 /// Makes the copy of `store-v12` that `shots.mjs` looks at (WP-178): a pinned repository, one
 /// that is not pinned, an `http` one, and one whose stored address fails its check. Run by hand
 /// with `NOTED_SHOTS_STORE` set to an empty directory, then `noted serve` that directory.
+/// Without the variable it makes nothing and passes.
 #[test]
-#[ignore = "writes the store that shots.mjs looks at; set NOTED_SHOTS_STORE to an empty directory"]
+#[ignore = "a helper, not a check: it writes the store that shots.mjs looks at, and needs NOTED_SHOTS_STORE set to an empty directory"]
 fn make_the_store_that_the_shots_look_at() {
-    let dir = std::path::PathBuf::from(std::env::var("NOTED_SHOTS_STORE").unwrap());
+    let Ok(dir) = std::env::var("NOTED_SHOTS_STORE") else {
+        eprintln!("NOTED_SHOTS_STORE is not set: nothing made");
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
     assert!(
         fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none()),
         "{} is not empty",

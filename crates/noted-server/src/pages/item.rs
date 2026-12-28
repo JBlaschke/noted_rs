@@ -1940,6 +1940,75 @@ mod tests {
         }
     }
 
+    /// The draft that the Edit handler of a repository makes when the repository is deleted
+    /// between its own read of the item and the op's check of the version: no post can reach this
+    /// page now that the handler finds the repository first, so the draft is made here.
+    #[tokio::test]
+    async fn the_note_of_a_repository_form_that_is_gone_is_shown_as_the_form_shows_it() {
+        use super::*;
+        use crate::app::dashboard_forms::{Browser, text};
+        use crate::pages::repositories::RepositoryForm;
+        use dom_query::Document;
+        let browser = Browser::new().await;
+        let id = id("01M9SY6DNVZS8JAG15ZS5YMNRZ").unwrap();
+        let ordinary = browser.get(&format!("/items/{id}")).await;
+        let user = SignedIn {
+            actor: "fixture-editor".into(),
+            csrf: ordinary
+                .select("input[name=csrf]")
+                .attr("value")
+                .unwrap()
+                .to_string(),
+        };
+        for (note, escaped_text, shown) in [
+            ("\nsecond line", false, "\nsecond line"),
+            ("a\0b\\c", false, r"a\0b\\c"),
+            (r"a\0b\\c", true, r"a\0b\\c"),
+        ] {
+            let draft = Draft {
+                status: StatusCode::CONFLICT,
+                reason: "item changed".into(),
+                hash: Some(Hash::of(b"observed revision").to_string()),
+                typed: Typed::Repository {
+                    resource: Some("nosuch".into()),
+                    form: RepositoryForm {
+                        address: "https://example.org/team/plan.git".into(),
+                        note: note.into(),
+                        escaped_text,
+                        ..RepositoryForm::default()
+                    },
+                },
+            };
+            let response = render_item(
+                browser.state.clone(),
+                user.clone(),
+                id,
+                ShowQuery::default(),
+                StatusCode::CONFLICT,
+                Some(draft),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let page = Document::from(text(response).await);
+            assert!(
+                page.select("#resources")
+                    .text()
+                    .contains("This resource is gone."),
+                "{note:?}"
+            );
+            let area = page.select("#resources form[data-draft] textarea[name=note][readonly]");
+            assert_eq!(area.length(), 1, "{note:?}");
+            assert_eq!(area.text().as_ref(), shown, "{note:?}");
+            assert_eq!(
+                page.select("#resources form[data-draft] input[name=address]")
+                    .attr("value")
+                    .as_deref(),
+                Some("https://example.org/team/plan.git")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn stage_query_keeps_the_child_items_fragment_on_the_actual_list() {
         let browser = crate::app::dashboard_forms::Browser::new().await;
