@@ -1074,6 +1074,17 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         action => action,
     };
+    // The row's hint says `c clones it`; until the git worker binds the key, `c` there is
+    // consumed and never cancels the todo.
+    if action == Action::CancelReopen && state.item.repository().is_some() {
+        let said = if offers(state, Action::CopyLink) {
+            "not in this build yet: noted repo clone clones it, y copies the command"
+        } else {
+            "not in this build yet"
+        };
+        state.shared.message = Some(Message::notice(said));
+        return Some(vec![]);
+    }
     let graph_focus = state.item.graph_focus;
     let has_graph = graph_layout(state).is_some();
     let item = &mut state.item;
@@ -2535,7 +2546,7 @@ pub fn offers(state: &State, action: Action) -> bool {
             Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources)
         ),
         Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
-        Action::CancelReopen => detail.item.todo.is_some(),
+        Action::CancelReopen => detail.item.todo.is_some() && state.item.repository().is_none(),
         Action::AttachFile => state.item.on_resources(),
         Action::AddRepository if state.item.on_resources() && !state.item.graph_focus => true,
         Action::AddRepository => offers(state, Action::First),

@@ -985,3 +985,103 @@ fn item_repository_prompt_frames() {
     frames("remove", &ALL, "\t\t\tjd", &mut out);
     snapshot("repository_prompts", out);
 }
+
+fn todo_state(scene: &Scene) -> noted_core::TodoState {
+    ops::load_item(&scene.store, &scene.id)
+        .unwrap()
+        .0
+        .todo
+        .unwrap()
+        .state
+}
+
+#[test]
+fn c_on_a_repository_row_never_cancels_the_todo() {
+    for vim in [false, true] {
+        let mut scene = scene(&["full", "bare", "bad"], (160, 60), "\t\t\t");
+        scene.state.shared.vim = vim;
+        let before = documents(&scene.store);
+        let state_before = todo_state(&scene);
+        for (name, said) in [
+            (
+                "noted source",
+                "not in this build yet: noted repo clone clones it, y copies the command",
+            ),
+            (
+                "example.org",
+                "not in this build yet: noted repo clone clones it, y copies the command",
+            ),
+            ("odd one", "not in this build yet"),
+        ] {
+            select(&mut scene, name);
+            scene.state.shared.message = None;
+            assert!(!offered(&scene, Action::CancelReopen), "{name}");
+            assert!(
+                !available(&scene.state)
+                    .iter()
+                    .any(|b| b.action == Action::CancelReopen),
+                "{name}"
+            );
+            // A second `y` would answer a question that must not be open.
+            for key in ["c", "y"] {
+                let effects = press(&mut scene, key);
+                if key == "c" {
+                    assert!(effects.is_empty(), "{name}: {effects:?}");
+                    assert!(scene.state.prompt.is_none(), "{name}");
+                    assert_eq!(message(&scene), (false, said.to_owned()), "{name}");
+                }
+                assert!(
+                    !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+                    "{name}"
+                );
+            }
+            assert!(!text(&scene).contains("cancel this todo"), "{name}");
+        }
+        assert_eq!(documents(&scene.store), before, "vim {vim}");
+        assert_eq!(todo_state(&scene), state_before, "vim {vim}");
+    }
+}
+
+#[test]
+fn c_on_a_link_a_file_and_a_stage_still_asks_to_cancel() {
+    for vim in [false, true] {
+        // The link and the file sit in the Resources panel, the stages above it.
+        for (kinds, script, name) in [
+            (&["full", "file"][..], "\t\t\t", "Sample account guide"),
+            (&["full", "file"][..], "\t\t\t", "Budget 2027"),
+            (&["full"][..], "", "Provision Slurm"),
+        ] {
+            let mut scene = scene(kinds, (160, 60), script);
+            scene.state.shared.vim = vim;
+            select(&mut scene, name);
+            assert!(offered(&scene, Action::CancelReopen), "{name}");
+            assert!(press(&mut scene, "c").is_empty(), "{name}");
+            assert!(text(&scene).contains("cancel this todo"), "{name}");
+            let effects = press(&mut scene, "y");
+            let OpRequest::SetCancelled { cancelled, .. } = op_request(&effects) else {
+                panic!("{name}: {effects:?}")
+            };
+            assert!(cancelled, "{name} vim {vim}");
+        }
+    }
+}
+
+#[test]
+fn s_and_u_on_a_repository_row_write_nothing() {
+    let mut scene = scene(&["full", "bad"], (160, 60), "\t\t\t");
+    let before = documents(&scene.store);
+    for name in ["noted source", "odd one"] {
+        select(&mut scene, name);
+        let effects = press(&mut scene, "s");
+        assert!(effects.is_empty(), "{name}: {effects:?}");
+        assert!(scene.state.prompt.is_none(), "{name}");
+        // `u` is the global sync key: no remote is configured, so it only says so.
+        let effects = press(&mut scene, "u");
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Op { .. })),
+            "{name}: {effects:?}"
+        );
+        assert!(scene.state.prompt.is_none(), "{name}");
+    }
+    assert_eq!(documents(&scene.store), before);
+}
