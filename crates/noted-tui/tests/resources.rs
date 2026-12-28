@@ -1834,3 +1834,32 @@ fn item_repository_git_frames() {
     );
     snapshot("repository_git", out);
 }
+
+#[test]
+fn a_login_failure_ends_with_the_command_that_y_copies() {
+    let mut scene = scene(&["full"], (160, 60), "\t\t\t");
+    select(&mut scene, "noted source");
+    git_request(&press(&mut scene, "c"));
+    let id = job_id(&scene);
+    let rid = resources_of(&scene)
+        .into_iter()
+        .find(|r| r.repository().is_some())
+        .unwrap()
+        .id;
+    let item = scene.id.to_string();
+    let command = format!("noted repo clone {item} {rid}");
+    let failure = GitFailure::Git(format!(
+        "git could not log in to example.org (it needs a key or a password); where git can ask, run: {command}"
+    ));
+    let effects = update(
+        &mut scene.state,
+        Msg::GitDone(id, GitAnswer::new(Err(failure), None)),
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Git(_))));
+    let (error, line) = message(&scene);
+    assert!(error);
+    assert!(line.ends_with(&command), "{line:?}");
+    // The TUI never asks for a password: no prompt is open and no job runs.
+    assert!(scene.state.prompt.is_none());
+    assert!(scene.state.git_job().is_none());
+}

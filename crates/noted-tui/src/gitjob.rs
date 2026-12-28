@@ -472,4 +472,45 @@ mod tests {
             "example.org/team/noted_rs.git"
         );
     }
+
+    #[test]
+    fn stopped_jobs_say_what_was_kept() {
+        assert_eq!(
+            failure_sentence(GitKind::Clone, &GitFailure::Stopped),
+            "stopped; nothing was kept"
+        );
+        assert_eq!(
+            failure_sentence(GitKind::Update, &GitFailure::Stopped),
+            "stopped; nothing was written"
+        );
+        assert_eq!(
+            failure_sentence(GitKind::Update, &GitFailure::Stale),
+            "changed meanwhile; nothing was written; press u again"
+        );
+    }
+
+    #[test]
+    fn a_failure_sentence_is_cleaned() {
+        let said = failure_sentence(
+            GitKind::Clone,
+            &GitFailure::Git("fatal: \u{1b}[2Jbad\u{202e}".into()),
+        );
+        assert!(
+            !said.contains('\u{1b}') && !said.contains('\u{202e}'),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_pin_that_was_written_counts() {
+        assert!(wrote_pin(&GitReport::Cloned(CloneOutcome::Cloned {
+            commit: "a".repeat(40),
+            pinned: true,
+        })));
+        assert!(!wrote_pin(&GitReport::Cloned(CloneOutcome::Cloned {
+            commit: "a".repeat(40),
+            pinned: false,
+        })));
+        assert!(!wrote_pin(&GitReport::Cloned(CloneOutcome::AlreadyAtPin)));
+    }
 }
