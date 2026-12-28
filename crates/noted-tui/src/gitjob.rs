@@ -212,7 +212,7 @@ pub fn report_sentence(report: &GitReport, running: &Running) -> String {
         GitReport::Cloned(CloneOutcome::AlreadyAtPin) => "already at the pin".to_owned(),
         GitReport::Cloned(CloneOutcome::NotMoved(why)) => clean_line(why),
         GitReport::Cloned(CloneOutcome::PinMissing) => format!(
-            "the pin {} could not be fetched; the clone is not at the pin; noted repo update pins the tip",
+            "the pin {} could not be fetched; the clone is not at the pin; u pins the tip",
             short(running.pin.as_deref().unwrap_or_default())
         ),
         GitReport::Updated(UpdateOutcome::Pinned {
@@ -532,6 +532,29 @@ mod tests {
         assert!(
             !said.contains('\u{1b}') && !said.contains('\u{202e}'),
             "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_pin_names_the_key_of_the_tui_not_the_command_of_the_cli() {
+        // The CLI says `noted repo update pins the tip`; here the way to it is the `u` key.
+        let target = noted_git::Target {
+            item: noted_core::ItemId::generate(),
+            rid: "r4m7qa".into(),
+            address: "https://example.org/team/noted_rs.git".into(),
+            git_ref: None,
+            pin: Some("4f0b6a5e2d1c93a87b6e5d4c3b2a190807f6e5d4".into()),
+            hash: noted_core::Hash::of(b"x"),
+        };
+        let options = noted_git::CloneOptions {
+            depth: None,
+            max_bytes: None,
+            mode: noted_git::Mode::Batch,
+        };
+        let running = Running::new(1, &GitRequest::Clone(target, options));
+        assert_eq!(
+            report_sentence(&GitReport::Cloned(CloneOutcome::PinMissing), &running),
+            "the pin 4f0b6a5 could not be fetched; the clone is not at the pin; u pins the tip"
         );
     }
 
