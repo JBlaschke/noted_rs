@@ -509,9 +509,11 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
     assert_eq!(text(probe.oneshot(request).await.unwrap()).await, "A,B");
 }
 
-const RESOURCE_POSTS: [&str; 2] = [
+const RESOURCE_POSTS: [&str; 4] = [
     "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn",
     "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/delete",
+    "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/repositories",
+    "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/repositories/r8c1dn",
 ];
 
 #[tokio::test]

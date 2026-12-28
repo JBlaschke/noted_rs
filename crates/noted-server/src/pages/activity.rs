@@ -148,7 +148,7 @@ fn sentence(
             "↓",
             html! { "archived "
                 @if let Some(r) = item.resources.iter().find(|r| r.id == *resource) {
-                    a href={"#resource-" (resource)} { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
+                    a href={"#resource-" (resource)} { (crate::pages::repositories::name(r)) }
                 } @else { "a removed resource" }
             },
         ),

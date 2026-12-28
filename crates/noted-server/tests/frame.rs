@@ -78,6 +78,11 @@ async fn native_forms_key_history_to_the_version_they_submit() {
             false,
         ),
         (format!("{item}/resources/r8c1dn/note"), "button", false),
+        (
+            item.to_owned(),
+            "form[action$='/repositories'] button",
+            false,
+        ),
         (format!("{item}/stages/p7m2xa/text"), "button", false),
         (
             format!("{item}/workflow"),

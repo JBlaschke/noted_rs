@@ -346,7 +346,46 @@
     closePop(open.find(pop => pop.contains(document.activeElement)) || open[open.length - 1], true);
   });
 
+  // The Copy button of a repository card (`data-copy`, value `noted` or `git`) is only a gesture
+  // over text that the card already shows: the command is the `[data-clone]` of the same value
+  // inside the card (`[data-repo]`), and without this script it is selectable text and the button
+  // is not drawn. `navigator.clipboard.writeText` is used where the page may use it (https or
+  // localhost). Where it is missing or refused (plain http on a LAN is not a secure context), the
+  // command is selected and the browser's own copy command is tried on that selection; when that
+  // is refused as well, the command stays selected and the toast says so.
+  function say(text) {
+    const toast = document.querySelector('[data-toast]');
+    if (toast) toast.textContent = text;
+  }
+
+  function selectedCopy(code) {
+    const selection = window.getSelection();
+    if (!selection) return false;
+    selection.selectAllChildren(code);
+    try { return document.execCommand('copy'); } catch (_) { return false; }
+  }
+
+  document.addEventListener('click', event => {
+    if (event.button !== 0) return;
+    const button = elementOf(event.target)?.closest('button[data-copy]');
+    const card = button?.closest('[data-repo]');
+    if (!button || !card) return;
+    const which = button.getAttribute('data-copy');
+    const code = [...card.querySelectorAll('[data-clone]')]
+      .find(found => found.getAttribute('data-clone') === which);
+    if (!code) return;
+    const text = code.textContent;
+    const fallback = () => {
+      say(selectedCopy(code)
+        ? 'Copied the command'
+        : 'Copy was refused; the command is selected, press Ctrl+C or Cmd+C');
+    };
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { fallback(); return; }
+    navigator.clipboard.writeText(text).then(() => say('Copied the command'), fallback);
+  });
+
   function enhance() {
+    for (const copy of document.querySelectorAll('button[data-copy]')) copy.hidden = false;
     for (const pick of document.querySelectorAll('[data-pick]')) {
       const search = pick.querySelector('[data-pick-search]');
       if (search) search.hidden = false;
